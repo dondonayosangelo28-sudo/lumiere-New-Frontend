@@ -1,6 +1,6 @@
 # LUMIÈRE Frontend Application
 
-React 19 + TypeScript + Vite + Tailwind CSS v4 dashboard and operational console for LUMIÈRE event management and operations.
+React 19 + TypeScript + Vite + Tailwind CSS dashboard and operational console for LUMIÈRE event management and operations.
 
 ## Setup and Development
 
