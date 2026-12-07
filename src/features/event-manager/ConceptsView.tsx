@@ -203,34 +203,52 @@ export function ConceptsView({
           </ul>
         )}
       </section>
-      <Modal
-        open={!!pendingTheme}
+      <CreatePitchFromThemeModal
+        theme={pendingTheme}
         onClose={closeConfirm}
-        title="Create a new event pitch?"
-      >
-        <p className="text-[14px] leading-6 text-muted-foreground">
-          {pendingTheme
-            ? `Start a new event pitch using the '${pendingTheme.details.name}' theme?`
-            : ""}
-        </p>
-        <div className="mt-6 flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            onClick={closeConfirm}
-            className="h-10 rounded-full px-4 text-[14px] font-semibold transition-colors hover:bg-fg/[0.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={confirmCreate}
-            className="flex h-10 items-center gap-2 rounded-full bg-invert px-4 text-[14px] font-medium text-invert-fg transition-opacity hover:opacity-90"
-          >
-            Create Event Pitch
-          </button>
-        </div>
-      </Modal>
+        onConfirm={confirmCreate}
+      />
     </div>
+  )
+}
+
+export function CreatePitchFromThemeModal({
+  theme,
+  onClose,
+  onConfirm,
+}: {
+  theme: ThemeBoard | null
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Modal
+      open={!!theme}
+      onClose={onClose}
+      title="Create a new event pitch?"
+    >
+      <p className="text-[14px] leading-6 text-muted-foreground">
+        {theme
+          ? `Start a new event pitch using the '${theme.details.name}' theme?`
+          : ""}
+      </p>
+      <div className="mt-6 flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-10 rounded-full px-4 text-[14px] font-semibold transition-colors hover:bg-fg/[0.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="flex h-10 items-center gap-2 rounded-full bg-invert px-4 text-[14px] font-medium text-invert-fg transition-opacity hover:opacity-90"
+        >
+          Create Event Pitch
+        </button>
+      </div>
+    </Modal>
   )
 }
 

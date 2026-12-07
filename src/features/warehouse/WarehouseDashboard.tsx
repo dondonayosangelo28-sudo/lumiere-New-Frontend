@@ -787,6 +787,8 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                   const isSelected = selectedDayKey === dayKey
                   const isToday = dayKey === todayKey
 
+                  const isBookedCurrent = isBooked && isCurrentMonth
+
                   return (
                     <button
                       key={`${dayKey}-${idx}`}
@@ -799,25 +801,24 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                         }
                       }}
                       className={cx(
-                        "relative flex h-9 w-full flex-col items-center justify-center rounded-md text-[14px] tabular-nums transition-colors duration-150",
-                        isSelected
-                          ? "bg-invert font-semibold text-invert-fg"
-                          : isBooked && isCurrentMonth
-                            ? "bg-fg/[0.06] font-semibold text-foreground hover:bg-fg/10"
-                            : isCurrentMonth
-                              ? "text-foreground hover:bg-fg/10"
-                              : "text-muted-foreground/40 hover:bg-fg/[0.06] hover:text-muted-foreground",
+                        "relative flex h-9 w-full flex-col items-center justify-center rounded-md text-[14px] tabular-nums transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground",
+                        isSelected && isBookedCurrent
+                          ? "bg-success/20 font-semibold text-foreground ring-2 ring-inset ring-success"
+                          : isSelected
+                            ? "bg-invert font-semibold text-invert-fg"
+                            : isBookedCurrent
+                              ? "bg-success/15 font-semibold text-foreground hover:bg-success/20"
+                              : isCurrentMonth
+                                ? "text-foreground hover:bg-fg/10"
+                                : "text-muted-foreground/40 hover:bg-fg/[0.06] hover:text-muted-foreground",
                         isToday && !isSelected && "ring-1 ring-fg/30",
                       )}
                     >
                       <span className="leading-none">{dayNum}</span>
 
-                      {isBooked && isCurrentMonth && (
+                      {isBookedCurrent && (
                         <span
-                          className={cx(
-                            "pointer-events-none absolute bottom-[3px] left-1/2 size-1 -translate-x-1/2 rounded-full",
-                            isSelected ? "bg-invert-fg" : "bg-fg/70",
-                          )}
+                          className="pointer-events-none absolute bottom-[3px] left-1/2 size-1 -translate-x-1/2 rounded-full bg-success"
                           aria-hidden="true"
                         />
                       )}
@@ -829,7 +830,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
               <div className="mt-3 flex items-center justify-between border-t border-line pt-2.5 text-[12px] text-muted-foreground">
                 <div className="flex items-center gap-3">
                   <span className="flex items-center gap-1.5">
-                    <span className="size-1.5 rounded-full bg-fg/70" />
+                    <span className="size-1.5 rounded-full bg-success" />
                     Booked
                   </span>
                   <span className="flex items-center gap-1.5">
@@ -890,7 +891,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                         <div className="flex shrink-0 items-center gap-2">
                           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-fg/[0.08]">
                             <div
-                              className="h-full bg-foreground transition-all duration-300"
+                              className="h-full rounded-full bg-success transition-all duration-300"
                               style={{ width: `${percent}%` }}
                             />
                           </div>

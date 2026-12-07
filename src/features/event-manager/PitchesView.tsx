@@ -1,7 +1,6 @@
 import {
   useMemo,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from "react"
 import {
@@ -24,6 +23,7 @@ import {
 import {
   FALLBACK_COVER,
   StatusBadge,
+  TabBar,
   Visual,
   coverAlt,
   pitchCover,
@@ -39,63 +39,12 @@ export type OpenPitch = (
 export type StatusFilter = "all" | Project["status"]
 
 // Event Pitches status row; "For presentation" is the existing ready status.
-const statusTabs: { value: StatusFilter; label: string }[] = [
-  { value: "all", label: "All pitches" },
-  { value: "draft", label: "Drafts" },
-  { value: "ready", label: "For presentation" },
-  { value: "approved", label: "Approved" },
+const statusTabs: { key: StatusFilter; label: string }[] = [
+  { key: "all", label: "All pitches" },
+  { key: "draft", label: "Drafts" },
+  { key: "ready", label: "For presentation" },
+  { key: "approved", label: "Approved" },
 ]
-
-/** Underlined status navigation for Event Pitches, with roving focus and arrow keys. */
-function StatusRow({
-  value,
-  onChange,
-}: {
-  value: StatusFilter
-  onChange: (v: StatusFilter) => void
-}) {
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = statusTabs.findIndex((t) => t.value === value)
-    const next =
-      e.key === "ArrowRight"
-        ? (i + 1) % statusTabs.length
-        : e.key === "ArrowLeft"
-          ? (i - 1 + statusTabs.length) % statusTabs.length
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? statusTabs.length - 1
-              : -1
-    if (next < 0) return
-    e.preventDefault()
-    onChange(statusTabs[next].value)
-    document.getElementById(`em-status-${statusTabs[next].value}`)?.focus()
-  }
-  return (
-    <div
-      role="tablist"
-      aria-label="Pitch status"
-      onKeyDown={onKey}
-      className="em-tabs"
-    >
-      {statusTabs.map((t) => (
-        <button
-          key={t.value}
-          id={`em-status-${t.value}`}
-          type="button"
-          role="tab"
-          aria-selected={t.value === value}
-          aria-controls="em-status-panel"
-          tabIndex={t.value === value ? 0 : -1}
-          onClick={() => onChange(t.value)}
-          className="em-tab"
-        >
-          {t.label}
-        </button>
-      ))}
-    </div>
-  )
-}
 
 export function PitchCard({
   project: p,
@@ -194,7 +143,13 @@ export function PitchesView({
   return (
     <>
       <div className="em-toolbar -mt-3">
-        <StatusRow value={status} onChange={setStatus} />
+        <TabBar
+          tabs={statusTabs}
+          value={status}
+          onChange={setStatus}
+          label="Pitch status"
+          idPrefix="em-status"
+        />
         <label className="em-search">
           <Search size={15} strokeWidth={1.5} aria-hidden />
           <span className="sr-only">Search pitches</span>
@@ -209,7 +164,7 @@ export function PitchesView({
       <div
         id="em-status-panel"
         role="tabpanel"
-        aria-labelledby={`em-status-${status}`}
+        aria-labelledby={`em-status-tab-${status}`}
       >
         {rows.length === 0 ? (
           projects.length ? (
@@ -267,24 +222,24 @@ export function PitchesView({
                   },
                   ...(p.status === "approved" && onCancelApproved
                     ? [
-                        {
-                          label: "Cancel event",
-                          icon: Ban,
-                          danger: true,
-                          onClick: () => onCancelApproved(p),
-                        },
-                      ]
+                      {
+                        label: "Cancel event",
+                        icon: Ban,
+                        danger: true,
+                        onClick: () => onCancelApproved(p),
+                      },
+                    ]
                     : []),
-                  {
-                    label: "Delete",
-                    icon: Trash2,
-                    danger: true,
-                    disabled:
-                      p.status === "approved"
-                        ? "Approved events are read-only"
-                        : undefined,
-                    onClick: () => remove(p),
-                  },
+                  ...(p.status === "draft" || p.status === "ready"
+                    ? [
+                      {
+                        label: "Delete",
+                        icon: Trash2,
+                        danger: true,
+                        onClick: () => remove(p),
+                      },
+                    ]
+                    : []),
                 ]}
               />
             ))}

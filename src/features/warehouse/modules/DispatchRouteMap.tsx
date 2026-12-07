@@ -1,9 +1,9 @@
-import { useEffect } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Expand, MapPin, Warehouse } from "lucide-react"
 import type { TransformStyleFunction } from "maplibre-gl"
 import { Map, MapControls, MapMarker, MapRoute, MarkerContent, useMap } from "../../../components/ui/map"
 import type { DispatchBatchDirection } from "../../../operations/types"
-import { venueMapUrl, type VenueLocation } from "../../../operations/venue-location"
+import { DEFAULT_WAREHOUSE_LOCATION, venueMapUrl, type VenueLocation } from "../../../operations/venue-location"
 import { fernbrookRouteBounds, fernbrookRoutes, fernbrookStops, hasFernbrookSampleRoute } from "./fernbrook-sample-route"
 
 const applyDispatchMapPalette: TransformStyleFunction = (_, style) => ({
@@ -22,19 +22,27 @@ const applyDispatchMapPalette: TransformStyleFunction = (_, style) => ({
   }),
 })
 
-const fitOptions = { padding: { top: 27, left: 24, right: 54, bottom: 64 }, duration: 0 }
+const fitOptions = { padding: { top: 27, left: 24, right: 54, bottom: 64 }, duration: 0, maxZoom: 15 }
 
 function FitRouteControl({
+  bounds,
   hasRoute,
   isDemo,
   venue,
 }: {
+  bounds?: [[number, number], [number, number]]
   hasRoute: boolean
   isDemo: boolean
   venue: { longitude: number; latitude: number }
 }) {
   const { map } = useMap()
-  const label = hasRoute ? (isDemo ? "Fit demo route" : "Fit route") : "Recenter venue pin"
+  const label = hasRoute
+    ? isDemo
+      ? "Fit demo route"
+      : "Fit route"
+    : bounds
+      ? "Fit warehouse and venue"
+      : "Recenter venue pin"
   return (
     <button
       className="dispatch-route-fit"
@@ -42,8 +50,8 @@ function FitRouteControl({
       title={label}
       aria-label={label}
       onClick={() => {
-        if (hasRoute) {
-          map?.fitBounds(fernbrookRouteBounds, fitOptions)
+        if (bounds) {
+          map?.fitBounds(bounds, fitOptions)
         } else {
           map?.flyTo({ center: [venue.longitude, venue.latitude], zoom: 15, duration: 0 })
         }
@@ -53,6 +61,51 @@ function FitRouteControl({
     </button>
   )
 }
+
+function FitBoundsOnChange({ bounds }: { bounds?: [[number, number], [number, number]] }) {
+  const { map } = useMap()
+
+  useEffect(() => {
+    if (!map || !bounds) return
+    const apply = () => {
+      map.fitBounds(bounds, fitOptions)
+    }
+    if (map.isStyleLoaded()) {
+      apply()
+    } else {
+      map.once("load", apply)
+      return () => {
+        map.off("load", apply)
+      }
+    }
+  }, [map, bounds])
+
+  return null
+}
+
+type Bounds = [[number, number], [number, number]]
+
+function computeBounds(points: [number, number][]): Bounds | undefined {
+  if (!points.length) return undefined
+  let minLng = Infinity
+  let minLat = Infinity
+  let maxLng = -Infinity
+  let maxLat = -Infinity
+  for (const [lng, lat] of points) {
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue
+    if (lng < minLng) minLng = lng
+    if (lat < minLat) minLat = lat
+    if (lng > maxLng) maxLng = lng
+    if (lat > maxLat) maxLat = lat
+  }
+  if (!Number.isFinite(minLng)) return undefined
+  return [
+    [minLng, minLat],
+    [maxLng, maxLat],
+  ]
+}
+
+const osrmRouteCache = new globalThis.Map<string, [number, number][]>()
 
 function CollapseAttributionOnOpen() {
   const { map } = useMap()
@@ -97,8 +150,7 @@ export default function DispatchRouteMap({
   direction: DispatchBatchDirection
   venuePin?: VenueLocation & { label: string }
 }) {
-  const { coordinates } = fernbrookRoutes[direction]
-  const { warehouse } = fernbrookStops
+  const { coordinates: sampleCoordinates } = fernbrookRoutes[direction]
   const venue = venuePin ?? fernbrookStops.venue
   const isDemo = !venuePin
   const matchesFernbrookRoute =
@@ -106,15 +158,88 @@ export default function DispatchRouteMap({
     hasFernbrookSampleRoute(venuePin?.label ?? "") &&
     Math.abs((venuePin?.latitude ?? 0) - fernbrookStops.venue.latitude) < 0.05 &&
     Math.abs((venuePin?.longitude ?? 0) - fernbrookStops.venue.longitude) < 0.05
-  const hasRoute = isDemo || matchesFernbrookRoute
+  const useSampleRoute = isDemo || matchesFernbrookRoute
+  const warehouse = useSampleRoute ? fernbrookStops.warehouse : DEFAULT_WAREHOUSE_LOCATION
+  const hasWarehouse = Boolean(
+    warehouse && Number.isFinite(warehouse.longitude) && Number.isFinite(warehouse.latitude),
+  )
+
+  const [fetchedRoute, setFetchedRoute] = useState<{
+    key: string
+    coordinates: [number, number][] | null
+  } | null>(null)
+
+  const origin = direction === "outbound" ? warehouse : venue
+  const destination = direction === "outbound" ? venue : warehouse
+  const routeKey =
+    !useSampleRoute && hasWarehouse
+      ? `${origin.longitude},${origin.latitude}->${destination.longitude},${destination.latitude}`
+      : ""
+
+  useEffect(() => {
+    if (!routeKey) return
+    const cached = osrmRouteCache.get(routeKey)
+    if (cached) {
+      setFetchedRoute({ key: routeKey, coordinates: cached })
+      return
+    }
+    const controller = new AbortController()
+    const url = `https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}?overview=full&geometries=geojson`
+    fetch(url, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Route request failed"))))
+      .then((data: { code?: string; routes?: { geometry?: { coordinates?: [number, number][] } }[] }) => {
+        const coords = data?.code === "Ok" ? data.routes?.[0]?.geometry?.coordinates : undefined
+        if (Array.isArray(coords) && coords.length >= 2) {
+          osrmRouteCache.set(routeKey, coords)
+          setFetchedRoute({ key: routeKey, coordinates: coords })
+        } else {
+          setFetchedRoute({ key: routeKey, coordinates: null })
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFetchedRoute({ key: routeKey, coordinates: null })
+        }
+      })
+    return () => controller.abort()
+  }, [routeKey, origin.longitude, origin.latitude, destination.longitude, destination.latitude])
+
+  const activeRouteCoords = useSampleRoute
+    ? sampleCoordinates
+    : fetchedRoute?.key === routeKey
+      ? fetchedRoute.coordinates
+      : null
+
+  const hasRoute = Boolean(activeRouteCoords && activeRouteCoords.length >= 2)
+  const routeUnavailable =
+    !useSampleRoute &&
+    (!hasWarehouse || (fetchedRoute?.key === routeKey && fetchedRoute.coordinates === null))
+
+  const bounds = useMemo<Bounds | undefined>(() => {
+    if (useSampleRoute) return fernbrookRouteBounds
+    if (activeRouteCoords && activeRouteCoords.length >= 2) {
+      return computeBounds([
+        ...activeRouteCoords,
+        ...(hasWarehouse ? [[warehouse.longitude, warehouse.latitude] as [number, number]] : []),
+        [venue.longitude, venue.latitude],
+      ])
+    }
+    if (hasWarehouse) {
+      return computeBounds([
+        [warehouse.longitude, warehouse.latitude],
+        [venue.longitude, venue.latitude],
+      ])
+    }
+    return undefined
+  }, [useSampleRoute, activeRouteCoords, hasWarehouse, warehouse.longitude, warehouse.latitude, venue.longitude, venue.latitude])
 
   return (
     <Map
       theme="dark"
       transformStyle={applyDispatchMapPalette}
-      bounds={hasRoute ? fernbrookRouteBounds : undefined}
-      center={hasRoute ? undefined : [venue.longitude, venue.latitude]}
-      zoom={hasRoute ? undefined : 15}
+      bounds={bounds}
+      center={bounds ? undefined : [venue.longitude, venue.latitude]}
+      zoom={bounds ? undefined : 15}
       fitBoundsOptions={fitOptions}
       scrollZoom={false}
       cooperativeGestures
@@ -122,8 +247,8 @@ export default function DispatchRouteMap({
       touchPitch={false}
       maxZoom={17}
     >
-      {hasRoute && <DispatchRouteLine coordinates={coordinates} />}
-      {hasRoute && (
+      {hasRoute && activeRouteCoords && <DispatchRouteLine coordinates={activeRouteCoords} />}
+      {(useSampleRoute || hasWarehouse) && (
         <MapMarker longitude={warehouse.longitude} latitude={warehouse.latitude}>
           <MarkerContent>
             <span className="dispatch-route-marker" data-stop="warehouse" title={warehouse.label}>
@@ -154,8 +279,14 @@ export default function DispatchRouteMap({
         </MarkerContent>
       </MapMarker>
       <MapControls position="top-right" />
-      <FitRouteControl hasRoute={hasRoute} isDemo={isDemo} venue={venue} />
+      <FitRouteControl bounds={bounds} hasRoute={hasRoute} isDemo={isDemo} venue={venue} />
+      <FitBoundsOnChange bounds={bounds} />
       <CollapseAttributionOnOpen />
+      {routeUnavailable && (
+        <p className="dispatch-route-status" role="status">
+          Route unavailable
+        </p>
+      )}
     </Map>
   )
 }

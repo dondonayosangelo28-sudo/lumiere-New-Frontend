@@ -30,7 +30,7 @@ import ColourPicker from "../../../components/ui/ColourPicker"
 import { fieldCls, ghostBtn } from "../../../components/admin/AdminKit"
 import { safePaint, validHex } from "../../../components/ui/colourValues"
 import Board, { PAGE_H, pinHeight } from "./Board"
-import { safeImage, type Brief, type Pin } from "../model"
+import { safeImage, type Brief, type Pin, type UploadedImage } from "../model"
 import { themeTemplate } from "./theme-templates"
 import { FieldError, Visual } from "../shared"
 import {
@@ -298,11 +298,23 @@ export function CanvasSidebarPanels({
       (category === "All" || s.category === category) &&
       `${s.title} ${s.category}`.toLowerCase().includes(needle),
   )
-  const uploads = brief.pins.filter(
-    (p, i, all) =>
-      p.image?.startsWith("data:") &&
-      all.findIndex((v) => v.image === p.image) === i,
-  )
+  const uploadMap = new Map<string, UploadedImage>()
+  for (const u of brief.uploads ?? []) {
+    if (u.image) uploadMap.set(u.image, u)
+  }
+  for (const p of brief.pins) {
+    if (p.image?.startsWith("data:") && !uploadMap.has(p.image)) {
+      uploadMap.set(p.image, {
+        id: p.id,
+        title: p.title,
+        image: p.image,
+        source: p.source,
+        width: p.width,
+        height: p.height ?? Math.round((p.width * 3) / 4),
+      })
+    }
+  }
+  const uploads = Array.from(uploadMap.values())
   const pagePins = brief.pins.filter((p) => (p.page ?? 0) === page)
   const themePreview = themeTemplates.find((t) => t.id === selectedTheme)
 
@@ -799,18 +811,29 @@ export function CanvasSidebarPanels({
           </div>
           {uploads.length > 0 && (
             <>
-              <p className="mb-section">On this board</p>
-              <ul className="mb-tiles mb-tiles--plain">
-                {uploads.map((p) => (
-                  <li key={p.id}>
+              <p className="mb-section">Uploaded images</p>
+              <ul className="mb-upload-grid" aria-label="Uploaded images">
+                {uploads.map((u) => (
+                  <li key={u.id}>
                     <button
                       type="button"
-                      className="mb-tile"
-                      onClick={() => duplicate(p, page)}
-                      aria-label={`Add ${p.title} to page ${page + 1}`}
+                      className="mb-upload-tile"
+                      onClick={() =>
+                        add({
+                          title: u.title,
+                          image: u.image,
+                          source: u.source,
+                          kind: "image",
+                          width: u.width,
+                          height: u.height,
+                        })
+                      }
+                      aria-label={`Add ${u.title} to page ${page + 1}`}
                     >
-                      <img src={p.image} alt="" className="mb-tile-img" />
-                      <span className="mb-tile-name">{p.title}</span>
+                      <span className="mb-upload-thumb">
+                        <img src={u.image} alt="" />
+                      </span>
+                      <span className="mb-tile-name">{u.title}</span>
                     </button>
                   </li>
                 ))}

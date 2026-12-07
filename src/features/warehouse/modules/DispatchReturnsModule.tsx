@@ -42,7 +42,41 @@ import type {
 import { deriveAssetUsageHistoryFromStore } from "./asset-history"
 import { RESOLUTION_OPTIONS, notifyMutationResult, useNotify } from "../warehouse-shared"
 
-import DispatchWorkspace, { DispatchDirectory, type DispatchSelection } from "./DispatchWorkspace"
+import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
+import DispatchWorkspace, { DispatchDirectory, parseManilaDateTime, type DispatchSelection } from "./DispatchWorkspace"
+
+const manilaCalendarParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: MANILA_TIME_ZONE,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+})
+
+function manilaDayNumber(date: Date): number {
+  let year = 0
+  let month = 1
+  let day = 1
+  for (const part of manilaCalendarParts.formatToParts(date)) {
+    if (part.type === "year") year = Number(part.value)
+    else if (part.type === "month") month = Number(part.value)
+    else if (part.type === "day") day = Number(part.value)
+  }
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000)
+}
+
+function compareEventProximity(aStart?: string, bStart?: string, todayDay = manilaDayNumber(new Date())): number {
+  const dateA = parseManilaDateTime(aStart)
+  const dateB = parseManilaDateTime(bStart)
+  if (!dateA && !dateB) return 0
+  if (!dateA) return 1
+  if (!dateB) return -1
+  const deltaA = manilaDayNumber(dateA) - todayDay
+  const deltaB = manilaDayNumber(dateB) - todayDay
+  const distDiff = Math.abs(deltaA) - Math.abs(deltaB)
+  if (distDiff !== 0) return distDiff
+  if ((deltaA >= 0) !== (deltaB >= 0)) return deltaA >= 0 ? -1 : 1
+  return dateA.getTime() - dateB.getTime()
+}
 
 function openManifestPrintWindow(title: string, subtitle: string, rows: { code: string; name: string; planned: number; actual: number; status: string }[]) {
   if (typeof window === "undefined") return
@@ -185,6 +219,8 @@ export default function DispatchReturnsModule({
       const loaded = lines.reduce((total, line) => total + Math.min(line.loadedQty, line.plannedQty), 0)
       eventEntries.push({ order: candidate, needsAttention, loadingPercent: planned ? Math.round(loaded / planned * 100) : 0 })
     }
+    const todayDay = manilaDayNumber(new Date())
+    eventEntries.sort((a, b) => compareEventProximity(a.order.startDateTime, b.order.startDateTime, todayDay))
   }
 
   if (!embedded && !selectedEventId) {

@@ -277,12 +277,12 @@ export default function Editor({
       accept(
         p,
         status === "ready"
-          ? "Pitch marked ready for the client presentation."
-          : wasReady
-            ? "Changes saved. The pitch returned to draft; mark it ready again before approval."
-            : saved
-              ? "Pitch saved."
-              : "Pitch created and saved as a draft.",
+          ? wasReady
+            ? "Changes saved. The pitch remains ready for presentation."
+            : "Pitch marked ready for the client presentation."
+          : saved
+            ? "Pitch saved."
+            : "Pitch created and saved as a draft.",
       )
     } catch (err) {
       fail(err)
@@ -401,8 +401,11 @@ export default function Editor({
             {!readOnly && (
               <button
                 type="button"
-                className="em-btn em-btn--primary"
-                onClick={() => save("draft")}
+                className={cx(
+                  "em-btn em-btn--primary",
+                  saved?.status === "ready" && dirty && "em-btn--highlight",
+                )}
+                onClick={() => save(saved?.status === "ready" ? "ready" : "draft")}
                 disabled={!!busy || (!dirty && !!saved)}
                 aria-busy={busy === "save"}
               >
@@ -411,7 +414,11 @@ export default function Editor({
                 ) : (
                   <Save size={15} strokeWidth={1.5} aria-hidden />
                 )}
-                {busy === "save" ? "Saving…" : "Save draft"}
+                {busy === "save"
+                  ? "Saving…"
+                  : saved?.status === "ready"
+                    ? "Save changes"
+                    : "Save draft"}
               </button>
             )}
             <button

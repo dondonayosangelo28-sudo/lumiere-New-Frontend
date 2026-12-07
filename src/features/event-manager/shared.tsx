@@ -46,7 +46,6 @@ export const pitchCover = (brief: Brief) =>
   (remoteImage(brief.cover) ? brief.cover : undefined) ??
   registeredPitchTheme(brief)?.cover ??
   themeByName(brief.theme)?.image ??
-  brief.pins.find((pin) => remoteImage(pin.image))?.image ??
   FALLBACK_COVER
 export const coverAlt = (brief: Brief) => {
   const src = pitchCover(brief)
@@ -67,6 +66,7 @@ export function Visual({
   palette,
   fallbackSrc,
   framing,
+  fit = "cover",
 }: {
   src?: string
   label: string
@@ -76,7 +76,9 @@ export function Visual({
   palette?: readonly string[]
   fallbackSrc?: string
   framing?: { zoom: number; offsetX: number; offsetY: number }
+  fit?: "cover" | "contain"
 }) {
+  const fitClass = fit === "contain" ? "object-contain object-center" : "object-cover"
   const [loaded, setLoaded] = useState("")
   const [failed, setFailed] = useState<string[]>([])
   const image = src && failed.includes(src) && fallbackSrc ? fallbackSrc : src
@@ -112,7 +114,7 @@ export function Visual({
       </div>
       {show && (
         framing &&
-        (framing.zoom !== 1 || framing.offsetX !== 0 || framing.offsetY !== 0) ? (
+          (framing.zoom !== 1 || framing.offsetX !== 0 || framing.offsetY !== 0) ? (
           <div
             className="pointer-events-none absolute inset-0"
             style={{
@@ -130,7 +132,8 @@ export function Visual({
               onLoad={() => setLoaded(image!)}
               onError={() => setFailed((previous) => [...previous, image!])}
               className={cx(
-                "absolute inset-0 size-full object-cover transition-opacity",
+                "absolute inset-0 size-full transition-opacity",
+                fitClass,
                 loaded === image ? "opacity-100" : "opacity-0",
               )}
             />
@@ -146,7 +149,8 @@ export function Visual({
             onLoad={() => setLoaded(image!)}
             onError={() => setFailed((previous) => [...previous, image!])}
             className={cx(
-              "absolute inset-0 size-full object-cover transition-opacity",
+              "absolute inset-0 size-full transition-opacity",
+              fitClass,
               loaded === image ? "opacity-100" : "opacity-0",
             )}
           />

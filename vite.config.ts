@@ -17,6 +17,10 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: parseInt(process.env.PORT || '8443'),
+    watch: {
+      usePolling: true,
+      interval: 150,
+    },
   },
   preview: {
     host: '0.0.0.0',

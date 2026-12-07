@@ -131,6 +131,96 @@ export function isCutoutImage(src?: string): boolean {
   )
 }
 
+const trimmedThumbnailCache = new Map<string, Promise<string>>()
+
+/**
+ * Trims excessive transparent margins from a same-origin or data/blob cutout
+ * image for list thumbnail previews while leaving the original asset intact.
+ */
+export function trimTransparentMarginsForThumbnail(src: string): Promise<string> {
+  const clean = src.trim()
+  if (!clean) return Promise.resolve(src)
+  const isLocal =
+    clean.startsWith("/") || clean.startsWith("data:") || clean.startsWith("blob:")
+  if (!isLocal || !isCutoutImage(clean)) {
+    return Promise.resolve(src)
+  }
+  const cached = trimmedThumbnailCache.get(clean)
+  if (cached) return cached
+
+  const pending = new Promise<string>((resolve) => {
+    if (typeof Image === "undefined" || typeof document === "undefined") {
+      resolve(src)
+      return
+    }
+    const img = new Image()
+    img.decoding = "async"
+    img.onload = () => {
+      try {
+        const natW = img.naturalWidth
+        const natH = img.naturalHeight
+        if (natW <= 0 || natH <= 0) {
+          resolve(src)
+          return
+        }
+        const scale = Math.min(1, 256 / Math.max(natW, natH))
+        const w = Math.max(1, Math.round(natW * scale))
+        const h = Math.max(1, Math.round(natH * scale))
+        const canvas = document.createElement("canvas")
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext("2d", { willReadFrequently: true })
+        if (!ctx) {
+          resolve(src)
+          return
+        }
+        ctx.drawImage(img, 0, 0, w, h)
+        const data = ctx.getImageData(0, 0, w, h).data
+        const alphaMask = new Uint8ClampedArray(w * h)
+        for (let i = 0; i < alphaMask.length; i++) {
+          alphaMask[i] = data[i * 4 + 3]
+        }
+        const bounds = computeAlphaTrimBounds(alphaMask, w, h, {
+          alphaThreshold: 8,
+          marginRatio: 0.02,
+          minMarginPx: 2,
+        })
+        if (!bounds || (bounds.width >= w * 0.92 && bounds.height >= h * 0.92)) {
+          resolve(src)
+          return
+        }
+        const outCanvas = document.createElement("canvas")
+        outCanvas.width = bounds.width
+        outCanvas.height = bounds.height
+        const outCtx = outCanvas.getContext("2d")
+        if (!outCtx) {
+          resolve(src)
+          return
+        }
+        outCtx.drawImage(
+          canvas,
+          bounds.x,
+          bounds.y,
+          bounds.width,
+          bounds.height,
+          0,
+          0,
+          bounds.width,
+          bounds.height,
+        )
+        resolve(outCanvas.toDataURL("image/png"))
+      } catch {
+        resolve(src)
+      }
+    }
+    img.onerror = () => resolve(src)
+    img.src = clean
+  })
+
+  trimmedThumbnailCache.set(clean, pending)
+  return pending
+}
+
 const KNOWN_IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|svg|ico|tiff?)$/i
 
 export function validateAssetPhotoFile(file: File): void {

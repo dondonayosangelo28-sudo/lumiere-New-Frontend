@@ -24,6 +24,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
+import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
   FALLBACK_COVER,
   Visual,
@@ -69,6 +70,54 @@ import DispatchReturnsModule from "./DispatchReturnsModule"
 import PersonnelDeploymentModule from "./PersonnelDeploymentModule"
 
 const EVENT_MANAGER_STORAGE_PREFIX = "lumiere-event-manager-preview-v1:"
+
+function parseManilaDateTime(value?: string): Date | null {
+  const trimmed = value?.trim()
+  if (!trimmed) return null
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)
+    ? trimmed
+    : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? `${trimmed}T00:00:00+08:00`
+      : `${trimmed}+08:00`
+  const parsed = new Date(normalized)
+  const target = Number.isNaN(parsed.getTime()) ? new Date(trimmed) : parsed
+  return Number.isNaN(target.getTime()) ? null : target
+}
+
+function formatEventCardDateTimeRange(start?: string, end?: string): string {
+  const startDate = parseManilaDateTime(start)
+  if (!startDate) return start?.trim() || "Not scheduled"
+
+  const fmtDate = (date: Date) =>
+    date.toLocaleDateString("en-US", {
+      timeZone: MANILA_TIME_ZONE,
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    })
+  const fmtTime = (date: Date) =>
+    date.toLocaleTimeString("en-US", {
+      timeZone: MANILA_TIME_ZONE,
+      hour: "numeric",
+      minute: "2-digit",
+    })
+  const dateKey = (date: Date) =>
+    date.toLocaleDateString("en-CA", {
+      timeZone: MANILA_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+
+  const startLabel = `${fmtDate(startDate)}, ${fmtTime(startDate)}`
+  const endDate = parseManilaDateTime(end)
+  if (!endDate) return startLabel
+
+  if (dateKey(startDate) === dateKey(endDate)) {
+    return `${startLabel} – ${fmtTime(endDate)}`
+  }
+  return `${startLabel} – ${fmtDate(endDate)}, ${fmtTime(endDate)}`
+}
 
 function resolveApprovedOrderMoodBoardBrief(order?: WarehouseOrderRequest): Brief | null {
   if (!order) return null
@@ -398,7 +447,7 @@ export default function OrderRequestsModule({
               return (
                 <Card
                   key={item.id}
-                  className="min-w-0 overflow-hidden transition-colors hover:border-fg/30"
+                  className="wh-workspace-card min-w-0 overflow-hidden"
                 >
                   <button
                     type="button"
@@ -407,7 +456,7 @@ export default function OrderRequestsModule({
                       setWorkspaceTab("overview")
                       setOperationsNavigationContext({ eventId: item.eventId }, { merge: true })
                     }}
-                    className="flex h-full w-full cursor-pointer flex-col justify-between gap-3.5 p-2 pb-4 text-left"
+                    className="group flex h-full w-full cursor-pointer flex-col justify-between gap-3.5 rounded-[inherit] p-2 pb-4 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
                     <div className="space-y-3">
                       <div className="relative aspect-[412/250] w-full overflow-hidden rounded-lg bg-fg/[0.04]">
@@ -426,7 +475,7 @@ export default function OrderRequestsModule({
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
                           <span className="truncate">
-                            {fmtStamp(item.startDateTime)}
+                            {formatEventCardDateTimeRange(item.startDateTime, item.endDateTime)}
                           </span>
                         </div>
                         <h3 className="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
@@ -468,9 +517,14 @@ export default function OrderRequestsModule({
                         <span className="truncate font-mono text-muted-foreground">
                           {item.id}
                         </span>
-                        <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground">
-                          Open workspace
-                          <ArrowRight className="size-3.5" aria-hidden="true" />
+                        <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground/85 transition-colors duration-150 group-hover:text-foreground group-focus-visible:text-foreground">
+                          <span className="underline-offset-4 group-hover:underline group-focus-visible:underline">
+                            Open workspace
+                          </span>
+                          <ArrowRight
+                            className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5"
+                            aria-hidden="true"
+                          />
                         </span>
                       </div>
                     </div>

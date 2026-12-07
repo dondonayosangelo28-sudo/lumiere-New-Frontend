@@ -8,13 +8,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   MapPin,
   Pencil,
   Search,
   Trash2,
   Truck,
-  UserRound,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
 import Dropdown from "../../../components/ui/Dropdown"
@@ -474,7 +472,13 @@ function OperationDetails({ entry, onMarkLoaded, onMarkInTransit, onMarkDelivere
             <dt>{batch ? (inReturnPhase ? "Return trip" : "Dispatch batch") : "Event schedule"}</dt>
             <dd>
               <CalendarDays size={14} aria-hidden="true" />
-              <time dateTime={scheduledAt}>{fmtStamp(scheduledAt)}</time>
+              {batch ? (
+                <time dateTime={scheduledAt}>{fmtStamp(scheduledAt)}</time>
+              ) : (
+                <time dateTime={order.startDateTime}>
+                  {formatEventScheduleRange(order.startDateTime, order.endDateTime)}
+                </time>
+              )}
             </dd>
           </div>
           {batch && (
@@ -522,7 +526,7 @@ function CargoManifest({ rows, actualLabel, eventManifest, onExport }: {
   )
 }
 
-function parseManilaDateTime(value?: string): Date | null {
+export function parseManilaDateTime(value?: string): Date | null {
   const trimmed = value?.trim()
   if (!trimmed) return null
   const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)
@@ -535,40 +539,42 @@ function parseManilaDateTime(value?: string): Date | null {
   return Number.isNaN(target.getTime()) ? null : target
 }
 
-function formatEventStartDate(value?: string): string {
-  const trimmed = value?.trim()
-  if (!trimmed) return "Date pending"
-  const target = parseManilaDateTime(trimmed)
-  if (!target) return trimmed
-  return target.toLocaleDateString("en-US", {
-    timeZone: MANILA_TIME_ZONE,
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  })
-}
-
-function formatEventHours(start?: string, end?: string): string {
+function formatEventScheduleRange(start?: string, end?: string): string {
   const startDate = parseManilaDateTime(start)
-  const endDate = parseManilaDateTime(end)
-  if (!startDate || !endDate) return "Not scheduled"
-  const fmt = (date: Date) =>
+  if (!startDate) return start?.trim() || "Not scheduled"
+  const fmtDate = (date: Date) =>
+    date.toLocaleDateString("en-US", {
+      timeZone: MANILA_TIME_ZONE,
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    })
+  const fmtTime = (date: Date) =>
     date.toLocaleTimeString("en-US", {
       timeZone: MANILA_TIME_ZONE,
       hour: "numeric",
       minute: "2-digit",
     })
-  return `${fmt(startDate)}–${fmt(endDate)}`
+  const dateKey = (date: Date) =>
+    date.toLocaleDateString("en-CA", {
+      timeZone: MANILA_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+  const startLabel = `${fmtDate(startDate)}, ${fmtTime(startDate)}`
+  const endDate = parseManilaDateTime(end)
+  if (!endDate) return startLabel
+  if (dateKey(startDate) === dateKey(endDate)) {
+    return `${startLabel} – ${fmtTime(endDate)}`
+  }
+  return `${startLabel} – ${fmtDate(endDate)}, ${fmtTime(endDate)}`
 }
 
 function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClick: () => void }) {
   const { order, needsAttention, loadingPercent = 0 } = entry
   const batches = (order.dispatchBatches ?? []).filter((batch) => batch.stage !== "Cancelled")
   const outbound = batches.filter((batch) => batch.direction === "outbound").length
-  const dateLabel = formatEventStartDate(order.startDateTime)
-  const hoursLabel = formatEventHours(order.startDateTime, order.endDateTime)
-  const teamLeadLabel =
-    order.teamLeadName?.trim() || order.teamLeadEmail?.trim() || "Team lead pending"
   return (
     <button type="button" className="dispatch-panel dispatch-summary" onClick={onClick}>
       <span className="dispatch-summary-top">
@@ -590,26 +596,6 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
         <span className="dispatch-summary-venue">
           <MapPin size={13.39} aria-hidden="true" />
           <span>{order.venue || "Venue pending"}</span>
-        </span>
-      </span>
-      <span className="dispatch-summary-meta">
-        <span className="dispatch-summary-meta-row">
-          <CalendarDays size={13.39} aria-hidden="true" />
-          <span>
-            Date: <strong>{dateLabel}</strong>
-          </span>
-        </span>
-        <span className="dispatch-summary-meta-row">
-          <Clock size={13.39} aria-hidden="true" />
-          <span>
-            Event Hours: <strong>{hoursLabel}</strong>
-          </span>
-        </span>
-        <span className="dispatch-summary-meta-row">
-          <UserRound size={13.39} aria-hidden="true" />
-          <span>
-            Assigned Team Lead: <strong>{teamLeadLabel}</strong>
-          </span>
         </span>
       </span>
       <span className="dispatch-summary-footer">

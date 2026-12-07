@@ -5,6 +5,14 @@ export type VenueLocation = {
   address?: string
 }
 
+export const DEFAULT_WAREHOUSE_LOCATION: VenueLocation & { label: string } = {
+  label: "Cbphil Manufacturing Corporation — F24R+GGF, Fila Dr, Parañaque, 7001 Metro Manila",
+  name: "Cbphil Manufacturing Corporation",
+  address: "F24R+GGF, Fila Dr, Parañaque, 7001 Metro Manila",
+  latitude: 14.456313,
+  longitude: 121.041297,
+}
+
 export function isVenueLocation(value: VenueLocation | null | undefined): value is VenueLocation {
   return Boolean(
     value &&

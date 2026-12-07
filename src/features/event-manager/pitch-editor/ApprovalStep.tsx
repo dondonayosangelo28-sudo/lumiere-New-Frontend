@@ -82,7 +82,9 @@ export function ApprovalStep({
     : !saved
       ? "Save the pitch, then mark it for presentation before recording approval."
       : dirty
-        ? "Save your changes and mark the pitch for presentation to record approval."
+        ? saved.status === "ready"
+          ? "Save your changes before recording approval."
+          : "Save your changes and mark the pitch for presentation to record approval."
         : saved.status !== "ready"
           ? presentable
             ? "Mark the pitch for presentation before recording approval."
@@ -180,6 +182,29 @@ export function ApprovalStep({
           </li>
         </ul>
 
+        {!approved && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              className={cx("em-text-btn em-presentation-btn", isReady && "is-selected")}
+              onClick={onReady}
+              disabled={!!busy || !presentable || isReady}
+              aria-busy={busy === "ready"}
+            >
+              {busy === "ready" ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden />
+              ) : (
+                <Eye size={15} strokeWidth={1.5} aria-hidden />
+              )}
+              {isReady
+                ? "Marked for presentation"
+                : busy === "ready"
+                  ? "Saving…"
+                  : "Mark for presentation"}
+            </button>
+          </div>
+        )}
+
         {approved ? (
           <div className="em-approved-note space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -243,24 +268,6 @@ export function ApprovalStep({
               {blocker && <span className="em-blocker">{blocker} </span>}
               Stock shortages or low-stock items require a confirmed replenishment request before approval.
             </p>
-            <button
-              type="button"
-              className="em-text-btn mt-3"
-              onClick={onReady}
-              disabled={!!busy || !presentable || isReady}
-              aria-busy={busy === "ready"}
-            >
-              {busy === "ready" ? (
-                <Loader2 size={15} className="animate-spin" aria-hidden />
-              ) : (
-                <Eye size={15} strokeWidth={1.5} aria-hidden />
-              )}
-              {isReady
-                ? "Marked for presentation"
-                : busy === "ready"
-                  ? "Saving…"
-                  : "Mark for presentation"}
-            </button>
           </div>
         )}
       </section>

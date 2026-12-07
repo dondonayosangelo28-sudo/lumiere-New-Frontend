@@ -459,8 +459,9 @@ export default function MoodBoardCanvas({
   ) => {
     if (latest.current.readOnly || uploading) return
     setUploading(true)
-    const additions: Pin[] = [],
-      errors: string[] = []
+    let uploadedCount = 0
+    let filledFrame = false
+    const errors: string[] = []
     try {
       for (const file of files.slice(0, 8)) {
         if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
@@ -500,57 +501,94 @@ export default function MoodBoardCanvas({
             )
             continue
           }
-          const used = [...latest.current.brief.pins, ...additions].reduce(
-            (n, p) => n + (p.image?.startsWith("data:") ? p.image.length : 0),
-            0,
-          )
+          const seenImages = new Set<string>()
+          let used = 0
+          for (const item of [
+            ...latest.current.brief.pins,
+            ...(latest.current.brief.uploads ?? []),
+          ]) {
+            if (item.image?.startsWith("data:") && !seenImages.has(item.image)) {
+              seenImages.add(item.image)
+              used += item.image.length
+            }
+          }
           if (used + image.length > 1_800_000) {
             errors.push(
               "This board's upload budget is full. Remove an upload or use an HTTPS image link.",
             )
             break
           }
+          if (latest.current.readOnly) break
           const width = 240,
             height = Math.min(350, (240 * canvas.height) / canvas.width)
-          const bx = x ?? 50 - width / 16,
-            by = y ?? 50 - height / 10
-          additions.push({
-            id: crypto.randomUUID(),
-            title: file.name.replace(/\.[^.]+$/, ""),
-            image,
-            source: file.name,
-            kind: "image",
-            page: targetPage,
-            x: clamp(bx + additions.length * 3, 0, 70),
-            y: clamp(by + additions.length * 3, 0, 60),
-            width,
-            height,
-            rotation: 0,
-          })
+          const title = file.name.replace(/\.[^.]+$/, "")
+          const existingUploads = latest.current.brief.uploads ?? []
+          const nextUploads = existingUploads.some((u) => u.image === image)
+            ? existingUploads
+            : [
+                ...existingUploads,
+                {
+                  id: crypto.randomUUID(),
+                  title,
+                  image,
+                  source: file.name,
+                  width,
+                  height,
+                },
+              ]
+          // Load into Uploads sidebar first, then place once on the target canvas page.
+          latest.current.update({ uploads: nextUploads })
+
+          const currentPins = latest.current.brief.pins
+          if (frameId && !filledFrame && currentPins.some((p) => p.id === frameId)) {
+            filledFrame = true
+            latest.current.update({
+              uploads: nextUploads,
+              pins: currentPins.map((p) =>
+                p.id === frameId
+                  ? { ...p, kind: "image" as const, image, title, source: file.name }
+                  : p,
+              ),
+            })
+            onSelect(frameId)
+          } else {
+            const bx = x ?? 50 - width / 16,
+              by = y ?? 50 - height / 10
+            const newPin: Pin = {
+              id: crypto.randomUUID(),
+              title,
+              image,
+              source: file.name,
+              kind: "image",
+              page: targetPage,
+              x: clamp(bx + uploadedCount * 3, 0, 70),
+              y: clamp(by + uploadedCount * 3, 0, 60),
+              width,
+              height,
+              rotation: 0,
+            }
+            latest.current.update({
+              uploads: nextUploads,
+              pins: [...currentPins, newPin],
+            })
+            onSelect(newPin.id)
+          }
+          uploadedCount += 1
         } catch {
           errors.push(`${file.name}: could not read this image.`)
         }
       }
       if (files.length > 8) errors.push("Choose up to eight images per upload.")
-      if (additions.length && !latest.current.readOnly) {
-        let current = latest.current.brief.pins,
-          added = additions
-        if (frameId && current.some((p) => p.id === frameId)) {
-          const [first, ...rest] = additions
-          current = current.map((p) =>
-            p.id === frameId
-              ? { ...p, kind: "image" as const, image: first.image, title: first.title, source: first.source }
-              : p,
-          )
-          added = rest
-        }
-        latest.current.update({ pins: [...current, ...added] })
-        onSelect(frameId ?? additions[additions.length - 1].id)
-      }
       if (errors.length) {
         notify({ tone: "error", text: errors.join(" ") })
-      } else if (additions.length && !latest.current.readOnly) {
-        notify({ tone: "success", text: additions.length === 1 ? "Image uploaded." : `${additions.length} images uploaded.` })
+      } else if (uploadedCount > 0 && !latest.current.readOnly) {
+        notify({
+          tone: "success",
+          text:
+            uploadedCount === 1
+              ? "Image uploaded."
+              : `${uploadedCount} images uploaded.`,
+        })
       }
     } catch {
       notify({ tone: "error", text: "Images could not be uploaded. Please try again." })

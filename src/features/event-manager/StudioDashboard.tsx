@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   ArrowRight,
   LayoutGrid,
@@ -6,7 +6,7 @@ import {
   Presentation,
 } from "lucide-react"
 import PageHead, { StateCard } from "./PageHead"
-import { ThemeCard } from "./ConceptsView"
+import { CreatePitchFromThemeModal, ThemeCard } from "./ConceptsView"
 import HeroSlideshow from "./HeroSlideshow"
 import type { Route } from "../../navigation"
 import {
@@ -43,6 +43,23 @@ export function StudioDashboard({
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [dashboardThemes, setDashboardThemes] = useState<ThemeBoard[] | null>(null)
   const [themesFailed, setThemesFailed] = useState(false)
+  const [pendingTheme, setPendingTheme] = useState<ThemeBoard | null>(null)
+  const confirmingRef = useRef(false)
+  const openConfirm = (board: ThemeBoard) => {
+    confirmingRef.current = false
+    setPendingTheme(board)
+  }
+  const closeConfirm = () => {
+    if (confirmingRef.current) return
+    setPendingTheme(null)
+  }
+  const confirmCreate = () => {
+    if (!pendingTheme || confirmingRef.current) return
+    confirmingRef.current = true
+    const target = pendingTheme
+    setPendingTheme(null)
+    toPitches({ kind: "registered-theme", id: target.id })
+  }
   useEffect(() => {
     try {
       setDashboardThemes(listThemeBoards(user))
@@ -147,7 +164,7 @@ export function StudioDashboard({
                 palette: b.details.palette,
               }}
               action="Start a pitch from"
-              onSelect={() => toPitches({ kind: "registered-theme", id: b.id })}
+              onSelect={() => openConfirm(b)}
             />
           ))}
         </ul>
@@ -308,6 +325,11 @@ export function StudioDashboard({
           )}
         </section>
       </div>
+      <CreatePitchFromThemeModal
+        theme={pendingTheme}
+        onClose={closeConfirm}
+        onConfirm={confirmCreate}
+      />
     </div>
   )
 }

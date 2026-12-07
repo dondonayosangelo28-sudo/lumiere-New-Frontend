@@ -1,4 +1,4 @@
-import { Suspense, lazy, useRef, useState, type FormEvent } from "react"
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   ChevronDown,
   ImagePlus,
@@ -28,6 +28,7 @@ import {
 } from "../../../components/ui/ui"
 import {
   isCutoutImage,
+  trimTransparentMarginsForThumbnail,
   validateAssetPhotoFile,
 } from "../background-removal/studio-image"
 import type { StudioSnapshot } from "../background-removal/studio-session"
@@ -156,6 +157,34 @@ function StudioLoadingDialog({ onCancel }: { onCancel: () => void }) {
         </Button>
       </div>
     </OverlayLayer>
+  )
+}
+
+function AssetListThumbnail({ src, label }: { src?: string; label: string }) {
+  const [trimmedSrc, setTrimmedSrc] = useState<string | undefined>(src)
+
+  useEffect(() => {
+    let active = true
+    setTrimmedSrc(src)
+    if (!src) return
+    void trimTransparentMarginsForThumbnail(src).then((resolved) => {
+      if (active) setTrimmedSrc(resolved)
+    })
+    return () => {
+      active = false
+    }
+  }, [src])
+
+  return (
+    <Visual
+      src={trimmedSrc}
+      label={label}
+      fit="contain"
+      className={cx(
+        "size-12 shrink-0 rounded-md",
+        isCutoutImage(src) && "em-product em-product--cutout wh-asset-list-thumb",
+      )}
+    />
   )
 }
 
@@ -595,16 +624,7 @@ export default function AssetInventoryModule({
                     >
                       <td className="py-3 pr-4">
                         <div className="flex items-center gap-3">
-                          <Visual
-                            src={item.image}
-                            label={item.name}
-                            framing={item.thumbnailFraming}
-                            className={cx(
-                              "size-10 shrink-0 rounded-md",
-                              isCutoutImage(item.image) &&
-                                "em-product em-product--cutout",
-                            )}
-                          />
+                          <AssetListThumbnail src={item.image} label={item.name} />
                           <div>
                             <div className="font-semibold text-foreground">
                               {item.name}
