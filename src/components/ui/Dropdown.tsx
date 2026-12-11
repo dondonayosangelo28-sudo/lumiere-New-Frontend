@@ -1,5 +1,5 @@
 import { useCloseOnOverlay, useOverlayContainer } from '../overlay/OverlayLayer'
-import { Children, isValidElement, useState, type ReactNode, type SelectHTMLAttributes, type ChangeEvent } from 'react'
+import { Children, forwardRef, isValidElement, useState, type ReactNode, type SelectHTMLAttributes, type ChangeEvent } from 'react'
 import { Select } from '@base-ui/react/select'
 import { Check } from 'lucide-react'
 import { cx } from './ui'
@@ -8,7 +8,7 @@ export const dropdownSurface = 'rounded-lg border border-line bg-card p-1 text-f
 export const dropdownItem = 'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-fg/10 focus-visible:bg-fg/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fg/30 data-highlighted:bg-fg/10 data-highlighted:ring-1 data-highlighted:ring-inset data-highlighted:ring-fg/30 data-selected:bg-fg/15 data-selected:font-semibold data-disabled:cursor-default data-disabled:text-muted-foreground data-disabled:opacity-60'
 
 // Accept existing option children so filters retain their values, labels, and validation.
-export default function Dropdown({ children, value, defaultValue, onChange, className, disabled, required, name, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+const Dropdown = forwardRef<HTMLButtonElement, SelectHTMLAttributes<HTMLSelectElement>>(function Dropdown({ children, value, defaultValue, onChange, className, disabled, required, name, ...props }, ref) {
   const container = useOverlayContainer()
   const [open, setOpen] = useState(false)
   useCloseOnOverlay(() => setOpen(false))
@@ -31,8 +31,14 @@ export default function Dropdown({ children, value, defaultValue, onChange, clas
       const target = { value: nextVal, name: name ?? '' }
       onChange?.({ target, currentTarget: target } as ChangeEvent<HTMLSelectElement>)
     }}>
-      <Select.Trigger id={props.id} title={props.title} tabIndex={props.tabIndex} aria-label={props['aria-label']} aria-labelledby={props['aria-labelledby']} aria-invalid={props['aria-invalid']} aria-describedby={props['aria-describedby']} className={cx(className, 'flex items-center text-left outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60', isPrompt ? 'text-muted-foreground/70!' : 'text-foreground')} >
-        <Select.Value />
+      <Select.Trigger
+        ref={ref}
+        {...(props as Record<string, unknown>)}
+        className={cx(className, 'flex items-center text-left outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60', isPrompt ? 'text-muted-foreground/70!' : 'text-foreground')}
+      >
+        <span className="min-w-0 flex-1 truncate">
+          <Select.Value />
+        </span>
       </Select.Trigger>
       <Select.Portal container={container}>
         <Select.Positioner align="start" sideOffset={6} collisionPadding={8} alignItemWithTrigger={false} className="z-[100] max-w-[calc(100vw-16px)]">
@@ -48,4 +54,6 @@ export default function Dropdown({ children, value, defaultValue, onChange, clas
       </Select.Portal>
     </Select.Root>
   )
-}
+})
+
+export default Dropdown

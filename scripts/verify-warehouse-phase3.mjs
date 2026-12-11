@@ -1271,4 +1271,177 @@ assert.ok(
   "Event duty contributions must persist across refresh",
 )
 
+// ----------------------------------------------------------------------------
+// 9. Crew & Scheduling: Legacy Approved Leave Records Missing crewEmail
+// ----------------------------------------------------------------------------
+console.log(
+  "Phase 3.9: Legacy approved leave missing crewEmail skips safely while valid leave blocks...",
+)
+const crewSchedulingUtils = await import("../src/features/warehouse/modules/crewSchedulingUtils.ts")
+const baseLeaveState = store.readOperationsStore()
+const legacyMissingLeave = {
+  id: "leave-legacy-missing-email",
+  crewName: crewActorA.name,
+  requestedStart: "2026-09-10",
+  requestedEnd: "2026-09-12",
+  startDate: "2026-09-10",
+  endDate: "2026-09-12",
+  message: "Legacy saved record without email",
+  status: "Approved",
+  submittedAt: "2026-09-01T02:00:00.000Z",
+}
+const legacyBlankLeave = {
+  id: "leave-legacy-blank-email",
+  crewEmail: "   ",
+  crewName: crewActorA.name,
+  requestedStart: "2026-09-10",
+  requestedEnd: "2026-09-12",
+  startDate: "2026-09-10",
+  endDate: "2026-09-12",
+  message: "Legacy saved record with blank email",
+  status: "Approved",
+  submittedAt: "2026-09-01T03:00:00.000Z",
+}
+const validApprovedLeave = {
+  id: "leave-valid-block",
+  crewEmail: crewActorB.email,
+  crewName: crewActorB.name,
+  requestedStart: "2026-09-10",
+  requestedEnd: "2026-09-12",
+  startDate: "2026-09-10",
+  endDate: "2026-09-12",
+  message: "Valid approved leave",
+  status: "Approved",
+  submittedAt: "2026-09-02T02:00:00.000Z",
+}
+const persistedWithLegacyLeave = {
+  ...baseLeaveState,
+  leaveLetters: [legacyMissingLeave, legacyBlankLeave, validApprovedLeave],
+}
+localStorageMock.setItem(
+  store.OPERATIONS_STORAGE_KEY,
+  JSON.stringify(persistedWithLegacyLeave),
+)
+const reloadedLeaveState = store.readOperationsStore()
+assert.equal(
+  reloadedLeaveState.leaveLetters.some((l) => l.id === "leave-legacy-missing-email"),
+  true,
+  "Saved legacy approved leave record missing crewEmail must be preserved in storage",
+)
+assert.equal(
+  reloadedLeaveState.leaveLetters.some((l) => l.id === "leave-valid-block"),
+  true,
+  "Saved valid approved leave record must be preserved in storage",
+)
+
+const validLeaves = crewSchedulingUtils.getValidApprovedLeaves(reloadedLeaveState.leaveLetters)
+assert.equal(validLeaves.length, 1, "Only the valid approved leave record should validate")
+assert.equal(validLeaves[0].crewEmail, crewActorB.email.toLowerCase())
+assert.equal(
+  validLeaves.some((l) => l.crewEmail === crewActorA.email.toLowerCase()),
+  false,
+  "Must not infer crewEmail from crewName on legacy approved leave",
+)
+
+const bookingsFromValid = crewSchedulingUtils.getCrewBookingsForRange(
+  reloadedLeaveState,
+  "2026-09-10",
+  "2026-09-12",
+  undefined,
+  validLeaves,
+)
+const bookingsFromRaw = crewSchedulingUtils.getCrewBookingsForRange(
+  reloadedLeaveState,
+  "2026-09-10",
+  "2026-09-12",
+  undefined,
+  reloadedLeaveState.leaveLetters,
+)
+assert.equal(bookingsFromValid.has(crewActorB.email.toLowerCase()), true)
+assert.equal(bookingsFromRaw.has(crewActorB.email.toLowerCase()), true)
+assert.equal(bookingsFromValid.has(crewActorA.email.toLowerCase()), false)
+assert.equal(bookingsFromRaw.has(crewActorA.email.toLowerCase()), false)
+
+const freeCrew = crewSchedulingUtils.getWholePeriodFreeCrew({
+  state: reloadedLeaveState,
+  order: {
+    eventId: "evt-leave-regression",
+    startDateTime: "2026-09-10T09:00:00+08:00",
+    endDateTime: "2026-09-12T18:00:00+08:00",
+  },
+  hasCustomAssets: false,
+  startDate: "2026-09-10",
+  deadlineDate: "2026-09-12",
+  availableCrew: [
+    { email: crewActorA.email, name: crewActorA.name },
+    { email: crewActorB.email, name: crewActorB.name },
+  ],
+  approvedLeaves: validLeaves,
+})
+assert.deepEqual(
+  freeCrew.map((c) => c.email),
+  [crewActorA.email],
+  "Valid leave must block crewActorB while missing crewEmail leaves crewActorA unblocked",
+)
+
+const freeCrewFromRaw = crewSchedulingUtils.getWholePeriodFreeCrew({
+  state: reloadedLeaveState,
+  order: {
+    eventId: "evt-leave-regression",
+    startDateTime: "2026-09-10T09:00:00+08:00",
+    endDateTime: "2026-09-12T18:00:00+08:00",
+  },
+  hasCustomAssets: false,
+  startDate: "2026-09-10",
+  deadlineDate: "2026-09-12",
+  availableCrew: [
+    { email: crewActorA.email, name: crewActorA.name },
+    { email: crewActorB.email, name: crewActorB.name },
+  ],
+  approvedLeaves: reloadedLeaveState.leaveLetters,
+})
+assert.deepEqual(
+  freeCrewFromRaw.map((c) => c.email),
+  [crewActorA.email],
+  "getWholePeriodFreeCrew must skip malformed raw leave records and still block valid leave",
+)
+
+const autoPreviewFromRaw = crewSchedulingUtils.buildAutoAssignPreview({
+  state: reloadedLeaveState,
+  order: {
+    eventId: "evt-leave-regression",
+    startDateTime: "2026-09-10T09:00:00+08:00",
+    endDateTime: "2026-09-12T18:00:00+08:00",
+  },
+  jobs: [],
+  jobDrafts: {},
+  startDate: "2026-09-10",
+  deadlineDate: "2026-09-12",
+  availableCrew: [
+    { email: crewActorA.email, name: crewActorA.name },
+    { email: crewActorB.email, name: crewActorB.name },
+  ],
+  desiredOnsiteCount: 1,
+  approvedLeaves: reloadedLeaveState.leaveLetters,
+})
+assert.equal(autoPreviewFromRaw.availablePoolCount, 1)
+assert.deepEqual(autoPreviewFromRaw.onsiteEmails, [crewActorA.email])
+
+const scheduleIndex = crewSchedulingUtils.buildCrewScheduleIndex(reloadedLeaveState, validLeaves)
+const cellA = crewSchedulingUtils.getIndexedScheduleCellData(
+  scheduleIndex,
+  crewActorA.email,
+  "2026-09-11",
+  "2026-09-11",
+)
+const cellB = crewSchedulingUtils.getIndexedScheduleCellData(
+  scheduleIndex,
+  crewActorB.email,
+  "2026-09-11",
+  "2026-09-11",
+)
+assert.notEqual(cellA.state, "leave")
+assert.equal(cellB.state, "leave")
+assert.equal(cellB.approvedLeave?.id, "leave-valid-block")
+
 console.log("All Phase 3 Warehouse Operations & Ground Crew checks passed!")

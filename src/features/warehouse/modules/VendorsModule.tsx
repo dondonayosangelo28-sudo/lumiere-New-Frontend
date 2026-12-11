@@ -611,7 +611,6 @@ export default function VendorsModule({
                   </div>
                   <div
                     className="mt-1 break-words text-sm font-medium text-foreground"
-                    title={viewingVendor.contactPerson || undefined}
                   >
                     {viewingVendor.contactPerson || "Not provided"}
                   </div>
@@ -622,7 +621,6 @@ export default function VendorsModule({
                   </div>
                   <div
                     className="mt-1 break-words text-sm font-medium text-foreground"
-                    title={viewingVendor.phone || undefined}
                   >
                     {viewingVendor.phone || "Not provided"}
                   </div>

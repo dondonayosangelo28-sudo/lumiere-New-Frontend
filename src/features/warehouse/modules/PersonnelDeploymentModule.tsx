@@ -1,49 +1,101 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
+import { Popover } from "@base-ui/react/popover"
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowRight,
-  Calendar,
+  Check,
   CheckCircle2,
-  Plus,
-  UserCheck,
-  UserMinus,
-  UserPlus,
+  Clock3,
+  Info,
+  Lock,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
   Users,
+  X,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
-import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
-import { fmtStamp } from "../../event-manager/shared"
 import {
+  useCloseOnOverlay,
+  useOverlayContainer,
+} from "../../../components/overlay/OverlayLayer"
+import DatePicker from "../../../components/ui/DatePicker"
+import { dropdownSurface } from "../../../components/ui/Dropdown"
+import Tooltip from "../../../components/ui/Tooltip"
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  PageHeader,
+  cx,
+} from "../../../components/ui/ui"
+import {
+  DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   addCrewToEventRoster,
-  calculateGuestBasedEventStaffing,
-  calculateWorkingLeadCapacity,
-  cancelScheduledShift,
-  computeWarehouseOverviewData,
-  confirmWorkerAssignmentCompletion,
+  confirmProductionJobWindowAndEstimate,
   designateEventTeamLead,
   getAvailableGroundCrewAccounts,
   hasInSessionOperationsNavigation,
-  previewRosterOrLeadChangeImpact,
   removeCrewFromEventRoster,
-  resolveMigrationReviewFlag,
-  scheduleWorkerShift,
   useOperationsStore,
-  validateAndComputeShiftSchedule,
   validateStoreSchedulesAndWorkload,
-  type CustomFabricationStatus,
+  type EstimateBasis,
   type OperationsNavigationContext,
   type OpsActor,
-  type ShiftActivityType,
 } from "../../../operations/store"
 import { useNotify } from "../warehouse-shared"
+import CrewScheduleTab from "./CrewScheduleTab"
+import LeaveLettersTab from "./LeaveLettersTab"
+import {
+  buildAutoAssignPreview,
+  extractManilaDateKey,
+  formatManilaDateTile,
+  formatManilaMonthDay,
+  formatManilaShortDate,
+  getCrewBookingsForRange,
+  getEventPlanningStatus,
+  getJobHoursAndCrew,
+  getManilaTodayKey,
+  getOnsiteGuestRange,
+  getValidApprovedLeaves,
+  getWholePeriodFreeCrew,
+  inclusiveManilaDays,
+  isProductionWorkStarted,
+  shiftManilaDateKey,
+} from "./crewSchedulingUtils"
+
+type TopTab = "planning" | "schedule" | "leave"
+type StepKey = 0 | 1 | 2 | 3
+
+type JobDraftState = {
+  estHours: string
+  basis: EstimateBasis
+  savedCompleteSetTotal?: number
+  initialConvertedPerItem?: string
+  minCrew: number
+  participants: string[]
+  leadEmail: string
+}
+
+type StepOption = {
+  key: StepKey
+  label: string
+}
+
+const STEP_LABELS: StepOption[] = [
+  { key: 0, label: "Production window" },
+  { key: 1, label: "Labor hours" },
+  { key: 2, label: "Crew assignment" },
+  { key: 3, label: "Confirm" },
+]
 
 export default function PersonnelDeploymentModule({
   actor,
   initialEventId,
-  initialJobId,
+  initialJobId: _initialJobId,
   embedded = false,
-  onNavigate,
+  onNavigate: _onNavigate,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -57,2335 +109,2689 @@ export default function PersonnelDeploymentModule({
   const state = useOperationsStore()
   const notify = useNotify()
   const availableCrew = getAvailableGroundCrewAccounts()
+  const todayKey = getManilaTodayKey()
+  const tomorrowKey = shiftManilaDateKey(todayKey, 1)
+
+  const leaveLetters = state.leaveLetters ?? []
+  const pendingLeaveCount = leaveLetters.filter(
+    (l) => l.status === "Waiting for checking",
+  ).length
+  const approvedLeaves = useMemo(
+    () => getValidApprovedLeaves(leaveLetters),
+    [leaveLetters],
+  )
+
+  const [topTab, setTopTab] = useState<TopTab>("planning")
+
+  // Incoming events sidebar filters
+  const [eventSearch, setEventSearch] = useState("")
+  const [eventStatusFilter, setEventStatusFilter] =
+    useState<"all" | "Received" | "Planned" | "Confirmed" | "Crew shortage">(
+      "all",
+    )
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false)
+  const overlayContainer = useOverlayContainer()
+  useCloseOnOverlay(() => setFilterMenuOpen(false))
+
+  const scheduleValidation = useMemo(
+    () => validateStoreSchedulesAndWorkload(state),
+    [state],
+  )
+  const conflictEventIds = useMemo(
+    () => new Set(scheduleValidation.conflicts.map((c) => c.eventId)),
+    [scheduleValidation.conflicts],
+  )
 
   const [selectedEventId, setSelectedEventId] = useState(() => {
-    if (initialEventId && state.orderRequests.some((o) => o.eventId === initialEventId)) {
+    if (
+      initialEventId &&
+      state.orderRequests.some((o) => o.eventId === initialEventId)
+    ) {
       return initialEventId
     }
     return state.orderRequests[0]?.eventId ?? ""
   })
 
-  const [crewSubTab, setCrewSubTab] = useState<"upcoming" | "rosters">("upcoming")
-  const [staffingEventOpen, setStaffingEventOpen] = useState<boolean>(() =>
-    Boolean(
-      !embedded &&
-        hasInSessionOperationsNavigation() &&
-        ((initialEventId && state.orderRequests.some((o) => o.eventId === initialEventId)) ||
-          initialJobId),
-    ),
-  )
-  const [directoryOpen, setDirectoryOpen] = useState(false)
-  const [assignModalOpen, setAssignModalOpen] = useState(false)
-  const [assignTargetEventId, setAssignTargetEventId] = useState<string>(
-    () => initialEventId || state.orderRequests[0]?.eventId || "",
-  )
-  const [assignCrewEmail, setAssignCrewEmail] = useState<string>(
-    () => availableCrew[0]?.email ?? "",
-  )
-  const [assignCustomName, setAssignCustomName] = useState("")
-  const [assignMakeLead, setAssignMakeLead] = useState(false)
-
   useEffect(() => {
     if (
-      !embedded &&
-      hasInSessionOperationsNavigation() &&
       initialEventId &&
-      state.orderRequests.some((o) => o.eventId === initialEventId)
+      state.orderRequests.some((o) => o.eventId === initialEventId) &&
+      (embedded || hasInSessionOperationsNavigation())
     ) {
       setSelectedEventId(initialEventId)
-      setStaffingEventOpen(true)
-    } else if (!embedded && initialEventId === undefined) {
-      setStaffingEventOpen(false)
     }
   }, [embedded, initialEventId, state.orderRequests])
 
-  useEffect(() => {
-    if (!embedded && hasInSessionOperationsNavigation() && initialJobId) {
-      setStaffingEventOpen(true)
-    }
-  }, [embedded, initialJobId])
-
   const effectiveEventId = embedded ? (initialEventId ?? "") : selectedEventId
-  const order = embedded
-    ? state.orderRequests.find((o) => o.eventId === effectiveEventId)
-    : (state.orderRequests.find((o) => o.eventId === effectiveEventId) ?? state.orderRequests[0])
-
-  // 1. Roster Add State
-  const [rosterCrewEmail, setRosterCrewEmail] = useState(
-    availableCrew[0]?.email ?? "crew@demo.com",
+  const order = useMemo(
+    () =>
+      state.orderRequests.find((o) => o.eventId === effectiveEventId) ??
+      (embedded ? undefined : state.orderRequests[0]),
+    [embedded, effectiveEventId, state.orderRequests],
   )
-  const [customRosterName, setCustomRosterName] = useState("")
 
-  // 2. Roster Removal Impact Preview State
-  const [removingCrewEmail, setRemovingCrewEmail] = useState<string | null>(null)
-  const [removalReason, setRemovalReason] = useState("")
-  const [removalReassignEmail, setRemovalReassignEmail] = useState("")
-  const [removalCancelShifts, setRemovalCancelShifts] = useState(false)
-
-  // 3. Explicit Team Lead Selection / Replacement State
-  const [replaceLeadEmail, setReplaceLeadEmail] = useState("")
-  const [replaceReason, setReplaceReason] = useState("")
-
-  // 4. Structured Asia/Manila Shift Scheduling Form State
-  const [shiftScopeJobId, setShiftScopeJobId] = useState<string>(initialJobId ?? "")
-  const [shiftCrewEmail, setShiftCrewEmail] = useState("crew@demo.com")
-  const [shiftActivityType, setShiftActivityType] = useState<ShiftActivityType>("fabrication")
-  const [shiftAssignmentTargetId, setShiftAssignmentTargetId] = useState<string>("")
-  const [shiftStartDateTime, setShiftStartDateTime] = useState("2026-04-20T08:00")
-  const [shiftEndDateTime, setShiftEndDateTime] = useState("2026-04-20T17:00")
-  const [shiftBreakMinutes, setShiftBreakMinutes] = useState("60")
-  const [shiftBreakStart, setShiftBreakStart] = useState("")
-  const [shiftBreakEnd, setShiftBreakEnd] = useState("")
-  const [shiftIsShared, setShiftIsShared] = useState(false)
-  const [shiftRequiredSimultaneousCrew, setShiftRequiredSimultaneousCrew] = useState("2")
-  const [shiftInstructions, setShiftInstructions] = useState("")
-
-  // 5. Shift Cancellation State
-  const [cancelReasonByShiftId, setCancelReasonByShiftId] = useState<Record<string, string>>({})
-
-  // 6. Migration Review Resolution State
-  const [flagReasonById, setFlagReasonById] = useState<Record<string, string>>({})
-  const [flagNewStatusById, setFlagNewStatusById] = useState<
-    Record<string, CustomFabricationStatus>
-  >({})
-  const [flagParticipantsById, setFlagParticipantsById] = useState<Record<string, string>>({})
-  const [flagConfirmedLeadById, setFlagConfirmedLeadById] = useState<Record<string, string>>({})
-  const [flagReplacementCrewById, setFlagReplacementCrewById] = useState<Record<string, string>>({})
-  const [flagExplicitDemoConfirmById, setFlagExplicitDemoConfirmById] = useState<
-    Record<string, boolean>
-  >({})
-
-  // 7. Legacy Assignment Form State (preserved for compatibility)
-  const [legacyCrewEmail, setLegacyCrewEmail] = useState(
-    availableCrew[0]?.email ?? "crew@demo.com",
+  const eventJobs = useMemo(
+    () =>
+      order
+        ? state.fabricationJobs.filter((j) => j.eventId === order.eventId)
+        : [],
+    [order, state.fabricationJobs],
   )
-  const [legacySchedule, setLegacySchedule] = useState("Apr 25, 2026 · 07:00 AM – 11:59 PM")
-  const [legacyShiftLabel, setLegacyShiftLabel] = useState("Shift 1 — Ingress, Event & Return")
-  const [legacyDuties, setLegacyDuties] = useState(
-    "Execute dispatch loading counts, venue arrival checks, event hours monitoring, and warehouse return audit.",
+
+  const eventFilterCounts = useMemo(() => {
+    let received = 0
+    let crewGenerated = 0
+    let confirmed = 0
+    let crewShortage = 0
+    for (const o of state.orderRequests) {
+      const jobs = state.fabricationJobs.filter((j) => j.eventId === o.eventId)
+      const status = getEventPlanningStatus(o, jobs)
+      if (status === "Received") received++
+      else if (status === "Planned") crewGenerated++
+      else if (status === "Confirmed") confirmed++
+      if (conflictEventIds.has(o.eventId)) crewShortage++
+    }
+    return {
+      all: state.orderRequests.length,
+      Received: received,
+      Planned: crewGenerated,
+      Confirmed: confirmed,
+      "Crew shortage": crewShortage,
+    }
+  }, [conflictEventIds, state.fabricationJobs, state.orderRequests])
+
+  const filteredEvents = useMemo(() => {
+    const q = eventSearch.trim().toLowerCase()
+    return state.orderRequests.filter((o) => {
+      const jobs = state.fabricationJobs.filter((j) => j.eventId === o.eventId)
+      const status = getEventPlanningStatus(o, jobs)
+      if (eventStatusFilter === "Crew shortage") {
+        if (!conflictEventIds.has(o.eventId)) return false
+      } else if (eventStatusFilter !== "all" && status !== eventStatusFilter) {
+        return false
+      }
+      if (
+        q &&
+        !o.eventTitle.toLowerCase().includes(q) &&
+        !o.venue.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+  }, [
+    conflictEventIds,
+    eventSearch,
+    eventStatusFilter,
+    state.fabricationJobs,
+    state.orderRequests,
+  ])
+
+  const eventDateKey = extractManilaDateKey(order?.startDateTime)
+  const receivedDateKey = extractManilaDateKey(order?.approvedAt)
+  const productionStarted = useMemo(
+    () => isProductionWorkStarted(eventJobs),
+    [eventJobs],
   )
-  const [legacyMakeLead, setLegacyMakeLead] = useState(false)
+  const planningStatus = order
+    ? getEventPlanningStatus(order, eventJobs)
+    : "Received"
+
+  // Stepper & draft state (keyed per selected event)
+  const [step, setStep] = useState<StepKey>(0)
+  const [maxReachedStep, setMaxReachedStep] = useState<StepKey>(0)
+  const [startDate, setStartDate] = useState("")
+  const [deadlineDate, setDeadlineDate] = useState("")
+  const [jobDrafts, setJobDrafts] = useState<Record<string, JobDraftState>>({})
+  const [onsiteDraftEmails, setOnsiteDraftEmails] = useState<string[]>([])
+  const [onsiteLeadDraft, setOnsiteLeadDraft] = useState("")
+  const [desiredOnsiteCount, setDesiredOnsiteCount] = useState(1)
+  const [planGenerated, setPlanGenerated] = useState(false)
+  const [shortageFlagged, setShortageFlagged] = useState(false)
+  const [isEditingConfirmed, setIsEditingConfirmed] = useState(false)
+  const [editResetOpen, setEditResetOpen] = useState(false)
+  const [referenceJobId, setReferenceJobId] = useState<string | null>(null)
+  const [generatedSignature, setGeneratedSignature] = useState<string | null>(
+    null,
+  )
+  const [planInvalidated, setPlanInvalidated] = useState(false)
+  const [confirmModalOpen, setConfirmModalOpen] = useState(false)
+  const [confirmError, setConfirmError] = useState<string | null>(null)
+  const [savingPlan, setSavingPlan] = useState(false)
+
+  // Re-initialize drafts whenever the selected event changes
+  useEffect(() => {
+    if (!order) return
+    const jobs = state.fabricationJobs.filter(
+      (j) => j.eventId === order.eventId,
+    )
+    const evDate = extractManilaDateKey(order.startDateTime) || todayKey
+    const computedDeadline = shiftManilaDateKey(evDate, -2)
+    const isConfirmed =
+      jobs.length > 0 &&
+      jobs.every((j) => Boolean(j.productionWindow?.confirmed))
+    const savedStart = jobs.find((j) => j.productionWindow?.startDate)
+      ?.productionWindow?.startDate
+    const savedDeadline = isConfirmed
+      ? (jobs.find((j) => j.productionWindow?.deadlineDate)?.productionWindow
+        ?.deadlineDate ?? computedDeadline)
+      : computedDeadline
+
+    const initialStart = isConfirmed
+      ? (savedStart ?? tomorrowKey)
+      : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
+        ? savedStart
+        : tomorrowKey <= savedDeadline
+          ? tomorrowKey
+          : savedDeadline
+
+    setStartDate(initialStart <= savedDeadline ? initialStart : savedDeadline)
+    setDeadlineDate(savedDeadline)
+
+    const nextDrafts: Record<string, JobDraftState> = {}
+    for (const job of jobs) {
+      const est =
+        job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
+      const rawBasis = job.estimateBasis ?? job.spec.estimateBasis ?? "per-unit"
+      const qty = Math.max(1, job.spec.requestedQty)
+      const isCompleteSet =
+        rawBasis === "complete-set" && est !== undefined && qty > 1
+      const perItemStr =
+        est !== undefined
+          ? isCompleteSet
+            ? String(Math.round((est / qty) * 100) / 100)
+            : String(est)
+          : ""
+      nextDrafts[job.id] = {
+        estHours: perItemStr,
+        basis: "per-unit",
+        savedCompleteSetTotal: isCompleteSet ? est : undefined,
+        initialConvertedPerItem: isCompleteSet ? perItemStr : undefined,
+        minCrew: Math.max(1, job.spec.defaultSharedShiftMinCrew ?? 1),
+        participants: [
+          ...(job.participantEmails ?? job.assignedCrewEmails ?? []),
+        ],
+        leadEmail: job.productionLeadEmail ?? job.inheritedLeadEmail ?? "",
+      }
+    }
+    setJobDrafts(nextDrafts)
+
+    const activeRoster = (order.eventRoster ?? [])
+      .filter((r) => !r.removedAt)
+      .map((r) => r.crewEmail)
+    const guestRange = getOnsiteGuestRange(order.pax)
+    setOnsiteDraftEmails(activeRoster)
+    setOnsiteLeadDraft(order.teamLeadEmail ?? activeRoster[0] ?? "")
+    setDesiredOnsiteCount(
+      activeRoster.length > 0
+        ? Math.max(
+          guestRange.minCrew,
+          Math.min(guestRange.maxCrew, activeRoster.length),
+        )
+        : guestRange.minCrew,
+    )
+    const hasExistingAssignments =
+      isConfirmed ||
+      activeRoster.length > 0 ||
+      jobs.some(
+        (j) => (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
+      )
+    setPlanGenerated(hasExistingAssignments)
+    setShortageFlagged(false)
+    setIsEditingConfirmed(false)
+    setEditResetOpen(false)
+    setGeneratedSignature(null)
+    setPlanInvalidated(false)
+
+    if (jobs.length === 0) {
+      const confirmedNoFab =
+        (order.eventRoster ?? []).some((r) => !r.removedAt) &&
+        (Boolean(order.teamLeadEmail) ||
+          (order.eventSchedules ?? []).some((s) => s.status === "scheduled"))
+      setStep(confirmedNoFab ? 3 : 2)
+      setMaxReachedStep(confirmedNoFab ? 3 : 2)
+    } else if (
+      jobs.every((j) => Boolean(j.productionWindow?.confirmed)) ||
+      isProductionWorkStarted(jobs)
+    ) {
+      setStep(3)
+      setMaxReachedStep(3)
+    } else {
+      setStep(0)
+      setMaxReachedStep(0)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.eventId])
+
+  const isConfirmedProductionInStore =
+    eventJobs.length > 0 &&
+    eventJobs.every((j) => Boolean(j.productionWindow?.confirmed))
+
+  const deadlineUnavailable =
+    eventJobs.length > 0 &&
+    !isConfirmedProductionInStore &&
+    Boolean(deadlineDate) &&
+    tomorrowKey > deadlineDate
+
+  const deadlinePassed =
+    eventJobs.length > 0 && Boolean(deadlineDate) && deadlineDate < todayKey
+
+  const daysToDeadline = useMemo(() => {
+    if (!deadlineDate || !/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)) return 0
+    const a = new Date(`${todayKey}T12:00:00+08:00`).getTime()
+    const b = new Date(`${deadlineDate}T12:00:00+08:00`).getTime()
+    return Math.round((b - a) / 86_400_000)
+  }, [deadlineDate, todayKey])
+
+  const productionDays = useMemo(
+    () => inclusiveManilaDays(startDate, deadlineDate),
+    [deadlineDate, startDate],
+  )
+
+  const isWindowValid =
+    eventJobs.length === 0 ||
+    (Boolean(startDate) &&
+      Boolean(deadlineDate) &&
+      !deadlineUnavailable &&
+      productionDays > 0 &&
+      ((isConfirmedProductionInStore && !isEditingConfirmed) ||
+        productionStarted ||
+        startDate >= tomorrowKey))
+
+  const laborSummary = useMemo(() => {
+    let totalHours = 0
+    let allValid = true
+    let maxJobMinCrew = eventJobs.length > 0 ? 1 : 0
+    const perJob: Record<string, {
+      totalHours: number
+      neededCrew: number
+      validHours: boolean
+    }> = {}
+    for (const job of eventJobs) {
+      const draft = jobDrafts[job.id]
+      const preserveCompleteSet =
+        draft?.savedCompleteSetTotal !== undefined &&
+        draft.estHours === draft.initialConvertedPerItem
+      const estNum = preserveCompleteSet
+        ? draft.savedCompleteSetTotal
+        : draft?.estHours
+          ? Number(draft.estHours)
+          : undefined
+      const res = getJobHoursAndCrew(
+        job,
+        estNum,
+        preserveCompleteSet ? "complete-set" : "per-unit",
+        draft?.minCrew ?? 1,
+        Math.max(1, productionDays),
+      )
+      perJob[job.id] = res
+      totalHours += res.totalHours
+      maxJobMinCrew = Math.max(maxJobMinCrew, res.neededCrew)
+      if (!res.validHours) allValid = false
+    }
+    const safeDays = Math.max(1, productionDays)
+    const recommendedProductionCrew =
+      eventJobs.length === 0
+        ? 0
+        : Math.max(
+          maxJobMinCrew,
+          Math.ceil(
+            totalHours / (DEFAULT_PRODUCTIVE_HOURS_PER_DAY * safeDays),
+          ),
+        )
+
+    return {
+      totalHours: Math.round(totalHours * 100) / 100,
+      allValid: eventJobs.length === 0 || allValid,
+      perJob,
+      recommendedProductionCrew,
+    }
+  }, [eventJobs, jobDrafts, productionDays])
+
+  // Crew counts (unique people)
+  const uniqueProductionEmails = useMemo(() => {
+    const set = new Set<string>()
+    for (const job of eventJobs) {
+      for (const email of jobDrafts[job.id]?.participants ?? []) {
+        set.add(email.toLowerCase())
+      }
+    }
+    return [...set]
+  }, [eventJobs, jobDrafts])
+
+  const uniqueEventTeamEmails = useMemo(() => {
+    const set = new Set<string>([
+      ...uniqueProductionEmails,
+      ...onsiteDraftEmails.map((e) => e.toLowerCase()),
+    ])
+    return [...set]
+  }, [onsiteDraftEmails, uniqueProductionEmails])
+
+  // Bookings across other events for conflict/availability display
+  const otherEventBookings = useMemo(() => {
+    if (!order) return new Map()
+    const rStart = startDate || eventDateKey || todayKey
+    const rEnd =
+      deadlineDate && deadlineDate >= (eventDateKey || rStart)
+        ? deadlineDate
+        : eventDateKey || rStart
+    return getCrewBookingsForRange(state, rStart, rEnd, order.eventId)
+  }, [deadlineDate, eventDateKey, order, startDate, state, todayKey])
+
+  const guestStaffing = useMemo(
+    () => getOnsiteGuestRange(order?.pax ?? 0),
+    [order?.pax],
+  )
+
+  const currentPlanSignature = useMemo(() => {
+    const jobParts = eventJobs
+      .map((j) => {
+        const d = jobDrafts[j.id]
+        return `${j.id}:${d?.estHours ?? ""}:${d?.basis ?? "per-unit"}:${d?.minCrew ?? 1}`
+      })
+      .join(",")
+    return `${startDate}|${deadlineDate}|${jobParts}`
+  }, [deadlineDate, eventJobs, jobDrafts, startDate])
+
+  const activeRoster = useMemo(
+    () => (order?.eventRoster ?? []).filter((r) => !r.removedAt),
+    [order?.eventRoster],
+  )
+
+  const allConfirmedInStore = useMemo(() => {
+    if (!order) return false
+    if (eventJobs.length === 0) {
+      return (
+        activeRoster.length > 0 &&
+        (Boolean(order.teamLeadEmail) ||
+          (order.eventSchedules ?? []).some((s) => s.status === "scheduled"))
+      )
+    }
+    return eventJobs.every((j) => Boolean(j.productionWindow?.confirmed))
+  }, [activeRoster.length, eventJobs, order])
+
+  const effectiveConfirmedLock = allConfirmedInStore && !isEditingConfirmed
+  const effectiveProductionStarted =
+    productionStarted ||
+    (isConfirmedProductionInStore &&
+      Boolean(startDate) &&
+      startDate <= todayKey)
+  const assignmentReadOnly =
+    effectiveConfirmedLock || effectiveProductionStarted || deadlinePassed
+
+  const wholePeriodPool = useMemo(() => {
+    if (!order) return []
+    return getWholePeriodFreeCrew({
+      state,
+      order,
+      hasCustomAssets: eventJobs.length > 0,
+      startDate: startDate || eventDateKey || todayKey,
+      deadlineDate: deadlineDate || eventDateKey || todayKey,
+      availableCrew,
+      approvedLeaves,
+    })
+  }, [
+    approvedLeaves,
+    availableCrew,
+    deadlineDate,
+    eventDateKey,
+    eventJobs.length,
+    order,
+    startDate,
+    state,
+    todayKey,
+  ])
+
+  const shortageCount = effectiveConfirmedLock
+    ? 0
+    : Math.max(
+      0,
+      laborSummary.recommendedProductionCrew +
+      desiredOnsiteCount -
+      wholePeriodPool.length,
+    )
 
   useEffect(() => {
-    if (initialJobId !== undefined) {
-      setShiftScopeJobId(initialJobId)
-    }
-  }, [initialJobId])
-
-  const overviewData = useMemo(() => computeWarehouseOverviewData(state), [state])
-  const scheduleReport = useMemo(() => validateStoreSchedulesAndWorkload(state), [state])
-
-  if (!order) return null
-
-  const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
-  const removedRoster = (order.eventRoster ?? []).filter((r) => Boolean(r.removedAt))
-  const eventJobs = state.fabricationJobs.filter((j) => j.eventId === order.eventId)
-  const guestStaffing = calculateGuestBasedEventStaffing(order.pax)
-  const eventSummary = overviewData.eventSummaries.find((s) => s.eventId === order.eventId)
-
-  // Candidate crew options for lead / shift scheduling (combine activeRoster + availableCrew)
-  const rosterAndAvailablePool: { email: string; name: string; inRoster: boolean }[] = Array.from(
-    new Map<string, { email: string; name: string; inRoster: boolean }>([
-      ...activeRoster.map(
-        (r) =>
-          [
-            r.crewEmail.toLowerCase(),
-            { email: r.crewEmail, name: r.crewName, inRoster: true },
-          ] as const,
-      ),
-      ...order.crewAssignments.map(
-        (a) =>
-          [
-            a.crewEmail.toLowerCase(),
-            { email: a.crewEmail, name: a.crewName, inRoster: false },
-          ] as const,
-      ),
-      ...availableCrew.map(
-        (u) =>
-          [
-            u.email.toLowerCase(),
-            {
-              email: u.email,
-              name: u.name,
-              inRoster: activeRoster.some(
-                (r) => r.crewEmail.toLowerCase() === u.email.toLowerCase(),
-              ),
-            },
-          ] as const,
-      ),
-    ]).values(),
-  )
-
-  // Impact preview for removing a roster member
-  const removalImpact = removingCrewEmail
-    ? previewRosterOrLeadChangeImpact(state, {
-      eventId: order.eventId,
-      targetCrewEmail: removingCrewEmail,
-      action: "remove-roster",
-    })
-    : null
-
-  // Impact preview for replacing the current Event Team Lead
-  const leadReplaceImpact =
-    order.teamLeadEmail &&
-      replaceLeadEmail &&
-      replaceLeadEmail.toLowerCase() !== order.teamLeadEmail.toLowerCase()
-      ? previewRosterOrLeadChangeImpact(state, {
-        eventId: order.eventId,
-        targetCrewEmail: order.teamLeadEmail,
-        action: "replace-lead",
+    if (
+      generatedSignature !== null &&
+      currentPlanSignature !== generatedSignature &&
+      !assignmentReadOnly
+    ) {
+      setGeneratedSignature(null)
+      setPlanGenerated(false)
+      setShortageFlagged(false)
+      setPlanInvalidated(true)
+      setJobDrafts((prev) => {
+        const next = { ...prev }
+        for (const job of eventJobs) {
+          if (next[job.id]) {
+            next[job.id] = {
+              ...next[job.id],
+              participants: [],
+              leadEmail: "",
+            }
+          }
+        }
+        return next
       })
-      : null
+      setOnsiteDraftEmails([])
+      setOnsiteLeadDraft("")
+    }
+  }, [assignmentReadOnly, currentPlanSignature, eventJobs, generatedSignature])
 
-  // Live preview of the shift being configured
-  const isOvernightPreview =
-    shiftStartDateTime.slice(0, 10) !== "" &&
-    shiftEndDateTime.slice(0, 10) !== "" &&
-    shiftStartDateTime.slice(0, 10) !== shiftEndDateTime.slice(0, 10)
-  const requiresExplicitBreakWindow =
-    (isOvernightPreview ||
-      (shiftIsShared && Number(shiftRequiredSimultaneousCrew) > 1)) &&
-    (Number(shiftBreakMinutes) > 0 || Boolean(shiftBreakStart) || Boolean(shiftBreakEnd))
+  const crewNameByEmail = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of availableCrew) map.set(c.email.toLowerCase(), c.name)
+    for (const r of activeRoster) map.set(r.crewEmail.toLowerCase(), r.crewName)
+    return map
+  }, [activeRoster, availableCrew])
 
-  const liveShiftPreview = validateAndComputeShiftSchedule({
-    startDateTime: shiftStartDateTime,
-    endDateTime: shiftEndDateTime,
-    breakMinutes:
-      shiftBreakStart && shiftBreakEnd ? undefined : Number(shiftBreakMinutes) || 0,
-    breakStartDateTime: shiftBreakStart || undefined,
-    breakEndDateTime: shiftBreakEnd || undefined,
-    isSharedShift: shiftIsShared,
-    requiredSimultaneousCrew: shiftIsShared
-      ? Number(shiftRequiredSimultaneousCrew) || 2
-      : undefined,
-  })
+  const updateJobDraft = (jobId: string, patch: Partial<JobDraftState>) => {
+    setJobDrafts((prev) => {
+      const current = prev[jobId] ?? {
+        estHours: "",
+        basis: "per-unit" as const,
+        minCrew: 1,
+        participants: [],
+        leadEmail: "",
+      }
+      return { ...prev, [jobId]: { ...current, ...patch } }
+    })
+  }
 
-  // Collect all shifts (active + cancelled) for this event & its production jobs
-  const allEventShifts = [
-    ...(order.eventSchedules ?? []),
-    ...eventJobs.flatMap((j) => j.schedules ?? []),
-  ]
+  const handleAutoAssignPreview = () => {
+    if (!order) return
+    const numericDrafts: Record<string, {
+      estHours: number | undefined
+      basis: EstimateBasis
+      minCrew: number
+    }> = {}
+    for (const job of eventJobs) {
+      const d = jobDrafts[job.id]
+      const preserveCompleteSet =
+        d?.savedCompleteSetTotal !== undefined &&
+        d.estHours === d.initialConvertedPerItem
+      numericDrafts[job.id] = {
+        estHours: preserveCompleteSet
+          ? d.savedCompleteSetTotal
+          : d?.estHours
+            ? Number(d.estHours)
+            : undefined,
+        basis: preserveCompleteSet ? "complete-set" : "per-unit",
+        minCrew: d?.minCrew ?? 1,
+      }
+    }
+    const preview = buildAutoAssignPreview({
+      state,
+      order,
+      jobs: eventJobs,
+      jobDrafts: numericDrafts,
+      startDate: startDate || eventDateKey || todayKey,
+      deadlineDate: deadlineDate || eventDateKey || todayKey,
+      availableCrew,
+      desiredOnsiteCount: Math.max(
+        guestStaffing.minCrew,
+        Math.min(guestStaffing.maxCrew, desiredOnsiteCount),
+      ),
+      approvedLeaves,
+    })
 
-  // Collect all production AND event-operation worker assignments & contributions for independent completion review
-  const allAssignmentsWithMeta = [
-    ...eventJobs.flatMap((job) =>
-      (job.assignments ?? []).map((asg) => ({
-        job,
-        assignment: asg,
-        logs: (job.contributions ?? []).filter((c) => c.assignmentId === asg.id),
-        shifts: (job.schedules ?? []).filter((s) => s.assignmentId === asg.id),
-      })),
-    ),
-    ...(order.eventAssignments ?? []).map((asg) => ({
-      job: undefined,
-      assignment: asg,
-      logs: (order.eventContributions ?? []).filter((c) => c.assignmentId === asg.id),
-      shifts: (order.eventSchedules ?? []).filter((s) => s.assignmentId === asg.id),
-    })),
-  ]
+    setJobDrafts((prev) => {
+      const next = { ...prev }
+      for (const job of eventJobs) {
+        const current = next[job.id] ?? {
+          estHours: "",
+          basis: "per-unit" as const,
+          minCrew: 1,
+          participants: [],
+          leadEmail: "",
+        }
+        next[job.id] = {
+          ...current,
+          participants: preview.jobParticipants[job.id] ?? [],
+          leadEmail: preview.jobLeads[job.id] ?? "",
+        }
+      }
+      return next
+    })
+    setOnsiteDraftEmails(preview.onsiteEmails)
+    setOnsiteLeadDraft(preview.onsiteLeadEmail)
+    setPlanGenerated(true)
+    setShortageFlagged(false)
+    setGeneratedSignature(currentPlanSignature)
+    setPlanInvalidated(false)
+  }
 
-  // Candidate same-scope incomplete assignments matching the currently selected worker & duty
-  const matchingOpenAssignmentsForShiftForm = (
-    shiftScopeJobId
-      ? eventJobs.find((j) => j.id === shiftScopeJobId)?.assignments ?? []
-      : order.eventAssignments ?? []
-  ).filter((a) => {
-    if (a.crewEmail.toLowerCase() !== shiftCrewEmail.toLowerCase()) return false
-    if (a.status === "Completed" || a.isCorrectionAssignment) return false
-    const expectedPhase =
-      !shiftScopeJobId &&
-        shiftActivityType !== "fabrication" &&
-        shiftActivityType !== "lead-coordination"
-        ? shiftActivityType
-        : undefined
-    const asgActivity =
-      a.activityType ??
-      a.phase ??
-      (a.kind === "production"
-        ? a.role === "working-lead"
-          ? "lead-coordination"
-          : "fabrication"
-        : undefined)
-    return a.phase === expectedPhase && asgActivity === shiftActivityType
-  })
+  const handleOnsiteCountChange = (rawCount: number) => {
+    if (assignmentReadOnly) return
+    const count = Math.max(
+      guestStaffing.minCrew,
+      Math.min(guestStaffing.maxCrew, Math.floor(rawCount)),
+    )
+    if (count === desiredOnsiteCount) return
+    setDesiredOnsiteCount(count)
+    if (!planGenerated) return
 
-  // Collect all unresolved and resolved migration flags for this event and its jobs
-  const unresolvedEventFlags = (order.migrationReviewFlags ?? []).filter(
-    (f) => !f.resolvedAt,
-  )
-  const unresolvedJobFlags = eventJobs.flatMap((job) =>
-    (job.migrationReviewFlags ?? [])
-      .filter((f) => !f.resolvedAt)
-      .map((flag) => ({ flag, job })),
-  )
-  const allMigrationAudits = [
-    ...(order.migrationResolutionHistory ?? []),
-    ...eventJobs.flatMap((j) => j.migrationResolutionHistory ?? []),
-  ]
+    const prodSet = new Set(uniqueProductionEmails.map((e) => e.toLowerCase()))
+    const freeSet = new Set(
+      wholePeriodPool.map((p) => p.email.trim().toLowerCase()),
+    )
+    const nextOnsite = onsiteDraftEmails
+      .filter(
+        (e) => !prodSet.has(e.toLowerCase()) && freeSet.has(e.toLowerCase()),
+      )
+      .slice(0, count)
+    for (const person of wholePeriodPool) {
+      if (nextOnsite.length >= count) break
+      const lower = person.email.trim().toLowerCase()
+      if (
+        !prodSet.has(lower) &&
+        !nextOnsite.some((x) => x.toLowerCase() === lower)
+      ) {
+        nextOnsite.push(person.email)
+      }
+    }
+    const nextLead = nextOnsite.some(
+      (x) => x.toLowerCase() === onsiteLeadDraft.toLowerCase(),
+    )
+      ? onsiteLeadDraft
+      : (nextOnsite[0] ?? "")
+    setOnsiteDraftEmails(nextOnsite)
+    setOnsiteLeadDraft(nextLead)
+    if (
+      wholePeriodPool.length >=
+      laborSummary.recommendedProductionCrew + count
+    ) {
+      setShortageFlagged(false)
+    }
+    notify(`Onsite crew updated to ${count}.`)
+  }
 
-  // Event-specific schedule/workload/shared-shift conflicts
-  const eventJobIds = new Set(eventJobs.map((j) => j.id))
-  const eventScheduleConflicts = scheduleReport.conflicts.filter(
-    (c) =>
-      c.eventId === order.eventId ||
-      (c.jobId && eventJobIds.has(c.jobId)) ||
-      c.kind === "daily-workload-exceeded",
-  )
+  const handleResetConfirmedForEdit = () => {
+    setIsEditingConfirmed(true)
+    setPlanGenerated(false)
+    setShortageFlagged(false)
+    setGeneratedSignature(null)
+    setPlanInvalidated(false)
+    setJobDrafts((prev) => {
+      const next = { ...prev }
+      for (const job of eventJobs) {
+        if (next[job.id]) {
+          next[job.id] = {
+            ...next[job.id],
+            participants: [],
+            leadEmail: "",
+          }
+        }
+      }
+      return next
+    })
+    setOnsiteDraftEmails([])
+    setOnsiteLeadDraft("")
+    setEditResetOpen(false)
+    const startStep: StepKey = eventJobs.length === 0 ? 2 : 0
+    setStep(startStep)
+    setMaxReachedStep(startStep)
+  }
+
+  const handleConfirmPlan = () => {
+    if (!order || !canConfirmNow) {
+      const msg =
+        "Complete a valid production window, labor hours, and crew assignment before confirming."
+      setConfirmError(msg)
+      notify(msg)
+      return
+    }
+    setConfirmError(null)
+    setSavingPlan(true)
+    try {
+      // 1. Ensure all assigned people (production + onsite) are on the Event Crew Group roster
+      const allToRoster = new Set<string>([
+        ...uniqueEventTeamEmails,
+        ...(onsiteLeadDraft ? [onsiteLeadDraft.toLowerCase()] : []),
+      ])
+      const currentRosterSet = new Set(
+        activeRoster.map((r) => r.crewEmail.toLowerCase()),
+      )
+      for (const email of allToRoster) {
+        if (!currentRosterSet.has(email)) {
+          const name = crewNameByEmail.get(email) ?? email
+          const res = addCrewToEventRoster(actor, {
+            eventId: order.eventId,
+            crewEmail: email,
+            crewName: name,
+          })
+          if (!res.ok) {
+            setConfirmError(res.error)
+            notify(res.error)
+            return
+          }
+        }
+      }
+
+      // 2. Designate Event Team Lead if selected
+      if (onsiteLeadDraft) {
+        const leadName =
+          crewNameByEmail.get(onsiteLeadDraft.toLowerCase()) ?? onsiteLeadDraft
+        const leadRes = designateEventTeamLead(actor, {
+          eventId: order.eventId,
+          newLeadEmail: onsiteLeadDraft,
+          newLeadName: leadName,
+          reason: "Confirmed in Crew & Scheduling",
+          updateInheritedJobLeads: true,
+        })
+        if (!leadRes.ok) {
+          setConfirmError(leadRes.error)
+          notify(leadRes.error)
+          return
+        }
+      }
+
+      // 2b. Remove any previously rostered crew no longer on the confirmed plan
+      for (const member of activeRoster) {
+        if (!allToRoster.has(member.crewEmail.toLowerCase())) {
+          const remRes = removeCrewFromEventRoster(actor, {
+            eventId: order.eventId,
+            crewEmail: member.crewEmail,
+            reason: "Updated confirmed crew assignment",
+          })
+          if (!remRes.ok) {
+            setConfirmError(remRes.error)
+            notify(remRes.error)
+            return
+          }
+        }
+      }
+
+      // 3. Confirm production window, labor estimates, participants & lead for every fabrication job
+      for (const job of eventJobs) {
+        const draft = jobDrafts[job.id]
+        const preserveCompleteSet =
+          draft?.savedCompleteSetTotal !== undefined &&
+          draft.estHours === draft.initialConvertedPerItem
+        const estHours = preserveCompleteSet
+          ? draft.savedCompleteSetTotal!
+          : Number(draft?.estHours)
+        const mode =
+          (draft?.participants.length ?? 0) > 1 || (draft?.minCrew ?? 1) > 1
+            ? "group"
+            : "individual"
+        const leadEmail =
+          draft?.leadEmail || draft?.participants[0] || undefined
+        const leadName = leadEmail
+          ? (crewNameByEmail.get(leadEmail.toLowerCase()) ?? leadEmail)
+          : undefined
+
+        const res = confirmProductionJobWindowAndEstimate(actor, {
+          jobId: job.id,
+          startDate,
+          deadlineDate,
+          availableProductionDays: Math.max(1, productionDays),
+          estimatedHoursPerUnitOrSet: estHours,
+          estimateBasis: preserveCompleteSet ? "complete-set" : "per-unit",
+          assignmentMode: mode,
+          participantEmails: draft?.participants ?? [],
+          productionLeadEmail: leadEmail,
+          productionLeadName: leadName,
+        })
+        if (!res.ok) {
+          const msg = `${job.spec.name}: ${res.error}`
+          setConfirmError(msg)
+          notify(msg)
+          return
+        }
+      }
+
+      setConfirmModalOpen(false)
+      setConfirmError(null)
+      setIsEditingConfirmed(false)
+      notify(`Saved crew & production plan for ${order.eventTitle}.`)
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const orderKeys: TopTab[] = ["planning", "schedule", "leave"]
+    const idx = orderKeys.indexOf(topTab)
+    let nextKey: TopTab | undefined
+    if (e.key === "ArrowRight") {
+      nextKey = orderKeys[(idx + 1) % orderKeys.length]
+    } else if (e.key === "ArrowLeft") {
+      nextKey = orderKeys[(idx - 1 + orderKeys.length) % orderKeys.length]
+    } else if (e.key === "Home") {
+      nextKey = orderKeys[0]
+    } else if (e.key === "End") {
+      nextKey = orderKeys[orderKeys.length - 1]
+    }
+    if (!nextKey) return
+    e.preventDefault()
+    setTopTab(nextKey)
+    const btn = e.currentTarget.querySelector<HTMLButtonElement>(
+      `[data-top-tab="${nextKey}"]`,
+    )
+    btn?.focus()
+  }
+
+  const goToStep = (target: StepKey) => {
+    setStep(target)
+    setMaxReachedStep((prev) => (target > prev ? target : prev))
+  }
+
+  const isStepCompleted = (target: StepKey): boolean => {
+    if (eventJobs.length === 0) return target >= 2 && target < step
+    if (target === 0) return isWindowValid
+    if (target === 1) return isWindowValid && laborSummary.allValid
+    if (target === 2) {
+      return (
+        isWindowValid &&
+        laborSummary.allValid &&
+        eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0)
+      )
+    }
+    return allConfirmedInStore
+  }
+
+  const stepUnlocked = (target: StepKey): boolean => {
+    if (eventJobs.length === 0) {
+      if (target < 2) return false
+      if (target <= step) return true
+      return target <= maxReachedStep
+    }
+    if (target === step) return true
+    if (target < step) return isStepCompleted(target)
+    if (target > maxReachedStep) return false
+    if (target === 1) return isWindowValid
+    if (target === 2) return isWindowValid && laborSummary.allValid
+    return canConfirmNow
+  }
+
+  const canConfirmNow =
+    !deadlineUnavailable &&
+    !deadlinePassed &&
+    isWindowValid &&
+    laborSummary.allValid &&
+    planGenerated &&
+    !shortageFlagged &&
+    shortageCount === 0 &&
+    onsiteDraftEmails.length > 0 &&
+    (eventJobs.length === 0 ||
+      eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0))
+
+  const onStepTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const unlockedSteps = STEP_LABELS.map((s) => s.key).filter((k) =>
+      stepUnlocked(k),
+    )
+    if (unlockedSteps.length <= 1) return
+    const currentIdx = unlockedSteps.indexOf(step)
+    let nextKey: StepKey | undefined
+    if (e.key === "ArrowRight") {
+      nextKey = unlockedSteps[(currentIdx + 1) % unlockedSteps.length]
+    } else if (e.key === "ArrowLeft") {
+      nextKey =
+        unlockedSteps[
+        (currentIdx - 1 + unlockedSteps.length) % unlockedSteps.length
+        ]
+    } else if (e.key === "Home") {
+      nextKey = unlockedSteps[0]
+    } else if (e.key === "End") {
+      nextKey = unlockedSteps[unlockedSteps.length - 1]
+    }
+    if (nextKey === undefined) return
+    e.preventDefault()
+    goToStep(nextKey)
+    const btn = e.currentTarget.querySelector<HTMLButtonElement>(
+      `[data-step-tab="${nextKey}"]`,
+    )
+    btn?.focus()
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {!embedded && (
-        <>
-          <PageHeader
-            crumbs={["Dashboard", "Crew & Scheduling"]}
-            title="Crew & Scheduling"
-            subtitle="Ground crew scheduling, event deployments, and zone duty rosters."
-          />
-
-          {/* Toolbar: Left Event Staffing Tabs + Right Directory / Assign Actions */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Event Staffing
-              </div>
-              <div
-                className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-card p-1"
-                role="tablist"
-                aria-label="Crew and Scheduling views"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!staffingEventOpen && crewSubTab === "upcoming"}
-                  onClick={() => {
-                    setCrewSubTab("upcoming")
-                    setStaffingEventOpen(false)
-                  }}
-                  className={cx(
-                    "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-                    !staffingEventOpen && crewSubTab === "upcoming"
-                      ? "bg-accent text-accent-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Calendar className="size-3.5" aria-hidden="true" />
-                  <span>Upcoming Events</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!staffingEventOpen && crewSubTab === "rosters"}
-                  onClick={() => {
-                    setCrewSubTab("rosters")
-                    setStaffingEventOpen(false)
-                  }}
-                  className={cx(
-                    "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-                    !staffingEventOpen && crewSubTab === "rosters"
-                      ? "bg-accent text-accent-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Users className="size-3.5" aria-hidden="true" />
-                  <span>Event Rosters</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                icon={Users}
-                onClick={() => setDirectoryOpen(true)}
-              >
-                Crew Directory ({availableCrew.length})
-              </Button>
-              <Button
-                type="button"
-                icon={UserPlus}
-                onClick={() => {
-                  setAssignTargetEventId(order.eventId)
-                  setAssignCrewEmail(availableCrew[0]?.email ?? "")
-                  setAssignCustomName("")
-                  setAssignMakeLead(false)
-                  setAssignModalOpen(true)
-                }}
-              >
-                Assign Event Crew
-              </Button>
-            </div>
-          </div>
-        </>
+        <PageHeader
+          crumbs={["Warehouse Operations", "Crew & Scheduling"]}
+          title="Crew & Scheduling"
+          subtitle="Plan event production, review automatic crew assignments, and confirm the schedule."
+        />
       )}
 
-      {/* STANDALONE VIEW A: UPCOMING EVENTS */}
-      {!embedded && !staffingEventOpen && crewSubTab === "upcoming" && (
-        <div className="space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">Upcoming Event Staffing</h2>
-            <p className="text-xs text-muted-foreground">
-              Review crew readiness by event, then open the staffing plan for the event that needs
-              attention.
-            </p>
-          </div>
-
-          {state.orderRequests.length === 0 ? (
-            <Card className="p-8 text-center text-sm text-muted-foreground">
-              No approved events available for staffing yet.
-            </Card>
-          ) : (
-            <div className="dashboard-surfaces space-y-3">
-              {state.orderRequests.map((o) => {
-                const summary = overviewData.eventSummaries.find(
-                  (s) => s.eventId === o.eventId,
-                )
-                const roster = (o.eventRoster ?? []).filter((r) => !r.removedAt)
-                const activeShifts = (o.eventSchedules ?? []).filter(
-                  (s) => s.status !== "cancelled",
-                )
-                const leadLabel =
-                  o.teamLeadEmail && o.teamLeadExplicitlySelected !== false
-                    ? o.teamLeadName || o.teamLeadEmail
-                    : null
-                const statusLabel = summary?.readiness.statusLabel ?? "Configuration pending"
-                const statusTone = summary?.readiness.tone ?? "warning"
-                const isUnstaffed = roster.length === 0 && activeShifts.length === 0
-
-                return (
-                  <Card key={o.id} className="relative overflow-hidden p-4 sm:p-5 space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-foreground">{o.eventTitle}</h3>
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {o.id}
-                          </span>
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          Target Date: {fmtStamp(o.startDateTime)} – {fmtStamp(o.endDateTime)} ·
-                          Venue: {o.venue || "Not configured"}
-                        </p>
-                      </div>
-                      <Badge tone={statusTone}>{statusLabel}</Badge>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-                      {isUnstaffed ? (
-                        <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                          No Ground Crew Deployment Assigned Yet
-                        </span>
-                      ) : (
-                        <span className="text-xs font-medium text-foreground">
-                          {roster.length} crew on roster · {activeShifts.length} active shift(s) ·
-                          Team Lead: {leadLabel ?? "Not selected"}
-                        </span>
-                      )}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          setSelectedEventId(o.eventId)
-                          setRemovingCrewEmail(null)
-                          setStaffingEventOpen(true)
-                        }}
-                      >
-                        Staff This Event
-                      </Button>
-                    </div>
-                  </Card>
-                )
-              })}
-            </div>
-          )}
+      {/* Top-level 3 tabs */}
+      {!embedded && (
+        <div
+          role="tablist"
+          aria-label="Crew and Scheduling sections"
+          onKeyDown={onTabKeyDown}
+          className="security-tabs mb-4! bg-panel"
+        >
+          {([
+            { key: "planning", label: "Event planning" },
+            { key: "schedule", label: "Crew schedule" },
+            { key: "leave", label: "Leave letters" },
+          ] as const).map((t) => {
+            const active = topTab === t.key
+            return (
+              <button
+                key={t.key}
+                data-top-tab={t.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTopTab(t.key)}
+                className={cx(
+                  "security-tab inline-flex items-center gap-2",
+                  active
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:bg-elev hover:text-foreground",
+                )}
+              >
+                <span>{t.label}</span>
+                {t.key === "leave" && pendingLeaveCount > 0 && (
+                  <Badge tone="warning">{pendingLeaveCount}</Badge>
+                )}
+              </button>
+            )
+          })}
         </div>
       )}
 
-      {/* STANDALONE VIEW B: EVENT ROSTERS */}
-      {!embedded && !staffingEventOpen && crewSubTab === "rosters" && (
-        <div className="space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">Event Rosters</h2>
-            <p className="text-xs text-muted-foreground">
-              Crew rosters, Team Leads, event duties, scheduled shifts, and assignment statuses
-              across approved events.
-            </p>
-          </div>
-
-          {state.orderRequests.length === 0 ? (
-            <Card className="p-8 text-center text-sm text-muted-foreground">
-              No approved events available yet.
-            </Card>
-          ) : (
-            <div className="dashboard-surfaces space-y-4">
-              {state.orderRequests.map((o) => {
-                const roster = (o.eventRoster ?? []).filter((r) => !r.removedAt)
-                const shifts = o.eventSchedules ?? []
-                const duties = o.eventAssignments ?? []
-                const legacyAssignments = o.crewAssignments ?? []
-                const leadLabel =
-                  o.teamLeadEmail && o.teamLeadExplicitlySelected !== false
-                    ? `${o.teamLeadName || o.teamLeadEmail} (${o.teamLeadEmail})`
-                    : o.teamLeadEmail
-                      ? `${o.teamLeadName || o.teamLeadEmail} (Needs confirmation)`
-                      : "Not selected"
-
-                return (
-                  <Card key={o.id} className="relative overflow-hidden p-5 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs text-muted-foreground">{o.id}</span>
-                          <h3 className="text-base font-semibold text-foreground">
-                            {o.eventTitle}
-                          </h3>
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {fmtStamp(o.startDateTime)} · {o.venue || "Not configured"} · Team Lead:{" "}
-                          <strong className="text-foreground">{leadLabel}</strong>
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          setSelectedEventId(o.eventId)
-                          setRemovingCrewEmail(null)
-                          setStaffingEventOpen(true)
-                        }}
-                      >
-                        Staff This Event
-                      </Button>
-                    </div>
-
-                    {roster.length === 0 && shifts.length === 0 && duties.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-line p-4 text-xs text-muted-foreground">
-                        No Ground Crew members, duties, or scheduled shifts assigned to this event
-                        yet.
-                      </div>
-                    ) : (
-                      <div className="grid gap-4 lg:grid-cols-2">
-                        <div className="space-y-2">
-                          <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                            Roster &amp; Duties ({roster.length})
-                          </div>
-                          {roster.length === 0 ? (
-                            <p className="text-xs text-muted-foreground">No crew on roster.</p>
-                          ) : (
-                            <ul className="space-y-1.5 text-xs">
-                              {roster.map((member) => {
-                                const isLead =
-                                  o.teamLeadEmail?.toLowerCase() === member.crewEmail.toLowerCase() &&
-                                  o.teamLeadExplicitlySelected !== false
-                                const memberDuties = duties.filter(
-                                  (d) =>
-                                    d.crewEmail.toLowerCase() === member.crewEmail.toLowerCase(),
-                                )
-                                const legacy = legacyAssignments.find(
-                                  (a) =>
-                                    a.crewEmail.toLowerCase() === member.crewEmail.toLowerCase(),
-                                )
-                                return (
-                                  <li
-                                    key={member.crewEmail}
-                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.02] px-3 py-2"
-                                  >
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
-                                        <span>{member.crewName}</span>
-                                        {isLead && <Badge tone="success">Team Lead</Badge>}
-                                      </div>
-                                      <div className="text-[11px] text-muted-foreground">
-                                        {member.crewEmail}
-                                        {memberDuties.length > 0
-                                          ? ` · ${memberDuties.map((d) => d.activityType || d.phase || d.kind).join(", ")}`
-                                          : ""}
-                                      </div>
-                                    </div>
-                                    <Badge tone={legacy?.taskStatus === "Blocked" ? "danger" : "neutral"}>
-                                      {legacy?.taskStatus ?? (memberDuties[0]?.status || "On Roster")}
-                                    </Badge>
-                                  </li>
-                                )
-                              })}
-                            </ul>
-                          )}
-                        </div>
-
-                        <div className="space-y-2">
-                          <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                            Scheduled Shifts ({shifts.length})
-                          </div>
-                          {shifts.length === 0 ? (
-                            <p className="text-xs text-muted-foreground">
-                              No shifts scheduled for this event yet.
-                            </p>
-                          ) : (
-                            <ul className="space-y-1.5 text-xs">
-                              {shifts.map((shift) => (
-                                <li
-                                  key={shift.id}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.02] px-3 py-2"
-                                >
-                                  <div>
-                                    <div className="font-medium text-foreground">
-                                      {shift.crewName} · {shift.activityType}
-                                    </div>
-                                    <div className="text-[11px] text-muted-foreground">
-                                      {fmtStamp(shift.startDateTime)} – {fmtStamp(shift.endDateTime)}
-                                    </div>
-                                  </div>
-                                  <Badge
-                                    tone={
-                                      shift.status === "cancelled"
-                                        ? "neutral"
-                                        : "info"
-                                    }
-                                  >
-                                    {shift.status}
-                                  </Badge>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </Card>
-                )
-              })}
-            </div>
+      {topTab === "schedule" && !embedded ? (
+        <CrewScheduleTab state={state} availableCrew={availableCrew} />
+      ) : topTab === "leave" && !embedded ? (
+        <LeaveLettersTab
+          state={state}
+          actor={actor}
+          leaveLetters={leaveLetters}
+        />
+      ) : (
+        <div
+          className={cx(
+            "dashboard-surfaces grid w-full grid-cols-1 items-start gap-4",
+            !embedded && "lg:grid-cols-[425px_minmax(0,1fr)] lg:items-stretch",
           )}
-        </div>
-      )}
-
-      {/* EVENT STAFFING & SCHEDULING CONTROLS (Shown when embedded OR after clicking Staff This Event) */}
-      {(embedded || staffingEventOpen) && (
-        <>
+        >
+          {/* Left Incoming Events Panel (standalone only) */}
           {!embedded && (
-            <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  icon={ArrowLeft}
-                  onClick={() => setStaffingEventOpen(false)}
-                >
-                  Back to Upcoming Events
-                </Button>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs text-muted-foreground">{order.id}</span>
-                    <span className="text-sm font-semibold text-foreground">
-                      {order.eventTitle}
+            <div className="min-w-0 lg:relative lg:min-h-[540px] lg:self-stretch">
+              <Card className="flex min-w-0 flex-col overflow-hidden p-4 lg:absolute lg:inset-0">
+                <div className="shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold text-foreground">
+                      Incoming events
+                    </h2>
+                    <span className="grid h-7 min-w-7 place-items-center rounded-md bg-elev px-2 text-xs font-medium tabular-nums text-muted-foreground">
+                      {filteredEvents.length}
                     </span>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    {fmtStamp(order.startDateTime)} – {fmtStamp(order.endDateTime)} · {order.venue}
-                  </div>
-                </div>
-              </div>
-              {onNavigate && (
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      onNavigate("module-events", {
-                        eventId: order.eventId,
-                        subView: "orders",
-                      })
-                    }
-                  >
-                    Open Event Requirements
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      onNavigate("module-production", {
-                        eventId: order.eventId,
-                        subView: "production",
-                      })
-                    }
-                  >
-                    Open Production ({eventJobs.length})
-                  </Button>
-                </div>
-              )}
-            </Card>
-          )}
 
-      {/* Actionable Validation & Conflict Banner */}
-      {eventScheduleConflicts.length > 0 && (
-        <Card className="border-danger/40 bg-danger/[0.06] p-4 space-y-2">
-          <div className="flex items-center gap-2 text-sm font-bold text-danger">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>
-              Schedule, Workload &amp; Shared-Shift Coverage Alerts ({eventScheduleConflicts.length})
-            </span>
-          </div>
-          <ul className="space-y-1 text-xs text-foreground">
-            {eventScheduleConflicts.map((c, idx) => (
-              <li key={`${c.kind}-${idx}`}>
-                • <strong className="uppercase">{c.kind.replace(/-/g, " ")}:</strong> {c.message}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-
-      {/* ─── SECTION 1: EVENT CREW GROUP ROSTER & EXPLICIT TEAM LEAD ─── */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* Left: Event Crew Group Roster Management */}
-        <Card className="p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-foreground">
-                1. Event Crew Group (Roster) — {order.eventTitle}
-              </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Roster membership makes Ground Crew accounts eligible for this event.{" "}
-                <strong className="text-foreground">
-                  Adding to the roster does not automatically schedule work or appoint a Team Lead.
-                </strong>{" "}
-                Guest-based event recommendation:{" "}
-                <strong className="text-foreground">
-                  {guestStaffing.rangeLabel} crew ({order.pax} guests)
-                </strong>{" "}
-                (additional crew may be added for custom fabrication).
-              </p>
-            </div>
-            <Badge tone={activeRoster.length > 0 ? "info" : "warning"}>
-              {activeRoster.length > 0
-                ? `${activeRoster.length} Active on Roster`
-                : "Not configured"}
-            </Badge>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px_auto] items-end border-t border-line pt-4">
-            <Field label="Active Ground Crew Account">
-              <select
-                aria-label="Active Ground Crew Account"
-                className="h-10 w-full rounded-md border border-fg/[0.06] bg-fg/[0.08] px-3 text-sm text-foreground"
-                value={rosterCrewEmail}
-                onChange={(e) => setRosterCrewEmail(e.target.value)}
-              >
-                {availableCrew.map((u) => (
-                  <option key={u.email} value={u.email}>
-                    {u.name} ({u.email})
-                  </option>
-                ))}
-                <option value="alex@demo.com">Alex Ramos (alex@demo.com)</option>
-                <option value="carlos@demo.com">Carlos Diaz (carlos@demo.com)</option>
-                <option value="dana@demo.com">Dana Lim (dana@demo.com)</option>
-              </select>
-            </Field>
-            <Field label="Display Name (Optional)">
-              <Input
-                value={customRosterName}
-                onChange={(e) => setCustomRosterName(e.target.value)}
-                placeholder="Override name…"
-              />
-            </Field>
-            <Button
-              type="button"
-              icon={UserPlus}
-              onClick={() => {
-                const known = availableCrew.find(
-                  (u) => u.email.toLowerCase() === rosterCrewEmail.toLowerCase(),
-                )
-                const fallbackNames: Record<string, string> = {
-                  "alex@demo.com": "Alex Ramos",
-                  "carlos@demo.com": "Carlos Diaz",
-                  "dana@demo.com": "Dana Lim",
-                }
-                const resolvedName =
-                  customRosterName.trim() ||
-                  known?.name ||
-                  fallbackNames[rosterCrewEmail.toLowerCase()] ||
-                  rosterCrewEmail
-                const res = addCrewToEventRoster(actor, {
-                  eventId: order.eventId,
-                  crewEmail: rosterCrewEmail,
-                  crewName: resolvedName,
-                })
-                if (!res.ok) notify(res.error)
-                else {
-                  notify(
-                    `Added ${resolvedName} (${rosterCrewEmail}) to the Event Crew Group roster. No shifts were auto-scheduled.`,
-                  )
-                  setCustomRosterName("")
-                }
-              }}
-            >
-              Add to Roster
-            </Button>
-          </div>
-
-          {/* Active Roster Members List */}
-          {activeRoster.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-line p-4 text-xs text-muted-foreground">
-              No members have been added to the Event Crew Group roster yet. Add active Ground Crew
-              accounts above before scheduling shifts or selecting a Team Lead.
-            </div>
-          ) : (
-            <ul className="divide-y divide-line rounded-xl border border-line">
-              {activeRoster.map((member) => {
-                const isTeamLead =
-                  order.teamLeadEmail?.toLowerCase() === member.crewEmail.toLowerCase() &&
-                  order.teamLeadExplicitlySelected !== false
-                const memberShifts = allEventShifts.filter(
-                  (s) =>
-                    s.crewEmail.toLowerCase() === member.crewEmail.toLowerCase() &&
-                    s.status === "scheduled",
-                )
-                const totalHours =
-                  Math.round(
-                    memberShifts.reduce((sum, s) => sum + s.plannedProductiveHours, 0) * 100,
-                  ) / 100
-
-                return (
-                  <li
-                    key={member.crewEmail}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-foreground">{member.crewName}</span>
-                        <span className="text-muted-foreground">({member.crewEmail})</span>
-                        {isTeamLead && <Badge tone="info">Explicit Event Team Lead</Badge>}
-                        {member.needsWarehouseReview && (
-                          <Badge tone="warning">Legacy Roster — Confirm</Badge>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-muted-foreground">
-                        Scheduled capacity:{" "}
-                        <strong className="text-foreground">
-                          {memberShifts.length > 0
-                            ? `${totalHours}h across ${memberShifts.length} shift(s)`
-                            : "0 shifts scheduled (roster only)"}
-                        </strong>
-                      </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Search
+                        size={14}
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      />
+                      <Input
+                        value={eventSearch}
+                        onChange={(e) => setEventSearch(e.target.value)}
+                        placeholder="Search events"
+                        aria-label="Search events"
+                        className="pl-8"
+                      />
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {!isTeamLead && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            const res = designateEventTeamLead(actor, {
-                              eventId: order.eventId,
-                              newLeadEmail: member.crewEmail,
-                              newLeadName: member.crewName,
-                              reason: `Explicitly selected ${member.crewName} as Event Team Lead from roster.`,
-                            })
-                            if (!res.ok) notify(res.error)
-                            else
-                              notify(
-                                `Selected ${member.crewName} as Event Team Lead for ${order.eventTitle}.`,
-                              )
-                          }}
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          Select as Team Lead
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        icon={UserMinus}
-                        onClick={() => {
-                          setRemovingCrewEmail(member.crewEmail)
-                          setRemovalReason("")
-                          setRemovalReassignEmail("")
-                          setRemovalCancelShifts(false)
-                        }}
-                        className="h-7 px-2.5 text-xs text-danger"
+
+                    <Popover.Root
+                      open={filterMenuOpen}
+                      modal={false}
+                      onOpenChange={setFilterMenuOpen}
+                    >
+                      <Popover.Trigger
+                        aria-label="Filter events by status"
+                        aria-expanded={filterMenuOpen}
+                        className={cx(
+                          "relative grid size-10 shrink-0 place-items-center rounded-md border bg-field text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                          filterMenuOpen || eventStatusFilter !== "all"
+                            ? "border-ring text-foreground"
+                            : "border-line",
+                        )}
                       >
-                        Remove…
+                        <SlidersHorizontal size={15} />
+                        {eventStatusFilter !== "all" && (
+                          <span
+                            aria-hidden
+                            className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-foreground"
+                          />
+                        )}
+                      </Popover.Trigger>
+                      <Popover.Portal container={overlayContainer}>
+                        <Popover.Positioner
+                          align="end"
+                          sideOffset={6}
+                          collisionPadding={8}
+                          className="z-[100]"
+                        >
+                          <Popover.Popup
+                            className={cx(
+                              dropdownSurface,
+                              "w-56 space-y-0.5 p-1.5 outline-none",
+                            )}
+                          >
+                            {([
+                              { value: "all", label: "All" },
+                              { value: "Received", label: "Received" },
+                              { value: "Planned", label: "Crew generated" },
+                              { value: "Confirmed", label: "Confirmed" },
+                              { value: "Crew shortage", label: "Crew shortage" },
+                            ] as const).map((opt) => {
+                              const selected = eventStatusFilter === opt.value
+                              const count = eventFilterCounts[opt.value]
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => {
+                                    setEventStatusFilter(opt.value)
+                                    setFilterMenuOpen(false)
+                                  }}
+                                  className={cx(
+                                    "flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-fg/10 focus-visible:bg-fg/10",
+                                    selected
+                                      ? "bg-elev font-medium text-foreground"
+                                      : "text-foreground/90",
+                                  )}
+                                >
+                                  <span>{opt.label}</span>
+                                  <span className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
+                                    <span>{count}</span>
+                                    <Check
+                                      size={14}
+                                      className={cx(
+                                        selected
+                                          ? "text-foreground opacity-100"
+                                          : "opacity-0",
+                                      )}
+                                      aria-hidden
+                                    />
+                                  </span>
+                                </button>
+                              )
+                            })}
+                          </Popover.Popup>
+                        </Popover.Positioner>
+                      </Popover.Portal>
+                    </Popover.Root>
+                  </div>
+
+                  {eventStatusFilter !== "all" && (
+                    <div className="mt-2 flex">
+                      <button
+                        type="button"
+                        aria-label={`Clear ${eventStatusFilter === "Planned"
+                          ? "Crew generated"
+                          : eventStatusFilter
+                          } filter`}
+                        onClick={() => setEventStatusFilter("all")}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elev px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-card"
+                      >
+                        <span>
+                          {eventStatusFilter === "Planned"
+                            ? "Crew generated"
+                            : eventStatusFilter}
+                        </span>
+                        <X size={12} aria-hidden />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-3 max-h-[420px] min-h-0 flex-1 space-y-1.5 overflow-y-auto lg:max-h-none">
+                  {filteredEvents.length === 0 ? (
+                    <div className="space-y-2 p-5 text-center text-xs text-muted-foreground">
+                      <p>No events match your filter.</p>
+                      <Button
+                        variant="outline"
+                        className="h-8 px-3 text-xs"
+                        onClick={() => {
+                          setEventSearch("")
+                          setEventStatusFilter("all")
+                        }}
+                      >
+                        Clear filter
                       </Button>
                     </div>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-
-          {/* Impact Preview & Confirmation Box for Roster Removal */}
-          {removingCrewEmail && removalImpact && (
-            <div
-              role="region"
-              aria-label="Roster removal impact preview"
-              className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-foreground">
-                  Impact Preview — Removing {removingCrewEmail} from Roster
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setRemovingCrewEmail(null)}
-                  className="h-6 px-2 text-xs"
-                >
-                  Cancel
-                </Button>
-              </div>
-              <div className="space-y-1 text-muted-foreground">
-                <div>
-                  • Affected Production Jobs:{" "}
-                  <strong className="text-foreground">{removalImpact.affectedJobs.length}</strong>
-                  {removalImpact.affectedJobs.length > 0 &&
-                    ` (${removalImpact.affectedJobs.map((j) => j.name).join(", ")})`}
-                </div>
-                <div>
-                  • Future Scheduled Shifts:{" "}
-                  <strong className="text-foreground">
-                    {removalImpact.futureSchedules.length}
-                  </strong>
-                </div>
-                <div>
-                  • Active Event Assignments:{" "}
-                  <strong className="text-foreground">
-                    {removalImpact.activeAssignmentIds.length}
-                  </strong>
-                </div>
-                <div>
-                  • Historical completed contributions, attendance, actual hours, and past reports
-                  are preserved intact.
-                </div>
-              </div>
-
-              {removalImpact.requiresResolution && (
-                <div className="grid gap-3 sm:grid-cols-2 border-t border-amber-500/30 pt-3">
-                  <Field label="Reassign Outstanding Work To (Optional)">
-                    <select
-                      className="h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                      value={removalReassignEmail}
-                      onChange={(e) => setRemovalReassignEmail(e.target.value)}
-                    >
-                      <option value="">Select replacement roster member…</option>
-                      {activeRoster
-                        .filter((r) => r.crewEmail.toLowerCase() !== removingCrewEmail.toLowerCase())
-                        .map((r) => (
-                          <option key={r.crewEmail} value={r.crewEmail}>
-                            {r.crewName} ({r.crewEmail})
-                          </option>
-                        ))}
-                    </select>
-                  </Field>
-                  <label className="flex items-center gap-2 pt-5 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={removalCancelShifts}
-                      onChange={(e) => setRemovalCancelShifts(e.target.checked)}
-                    />
-                    Or cancel unstarted future shifts in history
-                  </label>
-                </div>
-              )}
-
-              <Field label="Reason for Roster Removal (Required)">
-                <Input
-                  value={removalReason}
-                  onChange={(e) => setRemovalReason(e.target.value)}
-                  placeholder="e.g. Reallocated to concurrent event; shifts reassigned."
-                />
-              </Field>
-
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  const repl = activeRoster.find(
-                    (r) => r.crewEmail.toLowerCase() === removalReassignEmail.toLowerCase(),
-                  )
-                  const res = removeCrewFromEventRoster(actor, {
-                    eventId: order.eventId,
-                    crewEmail: removingCrewEmail,
-                    reason: removalReason,
-                    reassignToEmail: removalReassignEmail || undefined,
-                    reassignToName: repl?.crewName,
-                    cancelFutureShifts: removalCancelShifts,
-                  })
-                  if (!res.ok) notify(res.error)
-                  else {
-                    notify(`Removed ${removingCrewEmail} from the Event Crew Group roster.`)
-                    setRemovingCrewEmail(null)
-                  }
-                }}
-              >
-                Confirm Roster Removal
-              </Button>
-            </div>
-          )}
-
-          {removedRoster.length > 0 && (
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer font-medium">
-                Removed Roster History ({removedRoster.length})
-              </summary>
-              <ul className="mt-2 space-y-1">
-                {removedRoster.map((r) => (
-                  <li key={`${r.crewEmail}-${r.removedAt}`}>
-                    • <strong>{r.crewName}</strong> ({r.crewEmail}) — Removed at{" "}
-                    {r.removedAt && fmtStamp(r.removedAt)}: “{r.removalReason}”
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </Card>
-
-        {/* Right: Explicit Event Team Lead & Inherited Production Leadership */}
-        <Card className="p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-foreground">
-                2. Explicit Event Team Lead &amp; Inherited Production Lead
-              </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                The Event Team Lead is explicitly selected from the roster. Production jobs inherit
-                this lead by default unless overridden per job.{" "}
-                <strong className="text-foreground">
-                  Inherited leadership does not automatically reserve worker time.
-                </strong>
-              </p>
-            </div>
-            {order.teamLeadEmail && order.teamLeadExplicitlySelected !== false ? (
-              <Badge tone="info">Selected: {order.teamLeadName || order.teamLeadEmail}</Badge>
-            ) : order.teamLeadEmail ? (
-              <Badge tone="warning">
-                {order.teamLeadName || order.teamLeadEmail} (Needs confirmation)
-              </Badge>
-            ) : (
-              <Badge tone="warning">Not selected</Badge>
-            )}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 border-t border-line pt-4">
-            <Field label="Select Roster Member as Event Team Lead">
-              <select
-                aria-label="Select Roster Member as Event Team Lead"
-                className="h-10 w-full rounded-md border border-fg/[0.06] bg-fg/[0.08] px-3 text-sm text-foreground"
-                value={replaceLeadEmail || order.teamLeadEmail || ""}
-                onChange={(e) => setReplaceLeadEmail(e.target.value)}
-              >
-                <option value="">Choose roster member…</option>
-                {rosterAndAvailablePool.map((m) => (
-                  <option key={m.email} value={m.email}>
-                    {m.name} ({m.email})
-                    {order.teamLeadEmail?.toLowerCase() === m.email.toLowerCase()
-                      ? " — Current Team Lead"
-                      : ""}
-                  </option>
-                ))}
-              </select>
-            </Field>
-
-            <Field label="Reason for Selection / Replacement">
-              <Input
-                value={replaceReason}
-                onChange={(e) => setReplaceReason(e.target.value)}
-                placeholder="e.g. Explicit Event & Production Lead appointment."
-              />
-            </Field>
-          </div>
-
-          {leadReplaceImpact && (
-            <div className="rounded-lg border border-line bg-fg/[0.03] p-3 text-xs space-y-1">
-              <div className="font-semibold text-foreground">
-                Lead Replacement Impact Preview ({order.teamLeadEmail} → {replaceLeadEmail})
-              </div>
-              <div className="text-muted-foreground">
-                • Production jobs inheriting lead:{" "}
-                <strong className="text-foreground">
-                  {leadReplaceImpact.affectedJobs.length}
-                </strong>
-              </div>
-              <div className="text-muted-foreground">
-                • Previous submitters on completed loading, arrival, return, and production
-                submissions remain unchanged.
-              </div>
-            </div>
-          )}
-
-          <Button
-            type="button"
-            icon={UserCheck}
-            onClick={() => {
-              const targetEmail =
-                replaceLeadEmail || order.teamLeadEmail || activeRoster[0]?.crewEmail
-              if (!targetEmail) {
-                notify("Add a Ground Crew member to the event roster first.")
-                return
-              }
-              const matched = rosterAndAvailablePool.find(
-                (m) => m.email.toLowerCase() === targetEmail.toLowerCase(),
-              )
-              const res = designateEventTeamLead(actor, {
-                eventId: order.eventId,
-                newLeadEmail: targetEmail,
-                newLeadName: matched?.name || targetEmail,
-                reason:
-                  replaceReason.trim() ||
-                  "Explicitly selected Event Team Lead in Crew & Scheduling.",
-              })
-              if (!res.ok) notify(res.error)
-              else {
-                notify(
-                  `Confirmed ${matched?.name || targetEmail} as Event Team Lead for ${order.eventTitle}.`,
-                )
-                setReplaceReason("")
-              }
-            }}
-          >
-            Confirm / Replace Event Team Lead
-          </Button>
-
-          {/* Working-Lead Capacity & Inherited Production Jobs Breakdown */}
-          {order.teamLeadEmail && (
-            <div className="rounded-xl border border-line bg-card/60 p-3.5 text-xs space-y-2">
-              {(() => {
-                const cap = calculateWorkingLeadCapacity(allEventShifts, order.teamLeadEmail)
-                return (
-                  <>
-                    <div className="font-semibold text-foreground">
-                      Working-Lead Scheduled Capacity ({order.teamLeadName || order.teamLeadEmail})
-                    </div>
-                    <div className="text-muted-foreground">
-                      • Fabrication Capacity Hours:{" "}
-                      <strong className="text-foreground">{cap.plannedFabricationHours}h</strong>{" "}
-                      (counts toward job fabrication labor) · Lead Coordination / Event Hours:{" "}
-                      <strong className="text-foreground">
-                        {cap.plannedCoordinationHours + cap.plannedEventOpsHours}h
-                      </strong>
-                    </div>
-                  </>
-                )
-              })()}
-              {eventJobs.length > 0 && (
-                <div className="border-t border-line pt-2 space-y-1">
-                  <div className="font-medium text-foreground">
-                    Production Jobs Inheriting Lead ({eventJobs.length}):
-                  </div>
-                  {eventJobs.map((j) => (
-                    <div key={j.id} className="text-muted-foreground">
-                      • <strong className="text-foreground">{j.spec.name}</strong>: Lead{" "}
-                      <strong className="text-foreground">
-                        {j.productionLeadName ||
-                          j.productionLeadEmail ||
-                          j.inheritedLeadName ||
-                          "Not selected"}
-                      </strong>{" "}
-                      ({j.assignmentMode ?? "group"} mode)
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Preserved Checkpoint Submitter Attribution & Lead History */}
-          {order.teamLeadHistory.length > 0 && (
-            <div className="border-t border-line pt-3 text-xs">
-              <div className="font-semibold text-foreground">
-                Team Lead Audit History ({order.teamLeadHistory.length})
-              </div>
-              <ul className="mt-1.5 space-y-1 text-muted-foreground">
-                {order.teamLeadHistory.map((h) => (
-                  <li key={h.id}>
-                    {h.previousLeadName ? (
-                      <>
-                        Replaced <strong>{h.previousLeadName}</strong> with{" "}
-                        <strong className="text-foreground">{h.newLeadName}</strong>
-                      </>
-                    ) : (
-                      <>
-                        Designated <strong className="text-foreground">{h.newLeadName}</strong>
-                      </>
-                    )}{" "}
-                    by {h.changedByName} at {fmtStamp(h.changedAt)} — “{h.reason}”
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {/* ─── SECTION 2: STRUCTURED ASIA/MANILA WORK SCHEDULING & BREAKS ─── */}
-      <div id="schedule-shift-form">
-        <Card className="p-6 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-foreground">
-                3. Structured Asia/Manila Shift &amp; Break Scheduling
-              </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Schedule production fabrication, lead coordination, or event-operation shifts in{" "}
-                <strong className="text-foreground">Asia/Manila (GMT+8)</strong>. Different duties
-                (loading, setup, event support, dismantling, returns) keep separate assignments,
-                instructions, and completion states; multiple shifts can still be grouped onto the
-                same duty assignment.{" "}
-                <strong className="text-foreground">
-                  Overnight shifts with breaks and designated shared shifts with breaks require
-                  explicit Break Start and Break End times.
-                </strong>
-              </p>
-            </div>
-            <Badge tone="neutral">{allEventShifts.length} Total Shift Record(s)</Badge>
-          </div>
-
-          <div className="grid gap-4 rounded-xl border border-line bg-fg/[0.02] p-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="1. Shift Scope (Event vs Production Job)">
-              <select
-                aria-label="Shift Scope"
-                className="h-10 w-full rounded-md border border-line bg-card px-3 text-sm text-foreground"
-                value={shiftScopeJobId}
-                onChange={(e) => {
-                  const nextJobId = e.target.value
-                  setShiftScopeJobId(nextJobId)
-                  setShiftAssignmentTargetId("")
-                  if (nextJobId) {
-                    setShiftActivityType("fabrication")
-                  } else if (shiftActivityType === "fabrication") {
-                    setShiftActivityType("setup")
-                  }
-                }}
-              >
-                <option value="">Event Operations — {order.eventTitle}</option>
-                {eventJobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    Production Job: {j.spec.name} ({j.status})
-                  </option>
-                ))}
-              </select>
-            </Field>
-
-            <Field label="2. Roster Worker">
-              <select
-                aria-label="Roster Worker"
-                className="h-10 w-full rounded-md border border-line bg-card px-3 text-sm text-foreground"
-                value={shiftCrewEmail}
-                onChange={(e) => {
-                  setShiftCrewEmail(e.target.value)
-                  setShiftAssignmentTargetId("")
-                }}
-              >
-                {rosterAndAvailablePool.map((m) => (
-                  <option key={m.email} value={m.email}>
-                    {m.name} ({m.email}){m.inRoster ? "" : " — Add to roster first"}
-                  </option>
-                ))}
-              </select>
-            </Field>
-
-            <Field label="3. Duty / Activity Type">
-              <select
-                aria-label="Activity Type"
-                className="h-10 w-full rounded-md border border-line bg-card px-3 text-sm text-foreground"
-                value={shiftActivityType}
-                onChange={(e) => {
-                  setShiftActivityType(e.target.value as ShiftActivityType)
-                  setShiftAssignmentTargetId("")
-                }}
-              >
-                {shiftScopeJobId && <option value="fabrication">Fabrication (Counts toward build labor)</option>}
-                <option value="lead-coordination">Lead Coordination / Supervision</option>
-                <option value="loading">Dispatch Loading Checks</option>
-                <option value="transport">Asset Transport</option>
-                <option value="setup">Event Setup &amp; Ingress</option>
-                <option value="event">Event Hours Support</option>
-                <option value="dismantling">Dismantling &amp; Egress</option>
-                <option value="returns">Warehouse Return &amp; Audit</option>
-              </select>
-            </Field>
-
-            <Field label="4. Shift Duties / Instructions">
-              <Input
-                value={shiftInstructions}
-                onChange={(e) => setShiftInstructions(e.target.value)}
-                placeholder="Specific instructions for this duty assignment…"
-              />
-            </Field>
-
-            <div className="sm:col-span-2 lg:col-span-4">
-              <Field label="Duty Assignment Target (Multi-Shift Same Duty vs New Assignment)">
-                <select
-                  aria-label="Duty Assignment Target"
-                  className="h-10 w-full rounded-md border border-line bg-card px-3 text-xs text-foreground"
-                  value={shiftAssignmentTargetId}
-                  onChange={(e) => setShiftAssignmentTargetId(e.target.value)}
-                >
-                  <option value="">
-                    Auto — Link only if same duty phase &amp; matching instructions; otherwise create separate assignment
-                  </option>
-                  <option value="__new__">
-                    Always Create Separate New Duty Assignment
-                  </option>
-                  {matchingOpenAssignmentsForShiftForm.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      Add shift to existing {a.phase ?? a.activityType ?? a.kind} assignment ({a.id}): “
-                      {a.instructions}”
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-
-            <Field label="5. Start Date & Time (Asia/Manila)">
-              <Input
-                aria-label="Start Date and Time"
-                type="datetime-local"
-                value={shiftStartDateTime}
-                onChange={(e) => setShiftStartDateTime(e.target.value)}
-              />
-            </Field>
-
-            <Field label="6. End Date & Time (Asia/Manila)">
-              <Input
-                aria-label="End Date and Time"
-                type="datetime-local"
-                value={shiftEndDateTime}
-                onChange={(e) => setShiftEndDateTime(e.target.value)}
-              />
-            </Field>
-
-            <Field label="7. Break Duration (Minutes, same-day)">
-              <Input
-                aria-label="Break Duration Minutes"
-                type="number"
-                min={0}
-                step={15}
-                value={shiftBreakMinutes}
-                onChange={(e) => setShiftBreakMinutes(e.target.value)}
-                disabled={Boolean(shiftBreakStart && shiftBreakEnd)}
-              />
-            </Field>
-
-            <div className="space-y-2 pt-1">
-              <label className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <input
-                  type="checkbox"
-                  checked={shiftIsShared}
-                  onChange={(e) => setShiftIsShared(e.target.checked)}
-                />
-                Designated Shared Shift (Min Simultaneous Crew)
-              </label>
-              {shiftIsShared && (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">Min Active Crew:</span>
-                  <Input
-                    aria-label="Required Simultaneous Crew"
-                    type="number"
-                    min={2}
-                    step={1}
-                    value={shiftRequiredSimultaneousCrew}
-                    onChange={(e) => setShiftRequiredSimultaneousCrew(e.target.value)}
-                    className="h-8 w-20"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="sm:col-span-2">
-              <Field
-                label={
-                  requiresExplicitBreakWindow
-                    ? "8. Break Start (Required for Overnight / Shared Shift with Break)"
-                    : "8. Break Start (Optional for Same-Day Non-Shared Shift)"
-                }
-              >
-                <Input
-                  aria-label="Break Start Date and Time"
-                  type="datetime-local"
-                  value={shiftBreakStart}
-                  onChange={(e) => setShiftBreakStart(e.target.value)}
-                />
-              </Field>
-            </div>
-
-            <div className="sm:col-span-2">
-              <Field
-                label={
-                  requiresExplicitBreakWindow
-                    ? "9. Break End (Required for Overnight / Shared Shift with Break)"
-                    : "9. Break End (Optional for Same-Day Non-Shared Shift)"
-                }
-              >
-                <Input
-                  aria-label="Break End Date and Time"
-                  type="datetime-local"
-                  value={shiftBreakEnd}
-                  onChange={(e) => setShiftBreakEnd(e.target.value)}
-                />
-              </Field>
-            </div>
-          </div>
-
-          {/* Live Calculation Preview & Add Shift Action */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-card p-4 text-xs">
-            <div>
-              {liveShiftPreview.ok ? (
-                <div className="space-y-0.5">
-                  <div className="font-semibold text-foreground">
-                    Planned Productive Hours: {liveShiftPreview.plannedProductiveHours}h{" "}
-                    {liveShiftPreview.isOvernight ? "(Overnight Shift across Manila midnight)" : ""}
-                  </div>
-                  <div className="text-muted-foreground">
-                    Daily Asia/Manila breakdown:{" "}
-                    {Object.entries(liveShiftPreview.dailyProductiveHoursByManilaDate)
-                      .map(([d, h]) => `${d}: ${h}h`)
-                      .join(" · ")}
-                  </div>
-                </div>
-              ) : (
-                <div className="font-medium text-danger">{liveShiftPreview.error}</div>
-              )}
-            </div>
-            <Button
-              type="button"
-              icon={Plus}
-              onClick={() => {
-                const matched = rosterAndAvailablePool.find(
-                  (m) => m.email.toLowerCase() === shiftCrewEmail.toLowerCase(),
-                )
-                const res = scheduleWorkerShift(actor, {
-                  eventId: order.eventId,
-                  jobId: shiftScopeJobId || undefined,
-                  assignmentId:
-                    shiftAssignmentTargetId && shiftAssignmentTargetId !== "__new__"
-                      ? shiftAssignmentTargetId
-                      : undefined,
-                  createNewAssignment: shiftAssignmentTargetId === "__new__",
-                  crewEmail: shiftCrewEmail,
-                  crewName: matched?.name || shiftCrewEmail,
-                  activityType: shiftActivityType,
-                  startDateTime: shiftStartDateTime,
-                  endDateTime: shiftEndDateTime,
-                  breakMinutes:
-                    shiftBreakStart && shiftBreakEnd
-                      ? undefined
-                      : Number(shiftBreakMinutes) || 0,
-                  breakStartDateTime: shiftBreakStart || undefined,
-                  breakEndDateTime: shiftBreakEnd || undefined,
-                  isSharedShift: shiftIsShared,
-                  requiredSimultaneousCrew: shiftIsShared
-                    ? Math.max(2, Number(shiftRequiredSimultaneousCrew) || 2)
-                    : undefined,
-                  instructions: shiftInstructions || undefined,
-                })
-                if (!res.ok) notify(res.error)
-                else {
-                  notify(
-                    `Scheduled ${res.shift.plannedProductiveHours}h ${res.shift.activityType} shift on assignment ${res.assignment.id} for ${res.shift.crewName || res.shift.crewEmail} (${res.shift.startDateTime} → ${res.shift.endDateTime}).`,
-                  )
-                  setShiftInstructions("")
-                  setShiftAssignmentTargetId("")
-                }
-              }}
-            >
-              Add Shift to Schedule
-            </Button>
-          </div>
-
-          {/* Scheduled & Cancelled Shift History Table */}
-          {allEventShifts.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No structured Asia/Manila shifts have been scheduled for this event yet.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-line text-xs uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2.5 pr-4">Worker</th>
-                    <th className="py-2.5 pr-4">Scope &amp; Activity</th>
-                    <th className="py-2.5 pr-4">Asia/Manila Window</th>
-                    <th className="py-2.5 pr-4">Break</th>
-                    <th className="py-2.5 pr-4">Planned Productive Hrs</th>
-                    <th className="py-2.5 pr-4">Status</th>
-                    <th className="py-2.5 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line text-xs">
-                  {allEventShifts.map((s) => {
-                    const job = s.jobId ? eventJobs.find((j) => j.id === s.jobId) : undefined
-                    const cancelDraft = cancelReasonByShiftId[s.id] ?? ""
-                    return (
-                      <tr key={s.id}>
-                        <td className="py-3 pr-4">
-                          <div className="font-semibold text-foreground">
-                            {s.crewName || s.crewEmail}
-                          </div>
-                          <div className="text-muted-foreground">{s.crewEmail}</div>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <div className="font-semibold text-foreground">
-                            {job ? `Job: ${job.spec.name}` : "Event Operations"}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                            <Badge tone="neutral">{s.activityType}</Badge>
-                            {s.isSharedShift && (
-                              <Badge tone="info">
-                                Shared (Min {s.requiredSimultaneousCrew ?? 2})
-                              </Badge>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-4 font-mono">
-                          <div>{s.startDateTime.replace("T", " ")}</div>
-                          <div className="text-muted-foreground">
-                            → {s.endDateTime.replace("T", " ")}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-4 text-muted-foreground">
-                          {s.breakStartDateTime && s.breakEndDateTime ? (
-                            <div>
-                              <div>{s.breakMinutes}m window</div>
-                              <div className="font-mono text-[11px]">
-                                {s.breakStartDateTime.slice(11)}–{s.breakEndDateTime.slice(11)}
-                              </div>
-                            </div>
-                          ) : (
-                            `${s.breakMinutes} min`
+                  ) : (
+                    filteredEvents.map((ev) => {
+                      const evJobs = state.fabricationJobs.filter(
+                        (j) => j.eventId === ev.eventId,
+                      )
+                      const status = getEventPlanningStatus(ev, evJobs)
+                      const statusLabel =
+                        status === "Planned" ? "Crew generated" : status
+                      const tile = formatManilaDateTile(
+                        extractManilaDateKey(ev.startDateTime),
+                      )
+                      const selected = order?.eventId === ev.eventId
+                      return (
+                        <button
+                          key={ev.eventId}
+                          type="button"
+                          onClick={() => setSelectedEventId(ev.eventId)}
+                          className={cx(
+                            "flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                            selected
+                              ? "border-ring/50 bg-elev/80"
+                              : "border-transparent hover:bg-elev/50",
                           )}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <div className="font-bold tabular-nums text-foreground">
-                            {s.plannedProductiveHours}h
+                        >
+                          <div className="flex w-11 shrink-0 flex-col items-center rounded-lg border border-line bg-elev/70 py-1.5 text-center">
+                            <span className="text-sm font-semibold leading-tight tabular-nums text-foreground">
+                              {tile.day}
+                            </span>
+                            <span className="text-[10px] font-medium text-muted-foreground">
+                              {tile.month}
+                            </span>
                           </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {Object.entries(s.dailyProductiveHoursByManilaDate ?? {})
-                              .map(([d, h]) => `${d}: ${h}h`)
-                              .join(" · ")}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="truncate text-sm font-semibold text-foreground">
+                              {ev.eventTitle}
+                            </p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {ev.venue}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <Badge
+                                tone={
+                                  status === "Confirmed"
+                                    ? "success"
+                                    : status === "Planned"
+                                      ? "warning"
+                                      : "neutral"
+                                }
+                              >
+                                {statusLabel}
+                              </Badge>
+                              <span className="text-[11px] text-muted-foreground">
+                                {evJobs.length} custom{" "}
+                                {evJobs.length === 1 ? "asset" : "assets"}
+                              </span>
+                            </div>
                           </div>
-                        </td>
-                        <td className="py-3 pr-4">
-                          {s.status === "cancelled" ? (
-                            <div className="space-y-0.5">
-                              <Badge tone="danger">Cancelled</Badge>
-                              {s.cancellationReason && (
-                                <div className="text-[11px] text-muted-foreground">
-                                  “{s.cancellationReason}”
-                                </div>
+                        </button>
+                      )
+                    })
+                  )}
+                </div>
+
+                <div className="mt-3 shrink-0 border-t border-line pt-3 text-xs text-muted-foreground">
+                  Events are sent from the Event Manager.
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {/* Right Event Workspace */}
+          {!order ? (
+            <Card className="min-w-0 p-8 text-center text-sm text-muted-foreground">
+              Select an event to plan production and crew schedules.
+            </Card>
+          ) : (
+            <div className="min-w-0 space-y-4">
+              {/* Event Details Header Card */}
+              <Card className="p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Event details
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                      <h2 className="text-xl font-semibold text-foreground">
+                        {order.eventTitle}
+                      </h2>
+                      <Badge
+                        tone={
+                          planningStatus === "Confirmed"
+                            ? "success"
+                            : planningStatus === "Planned"
+                              ? "warning"
+                              : "neutral"
+                        }
+                      >
+                        {planningStatus === "Planned"
+                          ? "Crew generated"
+                          : planningStatus}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-sm text-muted-foreground">
+                      {order.venue}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4 sm:grid-cols-5">
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Event date
+                    </p>
+                    <p className="mt-0.5 text-sm font-medium text-foreground">
+                      {formatManilaShortDate(eventDateKey, true)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">Guests</p>
+                    <p className="mt-0.5 text-sm font-medium tabular-nums text-foreground">
+                      {order.pax}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Received
+                    </p>
+                    <p className="mt-0.5 text-sm font-medium text-foreground">
+                      {receivedDateKey
+                        ? formatManilaMonthDay(receivedDateKey)
+                        : "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Customized assets
+                    </p>
+                    <p className="mt-0.5 text-sm font-medium tabular-nums text-foreground">
+                      {eventJobs.length}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Deadline
+                    </p>
+                    <p className="mt-0.5 text-sm font-medium text-foreground">
+                      {eventJobs.length === 0
+                        ? "No fabrication"
+                        : deadlineDate
+                          ? formatManilaMonthDay(deadlineDate)
+                          : "Not set"}
+                    </p>
+                  </div>
+                </div>
+
+                {eventJobs.length > 0 && deadlineDate && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock3 size={14} className="shrink-0" />
+                      {daysToDeadline > 0
+                        ? `${daysToDeadline} ${daysToDeadline === 1 ? "day" : "days"
+                        } to production deadline`
+                        : daysToDeadline === 0
+                          ? "Deadline is today"
+                          : "Deadline passed"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>Event date minus 2 days</span>
+                      <Tooltip content="Deadline = event date minus 2 days so quality assurance can happen before dispatch.">
+                        <span className="inline-flex items-center">
+                          <Info size={13} />
+                        </span>
+                      </Tooltip>
+                    </span>
+                  </div>
+                )}
+              </Card>
+
+              {/* Stepper Card */}
+              <Card className="overflow-hidden">
+                <div
+                  role="tablist"
+                  aria-label="Event planning steps"
+                  onKeyDown={onStepTabKeyDown}
+                  className="grid grid-cols-2 border-b border-line sm:grid-cols-4"
+                >
+                  {STEP_LABELS.map((s, idx) => {
+                    const active = step === s.key
+                    const unlocked = stepUnlocked(s.key)
+                    const notApplicable =
+                      eventJobs.length === 0 && (s.key === 0 || s.key === 1)
+                    const complete =
+                      !notApplicable &&
+                      ((s.key === 0 && isWindowValid && maxReachedStep >= 1) ||
+                        (s.key === 1 &&
+                          isWindowValid &&
+                          laborSummary.allValid &&
+                          maxReachedStep >= 2) ||
+                        (s.key === 2 &&
+                          (allConfirmedInStore ||
+                            (maxReachedStep >= 3 && canConfirmNow))) ||
+                        (s.key === 3 && allConfirmedInStore))
+
+                    return (
+                      <button
+                        key={s.key}
+                        data-step-tab={s.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        disabled={!unlocked && !active}
+                        onClick={() => unlocked && goToStep(s.key)}
+                        className={cx(
+                          "relative flex min-h-[56px] items-center justify-center gap-2.5 px-3 py-4 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45",
+                          unlocked && "cursor-pointer",
+                          active
+                            ? "text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <span
+                          className={cx(
+                            "grid size-6 shrink-0 place-items-center rounded-full border text-[11px]",
+                            complete
+                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-500"
+                              : active
+                                ? "border-foreground text-foreground"
+                                : "border-line text-muted-foreground",
+                          )}
+                        >
+                          {complete ? <Check size={12} /> : idx + 1}
+                        </span>
+                        <span className="truncate">{s.label}</span>
+                        {active && (
+                          <span
+                            aria-hidden
+                            className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground"
+                          />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="p-5">
+                  {/* STEP 0: PRODUCTION WINDOW */}
+                  {step === 0 && (
+                    <div className="space-y-5">
+                      {eventJobs.length === 0 ? (
+                        <div className="space-y-4 rounded-xl border border-line bg-elev/40 p-5">
+                          <div className="space-y-1">
+                            <h3 className="text-base font-semibold text-foreground">
+                              No custom fabrication required
+                            </h3>
+                            <p className="text-sm text-muted-foreground">
+                              This event has no custom fabrication assets.
+                              Continue directly to onsite staffing and dispatch
+                              scheduling.
+                            </p>
+                          </div>
+                          <Button variant="solid" onClick={() => goToStep(2)}>
+                            Continue to onsite staffing
+                            <ArrowRight size={15} />
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-base font-semibold text-foreground">
+                                Set the production window
+                              </h3>
+                              <p className="mt-0.5 text-sm text-muted-foreground">
+                                Production must finish two days before the event
+                                for quality assurance.
+                              </p>
+                            </div>
+                          </div>
+
+                          {deadlineUnavailable && (
+                            <div
+                              role="alert"
+                              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-400"
+                            >
+                              No production window left: the deadline is today
+                              or has passed.
+                            </div>
+                          )}
+
+                          {assignmentReadOnly && (
+                            <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                              <Lock size={14} className="shrink-0" />
+                              {effectiveProductionStarted
+                                ? "Production work has started; window and labor estimates are locked."
+                                : effectiveConfirmedLock
+                                  ? "This production window is locked after confirmation. Use Edit assignment on Confirm to reset the assignment."
+                                  : "Production deadline has passed; window is locked."}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="prod-start-date"
+                                className="block text-xs font-medium text-foreground"
+                              >
+                                Production start date
+                              </label>
+                              <DatePicker
+                                id="prod-start-date"
+                                value={startDate}
+                                min={
+                                  effectiveConfirmedLock
+                                    ? undefined
+                                    : tomorrowKey
+                                }
+                                max={deadlineDate || undefined}
+                                disabled={
+                                  assignmentReadOnly || deadlineUnavailable
+                                }
+                                onChange={(val) => setStartDate(val)}
+                              />
+                              {!effectiveConfirmedLock && (
+                                <p className="text-[11px] text-muted-foreground">
+                                  Earliest start date is tomorrow. Choose a date
+                                  through the production deadline.
+                                </p>
                               )}
                             </div>
-                          ) : (
-                            <Badge tone="success">Scheduled</Badge>
+
+                            <div className="space-y-1.5">
+                              <p className="text-xs font-medium text-foreground">
+                                Read-only deadline
+                              </p>
+                              <div className="flex h-10 items-center rounded-md border border-line bg-elev/40 px-3 text-sm font-medium text-foreground">
+                                {formatManilaShortDate(deadlineDate, true)}
+                              </div>
+                              <p className="text-[11px] text-muted-foreground">
+                                Event date: {formatManilaMonthDay(eventDateKey)}
+                              </p>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <p className="text-xs font-medium text-foreground">
+                                Production days
+                              </p>
+                              <div className="flex h-10 items-center rounded-md border border-line bg-elev/40 px-3 text-sm font-semibold tabular-nums text-foreground">
+                                {productionDays}{" "}
+                                {productionDays === 1 ? "day" : "days"}
+                              </div>
+                            </div>
+                          </div>
+
+                          {!isWindowValid && (
+                            <p className="text-xs text-rose-400">
+                              Select a valid start date on or before the
+                              production deadline.
+                            </p>
                           )}
-                        </td>
-                        <td className="py-3 text-right">
-                          {s.status === "scheduled" && (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <Input
-                                value={cancelDraft}
-                                onChange={(e) =>
-                                  setCancelReasonByShiftId({
-                                    ...cancelReasonByShiftId,
-                                    [s.id]: e.target.value,
-                                  })
-                                }
-                                placeholder="Cancel reason…"
-                                className="h-7 w-32 text-xs"
-                              />
+
+                          <div className="flex justify-end border-t border-line pt-4">
+                            <Button
+                              variant="solid"
+                              disabled={!isWindowValid}
+                              onClick={() => goToStep(1)}
+                            >
+                              Continue to labor hours
+                            </Button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* STEP 1: LABOR HOURS */}
+                  {step === 1 && (
+                    <div className="space-y-5">
+                      {eventJobs.length === 0 ? (
+                        <div className="space-y-3 rounded-xl border border-line bg-elev/40 p-5">
+                          <p className="text-sm text-muted-foreground">
+                            No custom fabrication assets for this event.
+                          </p>
+                          <Button variant="solid" onClick={() => goToStep(2)}>
+                            Continue to onsite staffing
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-base font-semibold text-foreground">
+                                Estimated labor hours
+                              </h3>
+                              <p className="mt-0.5 text-sm text-muted-foreground">
+                                Enter estimated hours one crew member needs to
+                                make one item, and minimum people needed at once
+                                (at least 1).
+                              </p>
+                            </div>
+                            <Tooltip content="Total hours = quantity × est. hours per item. Recommended crew = max(ceil(total hours / (8h × production days)), people at once).">
+                              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                                <Info size={14} />
+                                Formula
+                              </span>
+                            </Tooltip>
+                          </div>
+
+                          {assignmentReadOnly && !effectiveProductionStarted && (
+                            <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                              <Lock size={14} className="shrink-0" />
+                              {effectiveConfirmedLock
+                                ? "Labor hours are locked after confirmation. Use Edit assignment on Confirm to reset the assignment."
+                                : "Production deadline has passed; labor estimates are read-only."}
+                            </div>
+                          )}
+
+                          <div className="overflow-x-auto rounded-xl border border-line">
+                            <table className="w-full min-w-[620px] border-collapse text-left text-sm">
+                              <thead>
+                                <tr className="border-b border-line bg-elev/40 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                  <th className="px-4 py-2.5">
+                                    Customized asset
+                                  </th>
+                                  <th className="px-3 py-2.5">Quantity</th>
+                                  <th className="px-3 py-2.5">
+                                    Est. hours per item
+                                  </th>
+                                  <th className="px-3 py-2.5">
+                                    People at once
+                                  </th>
+                                  <th className="px-4 py-2.5 text-right">
+                                    Total hours
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-line">
+                                {eventJobs.map((job) => {
+                                  const draft = jobDrafts[job.id] ?? {
+                                    estHours: "",
+                                    basis: "per-unit" as const,
+                                    minCrew: 1,
+                                    participants: [],
+                                    leadEmail: "",
+                                  }
+                                  const calc = laborSummary.perJob[job.id] ?? {
+                                    totalHours: 0,
+                                    neededCrew: 1,
+                                    validHours: false,
+                                  }
+                                  const thumb = job.spec.referenceImages[0]
+                                  return (
+                                    <tr key={job.id}>
+                                      <td className="px-4 py-3">
+                                        <div className="flex items-center gap-3">
+                                          {thumb ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setReferenceJobId(job.id)
+                                              }
+                                              aria-label={`View ${job.spec.referenceImages.length} reference images for ${job.spec.name}`}
+                                              className="relative shrink-0 overflow-hidden rounded-lg border border-line transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                            >
+                                              <img
+                                                src={thumb}
+                                                alt={job.spec.name}
+                                                className="size-11 object-cover"
+                                              />
+                                              {job.spec.referenceImages.length >
+                                                1 && (
+                                                  <span className="absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 text-[10px] font-semibold tabular-nums text-white">
+                                                    {
+                                                      job.spec.referenceImages
+                                                        .length
+                                                    }
+                                                  </span>
+                                                )}
+                                            </button>
+                                          ) : (
+                                            <div className="grid size-11 shrink-0 place-items-center rounded-lg border border-line bg-elev text-[10px] text-muted-foreground">
+                                              No img
+                                            </div>
+                                          )}
+                                          <div className="min-w-0">
+                                            <p className="font-medium text-foreground">
+                                              {job.spec.name}
+                                            </p>
+                                            <p className="text-xs text-muted-foreground">
+                                              References (
+                                              {job.spec.referenceImages.length})
+                                            </p>
+                                            <p className="mt-0.5 text-xs text-muted-foreground">
+                                              Needs {calc.neededCrew} crew (
+                                              {calc.neededCrew === 1
+                                                ? "Individual"
+                                                : "Group"}
+                                              )
+                                            </p>
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-3 tabular-nums text-foreground">
+                                        {job.spec.requestedQty}{" "}
+                                        {job.spec.requestedQty === 1
+                                          ? "item"
+                                          : "items"}
+                                      </td>
+                                      <td className="px-3 py-3 align-middle">
+                                        <div className="w-24">
+                                          <Input
+                                            type="number"
+                                            min="0.25"
+                                            max="500"
+                                            step="any"
+                                            disabled={assignmentReadOnly}
+                                            placeholder="Hours"
+                                            aria-label={`Estimated hours per item for ${job.spec.name}`}
+                                            value={draft.estHours}
+                                            onChange={(e) =>
+                                              updateJobDraft(job.id, {
+                                                estHours: e.target.value,
+                                              })
+                                            }
+                                            className="h-9 w-24 tabular-nums"
+                                          />
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-3">
+                                        <div className="inline-flex items-center gap-1 rounded-md border border-line bg-elev px-1 py-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              assignmentReadOnly ||
+                                              draft.minCrew <= 1
+                                            }
+                                            aria-label={`Decrease people at once for ${job.spec.name}`}
+                                            onClick={() =>
+                                              updateJobDraft(job.id, {
+                                                minCrew: Math.max(
+                                                  1,
+                                                  draft.minCrew - 1,
+                                                ),
+                                              })
+                                            }
+                                            className="grid size-7 place-items-center rounded text-foreground hover:bg-card disabled:opacity-40"
+                                          >
+                                            −
+                                          </button>
+                                          <span className="w-6 text-center text-xs font-medium tabular-nums">
+                                            {draft.minCrew}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              assignmentReadOnly ||
+                                              draft.minCrew >=
+                                              Math.max(
+                                                1,
+                                                availableCrew.length,
+                                              )
+                                            }
+                                            aria-label={`Increase people at once for ${job.spec.name}`}
+                                            onClick={() =>
+                                              updateJobDraft(job.id, {
+                                                minCrew: Math.min(
+                                                  Math.max(
+                                                    1,
+                                                    availableCrew.length,
+                                                  ),
+                                                  draft.minCrew + 1,
+                                                ),
+                                              })
+                                            }
+                                            className="grid size-7 place-items-center rounded text-foreground hover:bg-card disabled:opacity-40"
+                                          >
+                                            +
+                                          </button>
+                                        </div>
+                                      </td>
+                                      <td className="px-4 py-3 text-right font-medium tabular-nums text-foreground">
+                                        {calc.validHours
+                                          ? `${calc.totalHours}h`
+                                          : "—"}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elev/40 px-4 py-3">
+                            <div className="text-sm">
+                              <span className="text-muted-foreground">
+                                Total estimated labor:{" "}
+                              </span>
+                              <strong className="font-semibold tabular-nums text-foreground">
+                                {laborSummary.totalHours} hours
+                              </strong>
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              Combined window recommendation:{" "}
+                              <strong className="text-foreground">
+                                {laborSummary.recommendedProductionCrew}{" "}
+                                production crew
+                              </strong>
+                            </div>
+                          </div>
+
+                          {!laborSummary.allValid && (
+                            <p className="text-xs text-rose-400">
+                              Enter positive estimated labor hours for every
+                              customized asset to continue.
+                            </p>
+                          )}
+
+                          <div className="flex items-center justify-between border-t border-line pt-4">
+                            <Button
+                              variant="outline"
+                              onClick={() => goToStep(0)}
+                            >
+                              Back
+                            </Button>
+                            <Button
+                              variant="solid"
+                              disabled={
+                                !isWindowValid || !laborSummary.allValid
+                              }
+                              onClick={() => goToStep(2)}
+                            >
+                              Continue to crew assignment
+                            </Button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* STEP 2: CREW ASSIGNMENT */}
+                  {step === 2 && (
+                    <div className="space-y-5">
+                      {!planGenerated ? (
+                        <div className="space-y-3">
+                          <div>
+                            <h3 className="text-base font-semibold text-foreground">
+                              Automatic crew assignment
+                            </h3>
+                            <p className="mt-0.5 text-sm text-muted-foreground">
+                              Generate a crew for this production window.
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl border border-line bg-elev/40 p-4">
+                            <p className="text-xs text-muted-foreground">
+                              Event team
+                            </p>
+                            <p className="mt-1 text-lg font-semibold text-foreground">
+                              Not generated yet
+                            </p>
+                          </div>
+
+                          {deadlineUnavailable && (
+                            <div
+                              role="alert"
+                              className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
+                            >
+                              No production window left: the deadline is today
+                              or has passed.
+                            </div>
+                          )}
+
+                          {planInvalidated && (
+                            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                              Production dates or labor estimates changed —
+                              click Generate crew to rebuild the assignment
+                              plan.
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elev/40 p-4">
+                            <div className="flex items-center gap-3">
+                              <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-card text-foreground">
+                                <Sparkles size={16} />
+                              </span>
+                              <div>
+                                <p className="text-sm font-medium text-foreground">
+                                  Generate crew for {order.eventTitle}
+                                </p>
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  {eventJobs.length > 0
+                                    ? laborSummary.allValid
+                                      ? `${laborSummary.recommendedProductionCrew} production crew recommended`
+                                      : "Set the production window and labor hours to continue."
+                                    : `Onsite guideline: ${guestStaffing.rangeLabel} (${order.pax} guests)`}
+                                </p>
+                                {(!isWindowValid ||
+                                  !laborSummary.allValid ||
+                                  effectiveConfirmedLock) && (
+                                    <p className="mt-1 text-[11px] text-muted-foreground">
+                                      {effectiveConfirmedLock
+                                        ? "This assignment is locked."
+                                        : !isWindowValid
+                                          ? "Select a production start date first."
+                                          : "Add labor hours for every customized asset."}
+                                    </p>
+                                  )}
+                              </div>
+                            </div>
+                            {!assignmentReadOnly && (
                               <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => {
-                                  const res = cancelScheduledShift(actor, {
-                                    eventId: order.eventId,
-                                    jobId: s.jobId,
-                                    shiftId: s.id,
-                                    reason:
-                                      cancelDraft.trim() ||
-                                      "Shift cancelled in Crew & Scheduling.",
-                                  })
-                                  if (!res.ok) notify(res.error)
-                                  else
-                                    notify(
-                                      `Cancelled shift ${s.id} (preserved in history; excluded from future capacity).`,
-                                    )
-                                }}
-                                className="h-7 px-2.5 text-xs"
+                                variant="solid"
+                                disabled={
+                                  !isWindowValid ||
+                                  !laborSummary.allValid ||
+                                  deadlineUnavailable
+                                }
+                                onClick={handleAutoAssignPreview}
                               >
-                                Cancel Shift
+                                <Sparkles size={15} />
+                                Generate crew
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          {assignmentReadOnly && (
+                            <div className="flex items-center gap-2 rounded-lg border border-line bg-elev/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                              <Lock size={14} />
+                              {effectiveConfirmedLock
+                                ? "Locked after confirmation"
+                                : effectiveProductionStarted
+                                  ? "Production already started — editing is locked."
+                                  : "Deadline passed"}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <div className="rounded-xl border border-line bg-elev/40 p-4">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs text-muted-foreground">
+                                  Production crew
+                                </p>
+                                <Tooltip
+                                  content={`Recommended: ${laborSummary.recommendedProductionCrew} crew across ${productionDays} production ${productionDays === 1 ? "day" : "days"
+                                    } (8h/person/day).`}
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label="Production crew info"
+                                    className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                  >
+                                    <Users size={14} aria-hidden />
+                                  </button>
+                                </Tooltip>
+                              </div>
+                              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
+                                {uniqueProductionEmails.length}{" "}
+                                {uniqueProductionEmails.length === 1
+                                  ? "person"
+                                  : "people"}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                Recommended:{" "}
+                                {laborSummary.recommendedProductionCrew}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-line bg-elev/40 p-4">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs text-muted-foreground">
+                                  Onsite crew
+                                </p>
+                                <Tooltip
+                                  content={`3% to 5% of ${order.pax} guests (rounded up, minimum 1): range ${guestStaffing.rangeLabel}.`}
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label="Onsite crew info"
+                                    className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                  >
+                                    <Users size={14} aria-hidden />
+                                  </button>
+                                </Tooltip>
+                              </div>
+                              <div className="mt-1 flex items-center gap-2">
+                                {!assignmentReadOnly && (
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease onsite crew target"
+                                    disabled={
+                                      desiredOnsiteCount <=
+                                      guestStaffing.minCrew
+                                    }
+                                    onClick={() =>
+                                      handleOnsiteCountChange(
+                                        desiredOnsiteCount - 1,
+                                      )
+                                    }
+                                    className="grid size-7 place-items-center rounded border border-line bg-card text-foreground hover:bg-elev disabled:opacity-40"
+                                  >
+                                    −
+                                  </button>
+                                )}
+                                <p className="text-xl font-semibold tabular-nums text-foreground">
+                                  {desiredOnsiteCount}
+                                </p>
+                                {!assignmentReadOnly && (
+                                  <button
+                                    type="button"
+                                    aria-label="Increase onsite crew target"
+                                    disabled={
+                                      desiredOnsiteCount >=
+                                      guestStaffing.maxCrew
+                                    }
+                                    onClick={() =>
+                                      handleOnsiteCountChange(
+                                        desiredOnsiteCount + 1,
+                                      )
+                                    }
+                                    className="grid size-7 place-items-center rounded border border-line bg-card text-foreground hover:bg-elev disabled:opacity-40"
+                                  >
+                                    +
+                                  </button>
+                                )}
+                                <span className="text-[11px] text-muted-foreground">
+                                  (range {guestStaffing.rangeLabel})
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                {order.pax} guests
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-line bg-elev/40 p-4">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs text-muted-foreground">
+                                  Event team
+                                </p>
+                                <Tooltip content="Unique crew members assigned across production and onsite duty.">
+                                  <button
+                                    type="button"
+                                    aria-label="Event team info"
+                                    className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                  >
+                                    <Users size={14} aria-hidden />
+                                  </button>
+                                </Tooltip>
+                              </div>
+                              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
+                                {uniqueEventTeamEmails.length}{" "}
+                                {uniqueEventTeamEmails.length === 1
+                                  ? "person"
+                                  : "people"}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                Unique people across production & onsite
+                              </p>
+                            </div>
+                          </div>
+
+                          {!assignmentReadOnly && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elev/40 px-4 py-3">
+                              <p className="text-xs text-muted-foreground">
+                                Preview generated from whole-period crew
+                                availability. Adjust assignments below or
+                                regenerate.
+                              </p>
+                              <Button
+                                variant="outline"
+                                className="h-8 px-3 text-xs"
+                                disabled={
+                                  !isWindowValid ||
+                                  !laborSummary.allValid ||
+                                  deadlineUnavailable
+                                }
+                                onClick={handleAutoAssignPreview}
+                              >
+                                <Sparkles size={13} />
+                                Generate crew
                               </Button>
                             </div>
                           )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </div>
 
-      {/* ─── SECTION 3: INDEPENDENT WORKER ASSIGNMENT COMPLETION REVIEW ─── */}
-      <Card className="p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-foreground">
-              4. Worker Contributions, Attendance &amp; Independent Assignment Completion
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Review submitted worker contributions, attendance, and actual productive hours across
-              production jobs and event-operation duties.{" "}
-              <strong className="text-foreground">
-                Warehouse confirms each duty assignment’s completion (Submitted → Completed)
-                independently of sibling duties and independently of full asset verification.
-              </strong>{" "}
-              Approving a finished asset never auto-completes unreviewed worker hours.
-            </p>
-          </div>
-          <Badge tone="neutral">{allAssignmentsWithMeta.length} Worker Assignment(s)</Badge>
-        </div>
+                          {/* Production Crew per Job */}
+                          {eventJobs.length > 0 && (
+                            <div className="space-y-3">
+                              <h3 className="text-sm font-semibold text-foreground">
+                                Production crew
+                              </h3>
+                              {eventJobs.map((job) => {
+                                const draft = jobDrafts[job.id] ?? {
+                                  estHours: "",
+                                  basis: "per-unit" as const,
+                                  minCrew: 1,
+                                  participants: [],
+                                  leadEmail: "",
+                                }
+                                const calc = laborSummary.perJob[job.id]
+                                const isGroup =
+                                  draft.participants.length > 1 ||
+                                  draft.minCrew > 1
 
-        {allAssignmentsWithMeta.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            No worker assignments recorded on this event’s production jobs or event-operation duties
-            yet. Schedule a shift above to create an assignment.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {allAssignmentsWithMeta.map(({ job, assignment, logs, shifts }) => {
-              const plannedHrs =
-                Math.round(
-                  shifts
-                    .filter((s) => s.status !== "cancelled")
-                    .reduce((sum, s) => sum + s.plannedProductiveHours, 0) * 100,
-                ) / 100
-              const actualHrs =
-                Math.round(
-                  logs.reduce((sum, l) => sum + l.actualProductiveHours, 0) * 100,
-                ) / 100
-              const dutyLabel =
-                assignment.phase ??
-                assignment.activityType ??
-                (assignment.kind === "production" ? "fabrication" : "event-ops")
+                                return (
+                                  <div
+                                    key={job.id}
+                                    className="space-y-3 rounded-xl border border-line bg-elev/30 p-4"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div>
+                                        <p className="text-sm font-semibold text-foreground">
+                                          {job.spec.name}
+                                        </p>
+                                        <p className="text-xs text-muted-foreground">
+                                          {job.spec.requestedQty}{" "}
+                                          {job.spec.requestedQty === 1
+                                            ? "item"
+                                            : "items"}
+                                          , {draft.estHours || "0"}h per item,{" "}
+                                          {calc?.totalHours ?? 0}h total
+                                        </p>
+                                      </div>
+                                      <Badge tone="neutral">
+                                        {isGroup
+                                          ? `Group of ${draft.participants.length}`
+                                          : "Individual"}
+                                      </Badge>
+                                    </div>
 
-              return (
-                <div
-                  key={assignment.id}
-                  className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {assignment.id}
-                        </span>
-                        <span className="font-bold text-sm text-foreground">
-                          {assignment.crewName}
-                        </span>
-                        <span className="text-muted-foreground">({assignment.crewEmail})</span>
-                        <Badge tone="neutral">
-                          {job ? `Job: ${job.spec.name}` : `Event Duty: ${dutyLabel}`}
-                        </Badge>
-                        {job && <Badge tone="neutral">Duty: {dutyLabel}</Badge>}
-                        <Badge
-                          tone={
-                            assignment.status === "Completed"
-                              ? "success"
-                              : assignment.status === "Submitted"
-                                ? "info"
-                                : "warning"
-                          }
-                        >
-                          Assignment: {assignment.status}
-                        </Badge>
-                        {assignment.isCorrectionAssignment && (
-                          <Badge tone="danger">Correction Rework</Badge>
-                        )}
-                      </div>
-                      <p className="mt-1 text-muted-foreground">
-                        Instructions: <strong className="text-foreground">{assignment.instructions}</strong>{" "}
-                        · Linked Shifts: <strong className="text-foreground">{shifts.length}</strong>{" "}
-                        · Planned Hrs: <strong className="text-foreground">{plannedHrs}h</strong>{" "}
-                        · Logged Actual Hrs: <strong className="text-foreground">{actualHrs}h</strong>
-                        {assignment.progressPercent !== undefined && (
-                          <>
-                            {" "}· Progress: <strong className="text-foreground">{assignment.progressPercent}%</strong>
-                          </>
-                        )}
-                      </p>
-                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {draft.participants.length === 0 ? (
+                                        <span className="text-xs text-muted-foreground">
+                                          No crew assigned yet.
+                                        </span>
+                                      ) : (
+                                        draft.participants.map((email) => {
+                                          const isLead =
+                                            draft.leadEmail.toLowerCase() ===
+                                            email.toLowerCase()
+                                          const booked = otherEventBookings.get(
+                                            email.toLowerCase(),
+                                          )
+                                          return (
+                                            <span
+                                              key={email}
+                                              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs"
+                                            >
+                                              <span className="font-medium text-foreground">
+                                                {crewNameByEmail.get(
+                                                  email.toLowerCase(),
+                                                ) ?? email}
+                                              </span>
+                                              {isLead && (
+                                                <Badge tone="warning">
+                                                  Reporter
+                                                </Badge>
+                                              )}
+                                              {booked && booked.length > 0 && (
+                                                <Tooltip
+                                                  content={`Booked: ${booked.map((b: { eventTitle: string }) => b.eventTitle).join(", ")}`}
+                                                >
+                                                  <AlertTriangle
+                                                    size={12}
+                                                    className="text-amber-400"
+                                                  />
+                                                </Tooltip>
+                                              )}
+                                            </span>
+                                          )
+                                        })
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {assignment.status === "Completed" ? (
-                        <Badge tone="success">
-                          Confirmed Completed by {assignment.completedByName || "Warehouse"}
-                        </Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          icon={CheckCircle2}
-                          onClick={() => {
-                            const res = confirmWorkerAssignmentCompletion(actor, {
-                              eventId: order.eventId,
-                              jobId: job?.id,
-                              assignmentId: assignment.id,
-                            })
-                            if (!res.ok) notify(res.error)
-                            else
-                              notify(
-                                `Confirmed worker ${dutyLabel} assignment Completed for ${assignment.crewName}${job ? ` on ${job.spec.name}` : ""}.`,
-                              )
-                          }}
-                          className="h-8 px-3 text-xs"
-                        >
-                          Confirm Worker Assignment Completed
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                          {/* Dispatch and Onsite */}
+                          <div className="space-y-3">
+                            <h3 className="text-sm font-semibold text-foreground">
+                              Dispatch and onsite
+                            </h3>
+                            <div className="space-y-4 rounded-xl border border-line bg-elev/30 p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-xs text-muted-foreground">
+                                  Truck loading and onsite asset monitoring (
+                                  {formatManilaShortDate(eventDateKey)})
+                                </p>
+                                <Badge tone="neutral">
+                                  {onsiteDraftEmails.length} onsite
+                                </Badge>
+                              </div>
 
-                  {logs.length === 0 ? (
-                    <p className="text-muted-foreground">
-                      No attendance or actual-hours contribution logs submitted for this assignment
-                      yet.
-                    </p>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2 border-t border-line pt-2.5">
-                      {logs.map((log) => (
-                        <div
-                          key={log.id}
-                          className="rounded-lg border border-line bg-card p-2.5 space-y-1"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-foreground">
-                              {log.manilaDate} · Attendance: {log.attendance}
-                            </span>
-                            <Badge tone="info">{log.actualProductiveHours}h actual</Badge>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {onsiteDraftEmails.length === 0 ? (
+                                  <span className="text-xs text-muted-foreground">
+                                    No onsite crew selected yet.
+                                  </span>
+                                ) : (
+                                  onsiteDraftEmails.map((email) => {
+                                    const isLead =
+                                      onsiteLeadDraft.toLowerCase() ===
+                                      email.toLowerCase()
+                                    const booked = otherEventBookings.get(
+                                      email.toLowerCase(),
+                                    )
+                                    return (
+                                      <span
+                                        key={email}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs"
+                                      >
+                                        <span className="font-medium text-foreground">
+                                          {crewNameByEmail.get(
+                                            email.toLowerCase(),
+                                          ) ?? email}
+                                        </span>
+                                        {isLead && (
+                                          <Badge tone="warning">Reporter</Badge>
+                                        )}
+                                        {booked && booked.length > 0 && (
+                                          <Tooltip
+                                            content={`Booked: ${booked.map((b: { eventTitle: string }) => b.eventTitle).join(", ")}`}
+                                          >
+                                            <AlertTriangle
+                                              size={12}
+                                              className="text-amber-400"
+                                            />
+                                          </Tooltip>
+                                        )}
+                                      </span>
+                                    )
+                                  })
+                                )}
+                              </div>
+                            </div>
                           </div>
-                          <p className="text-muted-foreground">“{log.contributionSummary}”</p>
-                          {log.blockerReason && (
-                            <p className="text-danger font-medium">
-                              Blocker: “{log.blockerReason}”
+                        </>
+                      )}
+
+                      {planGenerated && shortageCount > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs">
+                          <div className="flex items-start gap-2.5">
+                            <AlertTriangle
+                              size={16}
+                              className="mt-0.5 shrink-0 text-rose-400"
+                            />
+                            <div>
+                              <p className="font-semibold text-rose-300">
+                                Crew shortage: need {shortageCount} more,{" "}
+                                {wholePeriodPool.length} available
+                              </p>
+                              <p className="mt-0.5 text-muted-foreground">
+                                Not enough crew are available for the full
+                                production window and event date.
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            variant="danger"
+                            className="h-8 px-3 text-xs"
+                            disabled={shortageFlagged || assignmentReadOnly}
+                            onClick={() => {
+                              setShortageFlagged(true)
+                              notify("Crew shortage flagged.")
+                            }}
+                          >
+                            {shortageFlagged
+                              ? "Crew shortage flagged"
+                              : "Flag crew shortage"}
+                          </Button>
+                        </div>
+                      )}
+
+                      <div
+                        className={cx(
+                          "flex flex-wrap items-center gap-3 border-t border-line pt-4",
+                          eventJobs.length > 0
+                            ? "justify-between"
+                            : "justify-end",
+                        )}
+                      >
+                        {eventJobs.length > 0 && (
+                          <Button variant="outline" onClick={() => goToStep(1)}>
+                            Back
+                          </Button>
+                        )}
+                        <div className="flex flex-wrap items-center gap-3">
+                          {!canConfirmNow && (
+                            <span className="text-xs text-muted-foreground">
+                              {shortageCount > 0 || shortageFlagged
+                                ? "Resolve the crew shortage before continuing."
+                                : !planGenerated
+                                  ? "Generate a valid crew assignment before continuing."
+                                  : "Assign crew for all required roles before continuing."}
+                            </span>
+                          )}
+                          <Button
+                            variant="solid"
+                            disabled={!canConfirmNow}
+                            onClick={() => goToStep(3)}
+                          >
+                            Continue to confirmation
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 3: CONFIRM */}
+                  {step === 3 && (
+                    <div className="space-y-5">
+                      <div
+                        className={cx(
+                          "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3.5",
+                          effectiveConfirmedLock
+                            ? "border-emerald-500/30 bg-emerald-500/10"
+                            : "border-amber-500/30 bg-amber-500/10",
+                        )}
+                      >
+                        <div className="flex items-center gap-3">
+                          {effectiveConfirmedLock ? (
+                            <CheckCircle2
+                              size={18}
+                              className="shrink-0 text-emerald-500"
+                            />
+                          ) : (
+                            <Clock3
+                              size={18}
+                              className="shrink-0 text-amber-500"
+                            />
+                          )}
+                          <div>
+                            <p className="text-sm font-semibold text-foreground">
+                              {effectiveConfirmedLock
+                                ? "Confirmed"
+                                : "Not confirmed yet"}
                             </p>
+                            <p className="text-xs text-muted-foreground">
+                              {effectiveConfirmedLock
+                                ? "Production plan and crew roster are saved in the operations store."
+                                : "Review both schedules and confirm to save assignments."}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Side-by-side Production & Dispatch/Onsite Schedules */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <div className="overflow-hidden rounded-xl border border-line bg-elev/30">
+                          <div className="border-b border-line px-4 py-3.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Production schedule
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              Customized asset crews
+                            </p>
+                          </div>
+
+                          {eventJobs.length === 0 ? (
+                            <p className="px-4 py-4 text-xs text-muted-foreground">
+                              No custom fabrication jobs for this event.
+                            </p>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full border-collapse text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-line text-[11px] text-muted-foreground">
+                                    <th className="py-2.5 pl-4 pr-2">Asset</th>
+                                    <th className="px-2 py-2.5">Window</th>
+                                    <th className="px-2 py-2.5">Crew</th>
+                                    <th className="py-2.5 pl-2 pr-4">
+                                      Reporter / Lead
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-line">
+                                  {eventJobs.map((job) => {
+                                    const draft = jobDrafts[job.id]
+                                    const count =
+                                      draft?.participants.length ?? 0
+                                    const leadEmail =
+                                      draft?.leadEmail || draft?.participants[0]
+                                    return (
+                                      <tr key={job.id}>
+                                        <td className="py-3 pl-4 pr-2 font-medium text-foreground">
+                                          {job.spec.name}
+                                        </td>
+                                        <td className="px-2 py-3 text-muted-foreground">
+                                          {startDate
+                                            ? `${formatManilaMonthDay(startDate)} – ${formatManilaMonthDay(deadlineDate)}`
+                                            : "—"}
+                                        </td>
+                                        <td className="px-2 py-3 text-foreground">
+                                          {count > 1
+                                            ? `Group of ${count}`
+                                            : count === 1
+                                              ? "Individual"
+                                              : "Unassigned"}
+                                        </td>
+                                        <td className="py-3 pl-2 pr-4 text-foreground">
+                                          {leadEmail
+                                            ? (crewNameByEmail.get(
+                                              leadEmail.toLowerCase(),
+                                            ) ?? leadEmail)
+                                            : "—"}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
                           )}
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </Card>
 
-      {/* ─── SECTION 4: MIGRATION-REVIEW CONTROLS ─── */}
-      <Card className="p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-foreground">
-              5. Migration-Review Controls &amp; Audit History
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Review flagged legacy records for {order.eventTitle}. Supply missing participants or
-              schedules non-circularly, resolve free-text schedules while preserving{" "}
-              <code>legacyScheduleText</code>, confirm demo/lead assignments, or correct an
-              erroneous legacy status with a required audit reason.
-            </p>
-          </div>
-          <Badge
-            tone={
-              unresolvedEventFlags.length + unresolvedJobFlags.length > 0 ? "warning" : "success"
-            }
-          >
-            {unresolvedEventFlags.length + unresolvedJobFlags.length} Unresolved Flag(s)
-          </Badge>
-        </div>
-
-        {unresolvedEventFlags.length === 0 && unresolvedJobFlags.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            No unresolved migration review flags on {order.eventTitle}.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {[
-              ...unresolvedEventFlags.map((flag) => ({ flag, job: undefined })),
-              ...unresolvedJobFlags,
-            ].map(({ flag, job }) => {
-              const reasonVal = flagReasonById[flag.id] ?? ""
-              const statusVal =
-                flagNewStatusById[flag.id] ??
-                (job?.status === "Unassigned" ||
-                  job?.status === "Assigned" ||
-                  job?.status === "In Production"
-                  ? job.status
-                  : "In Production")
-              const participantsVal =
-                flagParticipantsById[flag.id] ??
-                (job?.participantEmails ?? []).join(", ")
-              const confirmedLeadVal = flagConfirmedLeadById[flag.id] ?? ""
-              const replacementCrewVal = flagReplacementCrewById[flag.id] ?? ""
-              const explicitDemoChecked = flagExplicitDemoConfirmById[flag.id] ?? false
-              const isVerifyEvidenceFlag =
-                flag.code === "LEGACY_APPROVAL_MISSING_EVIDENCE" ||
-                flag.code === "LEGACY_EVIDENCE_NO_EXPLICIT_SUBMISSION"
-              const isScheduleFlag =
-                flag.code === "MISSING_CONFIRMED_SCHEDULE" ||
-                flag.code === "UNPARSEABLE_SCHEDULE_TEXT"
-              const isParticipantsFlag =
-                job &&
-                (flag.code === "UNCONFIRMED_PARTICIPANTS" ||
-                  flag.code === "DEMO_ACCOUNT_ASSIGNED" ||
-                  flag.code === "MIGRATED_CORRECTION_NEEDS_ASSIGNMENT")
-              const isAutoLeadFlag = !job && flag.code === "AUTO_DESIGNATED_TEAM_LEAD"
-              const isEventDemoFlag = !job && flag.code === "DEMO_ACCOUNT_ASSIGNED"
-              const legacyTargetAsg = !job
-                ? order.crewAssignments.find((a) => a.id === flag.targetId)
-                : undefined
-
-              return (
-                <div
-                  key={flag.id}
-                  className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone="danger">{flag.code.replace(/_/g, " ")}</Badge>
-                        {job && <Badge tone="neutral">Job: {job.spec.name}</Badge>}
-                        {flag.blockingActions.length > 0 && (
-                          <Badge tone="warning">
-                            Blocks: {flag.blockingActions.join(", ")}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-1.5 font-medium text-foreground">{flag.message}</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {isScheduleFlag && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            if (job) {
-                              setShiftScopeJobId(job.id)
-                              setShiftActivityType("fabrication")
-                            } else {
-                              setShiftScopeJobId("")
-                              setShiftActivityType("setup")
-                              if (legacyTargetAsg) {
-                                setShiftCrewEmail(legacyTargetAsg.crewEmail)
-                              }
-                            }
-                            document
-                              .getElementById("schedule-shift-form")
-                              ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                            notify(
-                              `Pre-filled Section 3 shift scheduler for ${job ? job.spec.name : legacyTargetAsg?.crewName || "this event"}.`,
-                            )
-                          }}
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          Schedule Affected Worker / Job in Section 3
-                        </Button>
-                      )}
-                      {isVerifyEvidenceFlag && onNavigate && job && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          icon={ArrowRight}
-                          onClick={() =>
-                            onNavigate("module-verification", {
-                              eventId: order.eventId,
-                              jobId: job.id,
-                              subView: "verification",
-                            })
-                          }
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          Open in Verification
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-3 border-t border-amber-500/30 pt-3">
-                    {isParticipantsFlag && job && (
-                      <Field label="Confirmed Roster Participants (Active Roster Emails)">
-                        <Input
-                          value={participantsVal}
-                          onChange={(e) =>
-                            setFlagParticipantsById({
-                              ...flagParticipantsById,
-                              [flag.id]: e.target.value,
-                            })
-                          }
-                          placeholder={
-                            activeRoster.length > 0
-                              ? `e.g. ${activeRoster.map((r) => r.crewEmail).join(", ")}`
-                              : "Add crew to Event Roster in Section 1 first"
-                          }
-                        />
-                      </Field>
-                    )}
-
-                    {isAutoLeadFlag && (
-                      <Field label="Select / Confirm Active Roster Member as Event Team Lead">
-                        <select
-                          aria-label="Confirmed Event Team Lead"
-                          className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                          value={confirmedLeadVal}
-                          onChange={(e) =>
-                            setFlagConfirmedLeadById({
-                              ...flagConfirmedLeadById,
-                              [flag.id]: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="">Choose confirmed Team Lead from roster…</option>
-                          {activeRoster.map((r) => (
-                            <option key={r.crewEmail} value={r.crewEmail}>
-                              {r.crewName} ({r.crewEmail})
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    )}
-
-                    {isEventDemoFlag && (
-                      <Field label="Replace Demo Account with Active Roster Member">
-                        <select
-                          aria-label="Replacement Crew Member"
-                          className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                          value={replacementCrewVal}
-                          onChange={(e) =>
-                            setFlagReplacementCrewById({
-                              ...flagReplacementCrewById,
-                              [flag.id]: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="">Select replacement roster member…</option>
-                          {activeRoster
-                            .filter((r) => r.crewEmail.toLowerCase() !== "crew@demo.com")
-                            .map((r) => (
-                              <option key={r.crewEmail} value={r.crewEmail}>
-                                {r.crewName} ({r.crewEmail})
-                              </option>
-                            ))}
-                        </select>
-                      </Field>
-                    )}
-
-                    {job && (
-                      <Field label="Revert Legacy Status (Cannot Bypass Verification)">
-                        <select
-                          aria-label="Revert Legacy Status"
-                          className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                          value={statusVal}
-                          onChange={(e) =>
-                            setFlagNewStatusById({
-                              ...flagNewStatusById,
-                              [flag.id]: e.target.value as CustomFabricationStatus,
-                            })
-                          }
-                        >
-                          <option value="Unassigned">Unassigned</option>
-                          <option value="Assigned">Assigned</option>
-                          <option value="In Production">In Production</option>
-                        </select>
-                      </Field>
-                    )}
-
-                    <div className={job || isAutoLeadFlag || isEventDemoFlag ? undefined : "sm:col-span-3"}>
-                      <Field label="Audit / Resolution Reason (Required)">
-                        <Input
-                          value={reasonVal}
-                          onChange={(e) =>
-                            setFlagReasonById({
-                              ...flagReasonById,
-                              [flag.id]: e.target.value,
-                            })
-                          }
-                          placeholder="Enter resolution reason for audit history…"
-                        />
-                      </Field>
-                    </div>
-                  </div>
-
-                  {(flag.code === "DEMO_ACCOUNT_ASSIGNED" || isAutoLeadFlag) && (
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={explicitDemoChecked}
-                        onChange={(e) =>
-                          setFlagExplicitDemoConfirmById({
-                            ...flagExplicitDemoConfirmById,
-                            [flag.id]: e.target.checked,
-                          })
-                        }
-                      />
-                      <span>
-                        I have reviewed this legacy demo/auto assignment and explicitly confirm
-                        keeping the selected account if retained.
-                      </span>
-                    </label>
-                  )}
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        const emails = participantsVal
-                          .split(",")
-                          .map((s) => s.trim())
-                          .filter(Boolean)
-                        const res = resolveMigrationReviewFlag(actor, {
-                          eventId: order.eventId,
-                          jobId: job?.id,
-                          flagId: flag.id,
-                          flagCode: flag.code,
-                          action:
-                            flag.code === "DEMO_ACCOUNT_ASSIGNED" ||
-                              flag.code === "AUTO_DESIGNATED_TEAM_LEAD"
-                              ? "replaced-demo-or-lead"
-                              : "confirmed-data",
-                          reason: reasonVal,
-                          confirmedParticipantEmails: emails.length > 0 ? emails : undefined,
-                          confirmedLeadEmail: confirmedLeadVal || undefined,
-                          replacementCrewEmail: replacementCrewVal || undefined,
-                          explicitDemoConfirmation: explicitDemoChecked,
-                        })
-                        if (!res.ok) notify(res.error)
-                        else
-                          notify(`Resolved migration flag ${flag.code} and recorded audit entry.`)
-                      }}
-                    >
-                      Confirm Data &amp; Resolve Flag
-                    </Button>
-
-                    {job && statusVal !== job.status && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          const res = resolveMigrationReviewFlag(actor, {
-                            eventId: order.eventId,
-                            jobId: job.id,
-                            flagId: flag.id,
-                            flagCode: flag.code,
-                            action: "corrected-status",
-                            reason: reasonVal,
-                            newStatus: statusVal,
-                          })
-                          if (!res.ok) notify(res.error)
-                          else
-                            notify(
-                              `Corrected legacy job status to ${statusVal} with audit record.`,
-                            )
-                        }}
-                      >
-                        Correct Legacy Status to {statusVal}
-                      </Button>
-                    )}
-
-                    {isVerifyEvidenceFlag && job && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          const res = resolveMigrationReviewFlag(actor, {
-                            eventId: order.eventId,
-                            jobId: job.id,
-                            flagId: flag.id,
-                            flagCode: flag.code,
-                            action: "recorded-historical-exception",
-                            reason: reasonVal,
-                          })
-                          if (!res.ok) notify(res.error)
-                          else
-                            notify(
-                              `Recorded audited historical verification exception for ${job.spec.name}.`,
-                            )
-                        }}
-                      >
-                        Record Audited Historical Exception
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-
-        {allMigrationAudits.length > 0 && (
-          <div className="border-t border-line pt-3 text-xs">
-            <div className="font-semibold text-foreground">
-              Migration Resolution Audit Log ({allMigrationAudits.length})
-            </div>
-            <ul className="mt-1.5 space-y-1 text-muted-foreground">
-              {allMigrationAudits.map((a) => (
-                <li key={a.id}>
-                  • <strong>{a.flagCode}</strong> ({a.action}
-                  {a.previousStatus && a.newStatus && a.previousStatus !== a.newStatus
-                    ? `: ${a.previousStatus} → ${a.newStatus}`
-                    : ""}
-                  ) by <strong className="text-foreground">{a.resolvedByName}</strong> at{" "}
-                  {fmtStamp(a.resolvedAt)} — “{a.reason}”
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </Card>
-
-      {/* ─── SECTION 5: EVENT ASSIGNMENTS, LEGACY SCHEDULE TEXT & BLOCKERS ─── */}
-      <Card className="p-6 space-y-4">
-        <h3 className="text-base font-bold text-foreground">
-          6. Event Duty Assignments, Legacy Schedule Text &amp; Reported Blockers (
-          {order.crewAssignments.length})
-        </h3>
-        {order.crewAssignments.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No event duty assignments recorded yet.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-line text-xs uppercase tracking-wider text-muted-foreground">
-                  <th className="py-3 pr-4">Crew Member</th>
-                  <th className="py-3 pr-4">Designation</th>
-                  <th className="py-3 pr-4">Shift &amp; Schedule (Legacy Text Preserved)</th>
-                  <th className="py-3 pr-4">Duties</th>
-                  <th className="py-3 pr-4">Task Status &amp; Blocker</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {order.crewAssignments.map((a) => {
-                  const isLead =
-                    order.teamLeadEmail?.toLowerCase() === a.crewEmail.toLowerCase()
-                  return (
-                    <tr key={a.id}>
-                      <td className="py-3.5 pr-4">
-                        <div className="font-semibold text-foreground">{a.crewName}</div>
-                        <div className="text-xs text-muted-foreground">{a.crewEmail}</div>
-                      </td>
-                      <td className="py-3.5 pr-4">
-                        {isLead ? (
-                          <Badge tone="info">Event Team Lead</Badge>
-                        ) : (
-                          <Badge tone="neutral">Ground Crew</Badge>
-                        )}
-                      </td>
-                      <td className="py-3.5 pr-4 text-xs">
-                        <div className="font-medium text-foreground">{a.shiftLabel}</div>
-                        <div className="text-muted-foreground">{a.schedule}</div>
-                        {a.legacyScheduleText && (
-                          <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
-                            Preserved legacy schedule: “{a.legacyScheduleText}”
+                        <div className="overflow-hidden rounded-xl border border-line bg-elev/30">
+                          <div className="border-b border-line px-4 py-3.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Dispatch and onsite schedule
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              Truck loading and onsite asset monitoring
+                            </p>
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 pr-4 text-xs text-muted-foreground max-w-xs">
-                        {a.duties}
-                      </td>
-                      <td className="py-3.5 pr-4 text-xs">
-                        <Badge
-                          tone={
-                            a.taskStatus === "Completed"
-                              ? "success"
-                              : a.taskStatus === "Blocked"
-                                ? "danger"
-                                : a.taskStatus === "InProgress"
-                                  ? "info"
-                                  : "neutral"
-                          }
-                        >
-                          {a.taskStatus}
-                        </Badge>
-                        {a.blockerReason && (
-                          <div className="mt-1 text-danger font-medium">
-                            Blocker: “{a.blockerReason}”
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-        </>
-      )}
 
-      {!embedded && (
-        <>
-          {/* Crew Directory Modal */}
-          <Modal
-            open={directoryOpen}
-            onClose={() => setDirectoryOpen(false)}
-            title={`Crew Directory (${availableCrew.length})`}
-          >
-            {availableCrew.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No Ground Crew accounts found.
-              </p>
-            ) : (
-              <ul className="space-y-2.5 text-xs">
-                {availableCrew.map((acc) => {
-                  const assignedEvents = state.orderRequests.filter((o) =>
-                    (o.eventRoster ?? []).some(
-                      (r) => !r.removedAt && r.crewEmail.toLowerCase() === acc.email.toLowerCase(),
-                    ),
-                  ).length
-                  const activeShifts = state.orderRequests.reduce(
-                    (sum, o) =>
-                      sum +
-                      (o.eventSchedules ?? []).filter(
-                        (s) =>
-                          s.status !== "cancelled" &&
-                          s.crewEmail.toLowerCase() === acc.email.toLowerCase(),
-                      ).length,
-                    0,
-                  )
-                  return (
-                    <li
-                      key={acc.email}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-fg/[0.02] p-3"
-                    >
-                      <div>
-                        <div className="font-semibold text-foreground">{acc.name}</div>
-                        <div className="text-muted-foreground">
-                          {acc.email} · Ground Crew
+                          <div className="divide-y divide-line text-xs">
+                            <div className="px-4 py-3">
+                              <p className="text-muted-foreground">
+                                Event date
+                              </p>
+                              <p className="mt-0.5 font-medium text-foreground">
+                                {formatManilaShortDate(eventDateKey, true)}
+                              </p>
+                            </div>
+                            <div className="px-4 py-3">
+                              <p className="text-muted-foreground">
+                                Onsite crew
+                              </p>
+                              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                {onsiteDraftEmails.length === 0 ? (
+                                  <span className="text-muted-foreground">
+                                    None assigned
+                                  </span>
+                                ) : (
+                                  onsiteDraftEmails.map((email) => (
+                                    <span
+                                      key={email}
+                                      className="rounded-md border border-line bg-card px-2 py-1 text-foreground"
+                                    >
+                                      {crewNameByEmail.get(
+                                        email.toLowerCase(),
+                                      ) ?? email}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                            <div className="px-4 py-3">
+                              <p className="text-muted-foreground">
+                                Onsite Team Lead / Reporter
+                              </p>
+                              <p className="mt-0.5 font-medium text-foreground">
+                                {onsiteLeadDraft
+                                  ? (crewNameByEmail.get(
+                                    onsiteLeadDraft.toLowerCase(),
+                                  ) ?? onsiteLeadDraft)
+                                  : "Not selected"}
+                              </p>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Badge tone="neutral">
-                          {assignedEvents} event(s) · {activeShifts} shift(s)
-                        </Badge>
-                        <Badge tone="success">{acc.status}</Badge>
+
+                      {/* Crew Notifications Table */}
+                      {(() => {
+                        const prodCrew = new Set<string>()
+                        for (const j of eventJobs) {
+                          const d = jobDrafts[j.id]
+                          if (d) {
+                            for (const em of d.participants) {
+                              if (em) prodCrew.add(em.toLowerCase())
+                            }
+                            if (d.leadEmail) {
+                              prodCrew.add(d.leadEmail.toLowerCase())
+                            }
+                          }
+                          for (const em of j.participantEmails ?? []) {
+                            if (em) prodCrew.add(em.toLowerCase())
+                          }
+                          for (const em of j.assignedCrewEmails ?? []) {
+                            if (em) prodCrew.add(em.toLowerCase())
+                          }
+                          if (j.productionLeadEmail) {
+                            prodCrew.add(j.productionLeadEmail.toLowerCase())
+                          }
+                        }
+                        const onsiteSet = new Set<string>(
+                          [
+                            ...onsiteDraftEmails,
+                            ...(onsiteLeadDraft ? [onsiteLeadDraft] : []),
+                          ]
+                            .filter(Boolean)
+                            .map((e) => e.toLowerCase()),
+                        )
+                        const allEmails = Array.from(
+                          new Set([...prodCrew, ...onsiteSet]),
+                        )
+                        const deliveryRecords = (
+                          state.crewNotificationDeliveries ?? []
+                        ).filter((d) => d.eventId === order.eventId)
+                        const deliverySet = new Set(
+                          deliveryRecords.map((d) => d.crewEmail.toLowerCase()),
+                        )
+
+                        return (
+                          <div className="overflow-hidden rounded-xl border border-line bg-card">
+                            <div className="border-b border-line bg-elev/40 px-4 py-2.5">
+                              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                Crew notifications
+                              </h4>
+                            </div>
+                            {allEmails.length === 0 ? (
+                              <p className="px-4 py-3 text-xs text-muted-foreground">
+                                Assign production or onsite crew to review
+                                notification delivery status.
+                              </p>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full border-collapse text-left text-xs">
+                                  <thead>
+                                    <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                      <th className="px-4 py-2">Name</th>
+                                      <th className="px-4 py-2">Role</th>
+                                      <th className="px-4 py-2 text-right">
+                                        Status
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-line">
+                                    {allEmails.map((em) => {
+                                      const isProd = prodCrew.has(em)
+                                      const isOnsite = onsiteSet.has(em)
+                                      const roleLabel =
+                                        isProd && isOnsite
+                                          ? "Production & Onsite"
+                                          : isProd
+                                            ? "Production"
+                                            : "Onsite"
+                                      const isNotified = deliverySet.has(em)
+                                      return (
+                                        <tr key={em}>
+                                          <td className="px-4 py-2.5 font-medium text-foreground">
+                                            {crewNameByEmail.get(em) ?? em}
+                                          </td>
+                                          <td className="px-4 py-2.5 text-muted-foreground">
+                                            {roleLabel}
+                                          </td>
+                                          <td className="px-4 py-2.5 text-right">
+                                            <Badge
+                                              tone={
+                                                isNotified
+                                                  ? "success"
+                                                  : "neutral"
+                                              }
+                                            >
+                                              {isNotified
+                                                ? "Notified"
+                                                : "Delivery status unavailable"}
+                                            </Badge>
+                                          </td>
+                                        </tr>
+                                      )
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })()}
+
+                      {shortageCount > 0 && (
+                        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs">
+                          <AlertTriangle
+                            size={16}
+                            className="mt-0.5 shrink-0 text-rose-400"
+                          />
+                          <div>
+                            <p className="font-semibold text-rose-300">
+                              Crew shortage: need {shortageCount} more,{" "}
+                              {wholePeriodPool.length} available
+                            </p>
+                            <p className="mt-0.5 text-muted-foreground">
+                              Resolve coverage before confirming this
+                              assignment.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {!assignmentReadOnly && !canConfirmNow && (
+                        <p className="text-xs text-rose-400">
+                          Complete a valid production window, labor hours, and
+                          crew assignment for every customized asset before
+                          confirming.
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                        <Button variant="outline" onClick={() => goToStep(2)}>
+                          Back
+                        </Button>
+                        {effectiveConfirmedLock ? (
+                          <div className="flex flex-wrap items-center gap-3">
+                            {effectiveProductionStarted && (
+                              <span className="text-xs text-muted-foreground">
+                                Production already started
+                              </span>
+                            )}
+                            {!effectiveProductionStarted && deadlinePassed && (
+                              <span className="text-xs text-muted-foreground">
+                                Deadline passed
+                              </span>
+                            )}
+                            <Button
+                              variant="outline"
+                              disabled={
+                                effectiveProductionStarted || deadlinePassed
+                              }
+                              onClick={() => setEditResetOpen(true)}
+                            >
+                              Edit assignment
+                            </Button>
+                          </div>
+                        ) : effectiveProductionStarted ? (
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Lock size={14} />
+                            Production already started — editing is locked.
+                          </div>
+                        ) : (
+                          <Button
+                            variant="solid"
+                            disabled={savingPlan || !canConfirmNow}
+                            onClick={() => {
+                              setConfirmError(null)
+                              setConfirmModalOpen(true)
+                            }}
+                          >
+                            <Users size={15} />
+                            Confirm assignment
+                          </Button>
+                        )}
                       </div>
-                    </li>
-                  )
-                })}
-              </ul>
+                    </div>
+                  )}
+                </div>
+              </Card>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirmation Modal */}
+      <Modal
+        open={confirmModalOpen}
+        onClose={() => {
+          if (!savingPlan) {
+            setConfirmError(null)
+            setConfirmModalOpen(false)
+          }
+        }}
+        title="Confirm this assignment?"
+        hideHeader
+        panelClassName="max-w-md p-6"
+      >
+        <div className="relative space-y-5">
+          <button
+            type="button"
+            disabled={savingPlan}
+            onClick={() => {
+              setConfirmError(null)
+              setConfirmModalOpen(false)
+            }}
+            aria-label="Close"
+            className="absolute right-0 top-0 grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-elev hover:text-foreground disabled:opacity-40"
+          >
+            <X size={16} />
+          </button>
+
+          <div className="space-y-3 pt-1 text-center">
+            <div className="mx-auto grid size-11 place-items-center rounded-full bg-emerald-500/15 text-emerald-500 ring-1 ring-inset ring-emerald-500/25">
+              <Check size={18} />
+            </div>
+
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+              Final review
+            </p>
+
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              Confirm this assignment?
+            </h2>
+          </div>
+
+          <p className="text-left text-sm leading-relaxed text-muted-foreground">
+            <strong className="font-medium text-foreground">
+              {order?.eventTitle}
+            </strong>{" "}
+            will be confirmed with {uniqueEventTeamEmails.length} assigned crew{" "}
+            {uniqueEventTeamEmails.length === 1 ? "member" : "members"}. You can
+            edit later, but changes reset the confirmation.
+          </p>
+
+          {confirmError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400"
+            >
+              {confirmError}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button
+              variant="ghost"
+              disabled={savingPlan}
+              onClick={() => {
+                setConfirmError(null)
+                setConfirmModalOpen(false)
+              }}
+            >
+              Review again
+            </Button>
+            <Button
+              variant="solid"
+              disabled={savingPlan}
+              onClick={handleConfirmPlan}
+            >
+              {savingPlan ? "Saving…" : "Confirm assignment"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reset Confirmation / Edit Assignment Modal */}
+      <Modal
+        open={editResetOpen}
+        onClose={() => setEditResetOpen(false)}
+        title="Edit this assignment?"
+        hideHeader
+        panelClassName="max-w-md p-6"
+      >
+        <div className="relative space-y-5">
+          <button
+            type="button"
+            onClick={() => setEditResetOpen(false)}
+            aria-label="Close"
+            className="absolute right-0 top-0 grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-elev hover:text-foreground"
+          >
+            <X size={16} />
+          </button>
+
+          <div className="space-y-3 pt-1 text-center">
+            <div className="mx-auto grid size-11 place-items-center rounded-full bg-amber-500/15 text-amber-400 ring-1 ring-inset ring-amber-500/25">
+              <AlertTriangle size={18} />
+            </div>
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+              Reset confirmation
+            </p>
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              Edit this assignment?
+            </h2>
+          </div>
+
+          <p className="text-left text-sm leading-relaxed text-muted-foreground">
+            This reopens the production window and labor hours, and clears the
+            automatic crew plan. You will need to review and confirm again.
+          </p>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={() => setEditResetOpen(false)}>
+              Keep assignment
+            </Button>
+            <Button variant="danger" onClick={handleResetConfirmedForEdit}>
+              Reset and edit
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reference Images Modal */}
+      {(() => {
+        const refJob = eventJobs.find((j) => j.id === referenceJobId)
+        return (
+          <Modal
+            open={Boolean(refJob)}
+            onClose={() => setReferenceJobId(null)}
+            title={refJob ? `${refJob.spec.name} — References` : "References"}
+            panelClassName="max-w-2xl"
+          >
+            {refJob && (
+              <div className="space-y-4">
+                <p className="text-xs text-muted-foreground">
+                  {order?.eventTitle} · {refJob.spec.referenceImages.length}{" "}
+                  reference{" "}
+                  {refJob.spec.referenceImages.length === 1
+                    ? "image"
+                    : "images"}
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {refJob.spec.referenceImages.map((imgUrl, idx) => (
+                    <div
+                      key={`${refJob.id}-ref-${idx}`}
+                      className="overflow-hidden rounded-xl border border-line bg-elev"
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={`${refJob.spec.name} reference ${idx + 1}`}
+                        className="h-52 w-full object-cover"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => setReferenceJobId(null)}
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
             )}
           </Modal>
-
-          {/* Assign Event Crew Modal */}
-          <Modal
-            open={assignModalOpen}
-            onClose={() => setAssignModalOpen(false)}
-            title="Assign Event Crew"
-          >
-            <div className="space-y-4 text-xs">
-              <Field label="Target Approved Event">
-                <select
-                  aria-label="Target Approved Event"
-                  className="h-10 w-full rounded-md border border-line bg-elev px-3 text-sm text-foreground"
-                  value={assignTargetEventId}
-                  onChange={(e) => setAssignTargetEventId(e.target.value)}
-                >
-                  {state.orderRequests.map((o) => (
-                    <option key={o.eventId} value={o.eventId}>
-                      {o.eventTitle} ({o.id})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Ground Crew Account">
-                <select
-                  aria-label="Ground Crew Account"
-                  className="h-10 w-full rounded-md border border-line bg-elev px-3 text-sm text-foreground"
-                  value={assignCrewEmail}
-                  onChange={(e) => setAssignCrewEmail(e.target.value)}
-                >
-                  {availableCrew.map((c) => (
-                    <option key={c.email} value={c.email}>
-                      {c.name} ({c.email})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Custom Roster Name (optional)">
-                <Input
-                  value={assignCustomName}
-                  onChange={(e) => setAssignCustomName(e.target.value)}
-                  placeholder="Uses selected account name if blank"
-                />
-              </Field>
-
-              <label className="flex items-center gap-2 text-xs text-foreground">
-                <input
-                  type="checkbox"
-                  checked={assignMakeLead}
-                  onChange={(e) => setAssignMakeLead(e.target.checked)}
-                />
-                Designate as Event Team Lead
-              </label>
-
-              <div className="flex flex-wrap justify-end gap-2 pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    if (assignTargetEventId) {
-                      setSelectedEventId(assignTargetEventId)
-                      setStaffingEventOpen(true)
-                    }
-                    setAssignModalOpen(false)
-                  }}
-                >
-                  Open Full Scheduling
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => {
-                    if (!assignTargetEventId || !assignCrewEmail) return
-                    const matched = availableCrew.find((c) => c.email === assignCrewEmail)
-                    const resolvedName =
-                      assignCustomName.trim() || matched?.name || assignCrewEmail
-                    const res = addCrewToEventRoster(actor, {
-                      eventId: assignTargetEventId,
-                      crewEmail: assignCrewEmail,
-                      crewName: resolvedName,
-                    })
-                    if (!res.ok) {
-                      notify(res.error)
-                      return
-                    }
-                    if (assignMakeLead) {
-                      const leadRes = designateEventTeamLead(actor, {
-                        eventId: assignTargetEventId,
-                        newLeadEmail: assignCrewEmail,
-                        newLeadName: resolvedName,
-                        reason: "Designated via Assign Event Crew.",
-                      })
-                      if (!leadRes.ok) {
-                        notify(leadRes.error)
-                        return
-                      }
-                    }
-                    setSelectedEventId(assignTargetEventId)
-                    setAssignModalOpen(false)
-                    notify(`${resolvedName} assigned to event roster.`)
-                  }}
-                >
-                  Assign to Event Roster
-                </Button>
-              </div>
-            </div>
-          </Modal>
-        </>
-      )}
+        )
+      })()}
     </div>
   )
 }

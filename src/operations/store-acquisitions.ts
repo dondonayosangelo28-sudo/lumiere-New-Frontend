@@ -648,6 +648,7 @@ export function createReplenishmentRequest(
       assetName: inv.name,
       category: inv.category,
       shortageQty: qty,
+      initialShortageQty: qty,
       requiredQty: inv.availableStock + qty,
       triggerSource: payload.triggerSource ?? "Manual Request",
       ...(cleanCost !== undefined ? { unitCost: cleanCost } : {}),
@@ -663,23 +664,86 @@ export function createReplenishmentRequest(
   })
 }
 
-export function updateDeficitUrgency(
-  actor: OpsActor,
+/**
+ * Computes the pending (ordered but not yet received) quantity attributed to a specific deficit
+ * across all open AcquisitionOrders. For consolidated multi-deficit orders, pending quantity is
+ * attributed in linked deficit order up to each deficit's remaining shortageQty.
+ */
+export function getPendingOrderedQtyForDeficit(
+  state: Pick<OperationsStoreState, "acquisitions" | "deficitQueue">,
   deficitId: string,
-  urgency: "Standard" | "High" | "Critical",
-): { ok: true; deficit: DeficitQueueEntry } | { ok: false; error: string } {
-  if (actor.role !== "Warehouse Operations Manager") {
-    return {
-      ok: false,
-      error: "Only Warehouse Operations Managers can update deficit priority.",
+): number {
+  let covered = 0
+  for (const acq of state.acquisitions) {
+    if (acq.status === "Received & Stocked") continue
+    const alreadyRec = acq.receivedQty ?? 0
+    let remOrderQty = Math.max(0, acq.quantity - alreadyRec)
+    if (remOrderQty <= 0) continue
+
+    const linkedIds = Array.from(
+      new Set([
+        ...(acq.deficitId ? [acq.deficitId] : []),
+        ...(acq.deficitIds ?? []),
+      ]),
+    )
+    if (!linkedIds.includes(deficitId)) continue
+
+    if (linkedIds.length === 1) {
+      covered += remOrderQty
+      continue
+    }
+
+    for (const id of linkedIds) {
+      if (remOrderQty <= 0) break
+      const d = state.deficitQueue.find((entry) => entry.id === id)
+      const cap = Math.max(0, d?.shortageQty ?? remOrderQty)
+      const share = Math.min(cap, remOrderQty)
+      if (id === deficitId) {
+        covered += share
+        break
+      }
+      remOrderQty -= share
     }
   }
-  return mutateOperationsStore((draft) => {
-    const def = draft.deficitQueue.find((d) => d.id === deficitId)
-    if (!def) return { ok: false, error: "Deficit entry not found." }
-    def.urgency = urgency
-    return { ok: true, deficit: { ...def } }
-  })
+  return covered
+}
+
+function syncLinkedDeficitsAfterStockPosting(
+  draft: OperationsStoreState,
+  linkedDefs: DeficitQueueEntry[],
+  assetId: string,
+  receivedDelta: number,
+  now: string,
+) {
+  let remainingGeneralDelta = receivedDelta
+  for (const def of linkedDefs) {
+    if (def.initialShortageQty === undefined) {
+      def.initialShortageQty = def.shortageQty
+    }
+    const isGeneral =
+      Boolean(def.isGeneralStockroom) || def.eventId === GENERAL_STOCKROOM_EVENT_ID
+    const order = !isGeneral
+      ? draft.orderRequests.find((o) => o.eventId === def.eventId)
+      : undefined
+    const line = order?.stockLines.find((s) => s.assetId === assetId)
+
+    if (line) {
+      def.shortageQty = Math.max(0, line.deficitQty)
+    } else {
+      const applied = Math.min(def.shortageQty, remainingGeneralDelta)
+      def.shortageQty = Math.max(0, def.shortageQty - applied)
+      remainingGeneralDelta = Math.max(0, remainingGeneralDelta - applied)
+    }
+
+    if (def.shortageQty <= 0) {
+      def.shortageQty = 0
+      def.status = "Fulfilled"
+      def.resolvedAt = now
+    } else {
+      const stillPending = getPendingOrderedQtyForDeficit(draft, def.id)
+      def.status = stillPending > 0 ? "In Acquisition" : "Open"
+    }
+  }
 }
 
 /**
@@ -691,14 +755,17 @@ export function createAcquisitionOrder(payload: {
   operationId?: string
   deficitId?: string
   deficitIds?: string[]
+  reportId?: string
   eventId?: string
   vendorId?: string
+  poNumber?: string
   assetId: string
   supplierName: string
   quantity: number
   unitCost: number
   actorName: string
   receiveImmediately?: boolean
+  notes?: string
 }): { ok: true; order: AcquisitionOrder; alreadyProcessed?: boolean } | { ok: false; error: string } {
   return mutateOperationsStore((draft) => {
     const qty = Math.floor(Number(payload.quantity))
@@ -749,30 +816,35 @@ export function createAcquisitionOrder(payload: {
       .map((id) => draft.deficitQueue.find((d) => d.id === id))
       .filter((d): d is DeficitQueueEntry => Boolean(d))
 
-    // Prevent duplicate purchasing for already-fulfilled or already-covered deficits
+    // Prevent duplicate purchasing for already-fulfilled or already-fully-covered deficits,
+    // while allowing additional orders when a prior order only covered part of the shortage.
     for (const def of linkedDeficits) {
-      if (def.status === "Fulfilled") {
+      if (def.status === "Fulfilled" || def.shortageQty <= 0) {
         return {
           ok: false,
           error: `Deficit ${def.id} (${def.assetName}) is already fulfilled.`,
         }
       }
-      const pendingOrderForDeficit = draft.acquisitions.find(
-        (a) =>
-          a.status !== "Received & Stocked" &&
-          (a.deficitId === def.id || a.deficitIds?.includes(def.id)),
-      )
-      if (pendingOrderForDeficit) {
+      const pendingCovered = getPendingOrderedQtyForDeficit(draft, def.id)
+      if (pendingCovered >= def.shortageQty) {
+        const pendingOrderForDeficit = draft.acquisitions.find(
+          (a) =>
+            a.status !== "Received & Stocked" &&
+            Math.max(0, a.quantity - (a.receivedQty ?? 0)) > 0 &&
+            (a.deficitId === def.id || a.deficitIds?.includes(def.id)),
+        )
         return {
           ok: false,
-          error: `An open acquisition order (${pendingOrderForDeficit.id}) already covers ${def.assetName} for ${def.eventTitle}.`,
+          error: `An open acquisition order (${pendingOrderForDeficit?.id ?? "pending"}) already covers ${def.assetName} for ${def.eventTitle}.`,
         }
       }
     }
 
     const primaryDeficit = linkedDeficits[0]
+    const cleanReportId = payload.reportId?.trim() || primaryDeficit?.reportId || undefined
     const now = new Date().toISOString()
     const recQty = payload.receiveImmediately ? qty : 0
+    const cleanNotes = payload.notes?.trim() || undefined
     const acq: AcquisitionOrder = {
       id: `ACQ-${Date.now().toString().slice(-5)}-${draft.acquisitions.length + 1}`,
       ...(opId ? { operationId: opId } : {}),
@@ -780,12 +852,16 @@ export function createAcquisitionOrder(payload: {
       ...(linkedDeficits.length > 0
         ? { deficitIds: linkedDeficits.map((d) => d.id) }
         : {}),
+      ...(cleanReportId ? { reportId: cleanReportId } : {}),
       ...(resolvedVendorId ? { vendorId: resolvedVendorId } : {}),
+      ...(payload.poNumber?.trim() ? { poNumber: payload.poNumber.trim() } : {}),
       eventId: primaryDeficit?.eventId ?? payload.eventId,
       eventTitle:
         linkedDeficits.length > 1
           ? `Consolidated (${linkedDeficits.length} requests)`
-          : primaryDeficit?.eventTitle,
+          : cleanReportId && (!payload.eventId || payload.eventId === GENERAL_STOCKROOM_EVENT_ID)
+            ? "Replacement for damage report"
+            : primaryDeficit?.eventTitle,
       assetId: inv.assetId,
       assetCode: inv.assetCode,
       assetName: inv.name,
@@ -798,6 +874,7 @@ export function createAcquisitionOrder(payload: {
       status: payload.receiveImmediately ? "Received & Stocked" : "Ordered",
       orderedByName: payload.actorName,
       createdAt: now,
+      ...(cleanNotes ? { notes: cleanNotes } : {}),
       receivedAt: payload.receiveImmediately ? now : undefined,
       ...(payload.receiveImmediately
         ? {
@@ -807,7 +884,7 @@ export function createAcquisitionOrder(payload: {
               qty,
               receivedAt: now,
               receivedByName: payload.actorName,
-              notes: "Immediate receipt on order placement",
+              notes: cleanNotes || "Immediate receipt on order placement",
               postedToInventory: true,
               postedAt: now,
             },
@@ -818,10 +895,12 @@ export function createAcquisitionOrder(payload: {
 
     draft.acquisitions.unshift(acq)
 
-    for (const def of linkedDeficits) {
-      def.status = payload.receiveImmediately ? "Fulfilled" : "In Acquisition"
-      if (payload.receiveImmediately) {
-        def.resolvedAt = now
+    if (!payload.receiveImmediately) {
+      for (const def of linkedDeficits) {
+        if (def.initialShortageQty === undefined) {
+          def.initialShortageQty = def.shortageQty
+        }
+        def.status = "In Acquisition"
       }
     }
 
@@ -850,6 +929,8 @@ export function createAcquisitionOrder(payload: {
           inv.availableStock = Math.max(0, inv.availableStock - addAlloc)
         }
       }
+
+      syncLinkedDeficitsAfterStockPosting(draft, linkedDeficits, acq.assetId, qty, now)
     }
 
     return { ok: true, order: acq }
@@ -954,13 +1035,6 @@ export function receiveAcquisitionOrder(
       .map((id) => draft.deficitQueue.find((d) => d.id === id))
       .filter((d): d is DeficitQueueEntry => Boolean(d))
 
-    if (acq.status === "Received & Stocked") {
-      for (const def of linkedDefs) {
-        def.status = "Fulfilled"
-        def.resolvedAt = now
-      }
-    }
-
     // Top up any linked event stock line allocations using newly available stock
     const affectedEventIds = new Set(
       [
@@ -987,169 +1061,8 @@ export function receiveAcquisitionOrder(
       }
     }
 
+    syncLinkedDeficitsAfterStockPosting(draft, linkedDefs, acq.assetId, delta, now)
+
     return { ok: true, addedQty: delta, status: acq.status }
-  })
-}
-
-export type AcquisitionReconciliationStatus = {
-  needsReconciliation: boolean
-  receivedQty: number
-  verifiedPostedQty: number
-  unverifiedQty: number
-  assetMatched: boolean
-  issue?: string
-}
-
-/**
- * Evaluates whether a received acquisition has verified inventory posting.
- * Missing `postedToInventoryQty` is treated as unknown unless every receiptHistory
- * entry carries explicit `postedToInventory: true` evidence summing to receivedQty.
- * Never infers posting from current inventory stock totals alone.
- */
-export function getAcquisitionReconciliationGap(
-  state: OperationsStoreState,
-  acq: AcquisitionOrder,
-): AcquisitionReconciliationStatus {
-  const receivedQty =
-    acq.receivedQty ?? (acq.status === "Received & Stocked" ? acq.quantity : 0)
-  if (receivedQty <= 0 && acq.status !== "Partially Received" && acq.status !== "Received & Stocked") {
-    return {
-      needsReconciliation: false,
-      receivedQty: 0,
-      verifiedPostedQty: 0,
-      unverifiedQty: 0,
-      assetMatched: true,
-    }
-  }
-
-  const inv = state.inventory.find((i) => i.assetId === acq.assetId)
-  if (!inv) {
-    return {
-      needsReconciliation: true,
-      receivedQty,
-      verifiedPostedQty: 0,
-      unverifiedQty: receivedQty,
-      assetMatched: false,
-      issue: `Acquisition ${acq.id} (${acq.assetName}) cannot be matched to inventory asset ${acq.assetId}.`,
-    }
-  }
-
-  let verifiedPostedQty = 0
-  if (acq.postedToInventoryQty !== undefined) {
-    verifiedPostedQty = Math.max(0, acq.postedToInventoryQty)
-  } else if (
-    acq.receiptHistory &&
-    acq.receiptHistory.length > 0 &&
-    acq.receiptHistory.every((r) => r.postedToInventory === true)
-  ) {
-    const sumPosted = acq.receiptHistory.reduce((s, r) => s + r.qty, 0)
-    if (sumPosted >= receivedQty) {
-      verifiedPostedQty = receivedQty
-    }
-  }
-
-  const unverifiedQty = Math.max(0, receivedQty - verifiedPostedQty)
-  if (unverifiedQty > 0) {
-    return {
-      needsReconciliation: true,
-      receivedQty,
-      verifiedPostedQty,
-      unverifiedQty,
-      assetMatched: true,
-      issue: `Acquisition ${acq.id} (${acq.assetName}) has ${unverifiedQty} received unit(s) with unverified inventory posting and needs Warehouse reconciliation.`,
-    }
-  }
-
-  return {
-    needsReconciliation: false,
-    receivedQty,
-    verifiedPostedQty,
-    unverifiedQty: 0,
-    assetMatched: true,
-  }
-}
-
-/**
- * Allows authorized Warehouse Operations Managers to reconcile an ambiguous
- * legacy acquisition receipt by either confirming stock was already posted
- * (no inventory change) or posting the verified missing quantity to inventory.
- */
-export function reconcileLegacyAcquisitionPosting(
-  acquisitionId: string,
-  actor: OpsActor,
-  payload: {
-    decision: "already-posted" | "post-missing-stock"
-    qty: number
-    reason: string
-  },
-): { ok: true; postedQty: number } | { ok: false; error: string } {
-  if (actor.role !== "Warehouse Operations Manager") {
-    return {
-      ok: false,
-      error: "Only authorized Warehouse Operations Managers can reconcile acquisition receipts.",
-    }
-  }
-  const cleanReason = payload.reason.trim()
-  if (!cleanReason) {
-    return { ok: false, error: "Reconciliation reason is required." }
-  }
-  const qty = Math.floor(Number(payload.qty))
-  if (!Number.isFinite(qty) || qty < 1) {
-    return { ok: false, error: "Verified quantity must be at least 1." }
-  }
-
-  return mutateOperationsStore((draft) => {
-    const acq = draft.acquisitions.find((a) => a.id === acquisitionId)
-    if (!acq) return { ok: false, error: "Acquisition order not found." }
-
-    const gap = getAcquisitionReconciliationGap(draft, acq)
-    if (!gap.assetMatched) {
-      return {
-        ok: false,
-        error: gap.issue || `Inventory asset ${acq.assetId} could not be matched.`,
-      }
-    }
-    if (!gap.needsReconciliation || gap.unverifiedQty <= 0) {
-      return {
-        ok: false,
-        error: `Acquisition ${acq.id} has no unverified received units remaining.`,
-      }
-    }
-    if (qty > gap.unverifiedQty) {
-      return {
-        ok: false,
-        error: `Verified quantity (${qty}) exceeds unverified received units (${gap.unverifiedQty}).`,
-      }
-    }
-
-    const inv = draft.inventory.find((i) => i.assetId === acq.assetId)
-    if (!inv) {
-      return {
-        ok: false,
-        error: `Cannot reconcile: inventory asset "${acq.assetName}" (${acq.assetId}) was not found.`,
-      }
-    }
-
-    const now = new Date().toISOString()
-    if (payload.decision === "post-missing-stock") {
-      inv.totalStock += qty
-      inv.availableStock += qty
-    }
-
-    acq.postedToInventoryQty = gap.verifiedPostedQty + qty
-    acq.reconciliationHistory = [
-      ...(acq.reconciliationHistory ?? []),
-      {
-        id: `REC-${Date.now().toString().slice(-5)}-${(acq.reconciliationHistory?.length ?? 0) + 1}`,
-        decision: payload.decision,
-        qty,
-        reason: cleanReason,
-        actorName: actor.name,
-        actorEmail: actor.email.toLowerCase(),
-        reconciledAt: now,
-      },
-    ]
-
-    return { ok: true, postedQty: qty }
   })
 }

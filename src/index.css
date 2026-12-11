@@ -594,24 +594,34 @@ body {
 }
 
 .wh-workspace-card {
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: border-color 200ms ease;
 }
 
 .wh-workspace-card:hover {
-  background-color: var(--elev);
-  border-color: color-mix(in srgb, var(--fg) 22%, var(--line));
+  border-color: color-mix(in srgb, var(--fg) 30%, transparent);
 }
 
 .dark .dashboard-surfaces .dashboard-card.wh-workspace-card:hover {
-  background-color: #161616;
-  background-image: radial-gradient(
-    ellipse 340px 240px at 0% 0%,
-    #272727 0%,
-    #1e1e1e 35%,
-    #171717 70%,
-    #161616 100%
-  );
-  border-color: #363636;
+  border-color: color-mix(in srgb, var(--fg) 30%, transparent);
+}
+
+.wh-workspace-card [role="img"] img {
+  transition: transform 500ms ease, opacity 150ms;
+}
+
+.wh-workspace-card:hover [role="img"] img {
+  transform: scale(1.035);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wh-workspace-card,
+  .wh-workspace-card [role="img"] img {
+    transition: none !important;
+  }
+
+  .wh-workspace-card:hover [role="img"] img {
+    transform: none;
+  }
 }
 
 .dark :is(#dashboard-image-export, .warehouse-dashboard-surfaces) .dashboard-card.dashboard-welcome {

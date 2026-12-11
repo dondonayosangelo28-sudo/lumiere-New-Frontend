@@ -42,28 +42,36 @@ function AdminToast({
     const timer = window.setTimeout(() => dismiss(toast.id), TOAST_DURATION)
     return () => window.clearTimeout(timer)
   }, [toast.id, dismiss])
-  const colour = toast.tone === "error" ? "#ef4444" : "#22c55e"
+  const isError = toast.tone === "error"
+  const iconColour = isError ? "#ef4444" : "#07bc0c"
+  const barFillColour = isError ? "#dc2626" : "#07bc0c"
+  const barTrackColour = isError
+    ? "rgba(239, 68, 68, 0.25)"
+    : "rgba(7, 188, 12, 0.25)"
   return (
     <div
-      role={toast.tone === "error" ? "alert" : "status"}
-      className="pointer-events-auto relative overflow-hidden rounded-lg border border-edge bg-card text-foreground shadow-[0_10px_30px_rgba(0,0,0,0.5)] animate-toast-in"
+      role={isError ? "alert" : "status"}
+      className="pointer-events-auto relative flex min-h-[64px] w-full items-center overflow-hidden rounded-[6px] border border-white/[0.08] bg-[#1b1b1b] text-[#ededed] shadow-[0_10px_28px_rgba(0,0,0,0.45)] animate-toast-in"
     >
-      <div className="flex items-center gap-2.5 px-4 py-3 pr-8 text-[13px] font-medium">
+      <div className="flex w-full items-center gap-3 px-3.5 pt-3.5 pb-[18px] pr-9 text-[14px] font-medium leading-5">
         <span
-          className="grid size-5 shrink-0 place-items-center rounded-full text-white"
-          style={{ backgroundColor: colour }}
+          className="grid size-[22px] shrink-0 place-items-center rounded-full"
+          style={{
+            backgroundColor: iconColour,
+            color: isError ? "#ffffff" : "#141414",
+          }}
         >
-          {toast.tone === "error" ? (
-            <CircleAlert size={12} strokeWidth={3} aria-hidden />
+          {isError ? (
+            <CircleAlert size={13} strokeWidth={2.75} aria-hidden />
           ) : (
-            <Check size={12} strokeWidth={3} aria-hidden />
+            <Check size={13} strokeWidth={2.75} aria-hidden />
           )}
         </span>
         <span className="min-w-0 break-words">{toast.text}</span>
         {toast.action && (
           <button
             type="button"
-            className="shrink-0 underline underline-offset-2"
+            className="shrink-0 text-[#ffffff] underline underline-offset-2"
             onClick={() => {
               toast.action!.onClick()
               dismiss(toast.id)
@@ -77,18 +85,23 @@ function AdminToast({
         type="button"
         aria-label="Dismiss notification"
         onClick={() => dismiss(toast.id)}
-        className="absolute right-2 top-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        className="absolute right-2 top-2 grid size-5 place-items-center rounded text-[#8e8e8e] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white/70"
       >
-        <X size={12} aria-hidden />
+        <X size={14} strokeWidth={2.25} aria-hidden />
       </button>
       <span
-        className="absolute inset-x-0 bottom-0 h-1 rounded-full animate-shrink"
-        style={{
-          backgroundColor: colour,
-          animationDuration: `${TOAST_DURATION}ms`,
-        }}
+        className="absolute inset-x-0 bottom-0 h-[4px]"
+        style={{ backgroundColor: barTrackColour }}
         aria-hidden
-      />
+      >
+        <span
+          className="block h-full w-full animate-shrink"
+          style={{
+            backgroundColor: barFillColour,
+            animationDuration: `${TOAST_DURATION}ms`,
+          }}
+        />
+      </span>
     </div>
   )
 }
@@ -107,7 +120,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     <NotificationContext.Provider value={notify}>
       {children}
       {createPortal(
-        <div className="pointer-events-none fixed left-1/2 top-24 z-[100] flex w-[356px] max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col gap-2">
+        <div className="pointer-events-none fixed left-1/2 top-[calc(84px+env(safe-area-inset-top))] z-[100] flex w-[320px] max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col gap-2">
           {toasts.map((toast) => (
             <AdminToast key={toast.id} toast={toast} dismiss={dismiss} />
           ))}

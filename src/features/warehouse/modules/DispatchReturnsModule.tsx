@@ -78,6 +78,25 @@ function compareEventProximity(aStart?: string, bStart?: string, todayDay = mani
   return dateA.getTime() - dateB.getTime()
 }
 
+function downloadManifestCsv(
+  filenameBase: string,
+  rows: { code: string; name: string; planned: number; actual: number; status: string }[],
+) {
+  const csvRows = [
+    ["Code", "Item", "Planned", "Actual", "Status"],
+    ...rows.map((r) => [r.code, r.name, String(r.planned), String(r.actual), r.status]),
+  ]
+  const csv = csvRows
+    .map((row) => row.map((val) => `"${String(val ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\r\n")
+  const link = document.createElement("a")
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }))
+  link.href = url
+  link.download = `${filenameBase.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase()}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 function openManifestPrintWindow(title: string, subtitle: string, rows: { code: string; name: string; planned: number; actual: number; status: string }[]) {
   if (typeof window === "undefined") return
   const w = window.open("", "_blank", "width=900,height=700")
@@ -347,42 +366,56 @@ export default function DispatchReturnsModule({
     setBatchSelectedQtyByLine({})
   }
 
-  const exportManifest = (batch?: DispatchBatchRecord) => {
-    if (batch) {
-      const inReturn = isBatchReturnPhase(batch)
-      const outboundSummary = `Outbound: ${batch.vehicleType} (${batch.plateNumber}) · Driver: ${batch.driverName}`
-      const returnSummary = inReturn
-        ? ` | Return: ${batch.returnVehicleType ?? batch.vehicleType} (${batch.returnPlateNumber ?? batch.plateNumber}) · Driver: ${batch.returnDriverName ?? batch.driverName}`
-        : ""
-      openManifestPrintWindow(
-        order.eventTitle + " — Trip " + batch.id,
-        outboundSummary + returnSummary,
-        batch.items.map((item) => ({
-          code: item.itemCode,
-          name: item.name,
-          planned: inReturn && batch.direction === "outbound" ? (item.returnPlannedQty ?? item.actualQty ?? item.plannedQty) : item.plannedQty,
-          actual: inReturn && batch.direction === "outbound" ? (item.returnActualQty ?? 0) : item.actualQty,
-          status: batch.stage,
-        })),
-      )
+  const exportManifest = (batch?: DispatchBatchRecord, format: "pdf" | "csv" = "pdf") => {
+    const payload = batch
+      ? (() => {
+          const inReturn = isBatchReturnPhase(batch)
+          const outboundSummary = `Outbound: ${batch.vehicleType} (${batch.plateNumber}) · Driver: ${batch.driverName}`
+          const returnSummary = inReturn
+            ? ` | Return: ${batch.returnVehicleType ?? batch.vehicleType} (${batch.returnPlateNumber ?? batch.plateNumber}) · Driver: ${batch.returnDriverName ?? batch.driverName}`
+            : ""
+          return {
+            title: `${order.eventTitle} — Trip ${batch.id}`,
+            subtitle: outboundSummary + returnSummary,
+            filenameBase: `lumiere-manifest-${order.id}-trip-${batch.id}`,
+            rows: batch.items.map((item) => ({
+              code: item.itemCode,
+              name: item.name,
+              planned:
+                inReturn && batch.direction === "outbound"
+                  ? (item.returnPlannedQty ?? item.actualQty ?? item.plannedQty)
+                  : item.plannedQty,
+              actual:
+                inReturn && batch.direction === "outbound"
+                  ? (item.returnActualQty ?? 0)
+                  : item.actualQty,
+              status: batch.stage,
+            })),
+          }
+        })()
+      : {
+          title: `${order.eventTitle} — Full Event Manifest`,
+          subtitle: `${order.id} · ${order.venue || "Not configured"}`,
+          filenameBase: `lumiere-manifest-${order.id}-full`,
+          rows: manifestLines.map((line) => ({
+            code: line.code,
+            name: line.name,
+            planned: line.plannedQty,
+            actual: line.loadedQty,
+            status: line.blockedByLegacyReview
+              ? "Migration Hold"
+              : line.loadedQty >= line.plannedQty
+                ? "Loaded"
+                : "Shortfall / Pending",
+          })),
+        }
+
+    if (format === "csv") {
+      downloadManifestCsv(payload.filenameBase, payload.rows)
+      notify("Manifest CSV downloaded.")
       return
     }
-
-    openManifestPrintWindow(
-      order.eventTitle + " — Full Event Manifest",
-      order.id + " · " + (order.venue || "Not configured"),
-      manifestLines.map((line) => ({
-        code: line.code,
-        name: line.name,
-        planned: line.plannedQty,
-        actual: line.loadedQty,
-        status: line.blockedByLegacyReview
-          ? "Migration Hold"
-          : line.loadedQty >= line.plannedQty
-            ? "Loaded"
-            : "Shortfall / Pending",
-      })),
-    )
+    openManifestPrintWindow(payload.title, payload.subtitle, payload.rows)
   }
 
   const renderDispatchWorkspace = () => (
@@ -446,7 +479,8 @@ export default function DispatchReturnsModule({
         return { status: "saved" }
       }}
       onDeleteBatch={setBatchToDelete}
-      onExport={() => exportManifest(selectedBatch)}
+      onExportPdf={() => exportManifest(selectedBatch, "pdf")}
+      onExportCsv={() => exportManifest(selectedBatch, "csv")}
     />
   )
 
@@ -1400,7 +1434,7 @@ export default function DispatchReturnsModule({
                 </button>
               }
               actions={!order.warehouseClosed && (
-                <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New trip</Button>
+                <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
               )}
             />
           </div>
@@ -1437,7 +1471,7 @@ export default function DispatchReturnsModule({
               {!order.warehouseClosed && (
                 <div className="flex flex-wrap items-center gap-2">
                   <Button type="button" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>
-                    New Trip
+                    New Outbound
                   </Button>
                 </div>
               )}

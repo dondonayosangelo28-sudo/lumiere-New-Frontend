@@ -49,7 +49,7 @@ function TimeColumn({
             requestAnimationFrame(() =>
               list.current
                 ?.querySelectorAll<HTMLElement>('[role="radio"]')
-                [next]?.focus(),
+              [next]?.focus(),
             )
           }}
           className={cx(
@@ -70,12 +70,14 @@ type Props = AriaAttributes & {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
+  className?: string
 }
 
 export default function TimePicker({
   value,
   onChange,
   disabled,
+  className,
   ...aria
 }: Props) {
   const [open, setOpen] = useState(false)
@@ -92,9 +94,17 @@ export default function TimePicker({
       <Popover.Trigger
         {...aria}
         disabled={disabled}
-        className="flex h-10 w-full items-center justify-between gap-1 rounded-md border border-line bg-field px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60 dark:border-fg/[0.06] dark:bg-fg/[0.08]"
+        className={cx(
+          "flex h-10 w-full items-center justify-between gap-1 rounded-md border border-line bg-field px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60 dark:border-fg/[0.06] dark:bg-fg/[0.08]",
+          className,
+        )}
       >
-        <span className={cx("whitespace-nowrap tabular-nums", !hasTime && "text-muted-foreground")}>
+        <span
+          className={cx(
+            "whitespace-nowrap tabular-nums",
+            !hasTime && "text-muted-foreground",
+          )}
+        >
           {hasTime ? `${hourText}:${minuteText} ${period}` : "--:-- --"}
         </span>
         <Clock3
@@ -116,7 +126,9 @@ export default function TimePicker({
             initialFocus={() =>
               popup.current?.querySelector<HTMLButtonElement>(
                 '[aria-checked="true"]',
-              ) ?? popup.current?.querySelector<HTMLElement>('[role="radio"]') ?? popup.current
+              ) ??
+              popup.current?.querySelector<HTMLElement>('[role="radio"]') ??
+              popup.current
             }
             onKeyDown={(event) => {
               if (event.key === "Escape") {

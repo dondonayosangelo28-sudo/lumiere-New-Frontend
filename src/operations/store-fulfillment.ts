@@ -333,6 +333,10 @@ export function allocateStockForOrderLine(
     )
     if (line.deficitQty > 0) {
       if (existingDeficit) {
+        if (existingDeficit.initialShortageQty === undefined || line.deficitQty > existingDeficit.initialShortageQty) {
+          existingDeficit.initialShortageQty = line.deficitQty
+        }
+        existingDeficit.requiredQty = line.approvedRequestedQty
         existingDeficit.shortageQty = line.deficitQty
       } else {
         draft.deficitQueue.unshift({
@@ -344,6 +348,8 @@ export function allocateStockForOrderLine(
           assetName: line.name,
           category: line.category,
           shortageQty: line.deficitQty,
+          initialShortageQty: line.deficitQty,
+          requiredQty: line.approvedRequestedQty,
           urgency: line.deficitQty >= 10 ? "High" : "Standard",
           status: "Open",
           createdAt: new Date().toISOString(),
@@ -408,6 +414,8 @@ export function allocateAllStockForEvent(eventId: string): { allocatedLines: num
             assetName: line.name,
             category: line.category,
             shortageQty: line.deficitQty,
+            initialShortageQty: line.deficitQty,
+            requiredQty: line.approvedRequestedQty,
             urgency: "High",
             status: "Open",
             createdAt: new Date().toISOString(),

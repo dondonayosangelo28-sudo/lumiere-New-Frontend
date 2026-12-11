@@ -212,16 +212,29 @@ export function migrateOperationsStore(
     migratedAt: now,
     vendors: Array.isArray(rawState.vendors)
       ? rawState.vendors.map((v) => ({
-          ...v,
-          ...(SEED_RENTAL_VENDOR_IDS.has(v.id)
-            ? { vendorType: "Rental Asset" as const }
-            : {}),
-          status:
-            v.status === "On Hold" || v.status === "Inactive"
-              ? v.status
-              : "Active",
-        }))
+        ...v,
+        ...(SEED_RENTAL_VENDOR_IDS.has(v.id)
+          ? { vendorType: "Rental Asset" as const }
+          : {}),
+        status:
+          v.status === "On Hold" || v.status === "Inactive"
+            ? v.status
+            : "Active",
+      }))
       : buildSeedVendors(),
+    cancelledEvents: Array.isArray(rawState.cancelledEvents)
+      ? rawState.cancelledEvents
+      : [],
+    leaveLetters: Array.isArray(rawState.leaveLetters)
+      ? rawState.leaveLetters.filter(
+          (letter) =>
+            !(letter.id === "leave-live-1" && letter.crewEmail === "crew2@demo.com") &&
+            !(letter.id === "leave-live-2" && letter.crewEmail === "crew3@demo.com"),
+        )
+      : [],
+    crewNotificationDeliveries: Array.isArray(rawState.crewNotificationDeliveries)
+      ? rawState.crewNotificationDeliveries
+      : undefined,
     inventory: Array.isArray(rawState.inventory) ? rawState.inventory : [],
     orderRequests: Array.isArray(rawState.orderRequests)
       ? rawState.orderRequests
@@ -891,6 +904,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
   return migrateOperationsStore({
     version: 2,
     vendors: buildSeedVendors(),
+    leaveLetters: [],
     inventory,
     orderRequests: [seedOrder],
     fabricationJobs: [seedFabJob],
@@ -1341,9 +1355,9 @@ export function getEventManifestLines(
       loadingNotes: `Dimensions: ${job.spec.dimensions}`,
       ...(legacyApprovalFlag
         ? {
-            blockedByLegacyReview: true,
-            legacyReviewReason: legacyApprovalFlag.message,
-          }
+          blockedByLegacyReview: true,
+          legacyReviewReason: legacyApprovalFlag.message,
+        }
         : {}),
     })
   }

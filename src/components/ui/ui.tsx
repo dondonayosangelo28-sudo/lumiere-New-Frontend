@@ -3,6 +3,7 @@ import { useContext } from 'react'
 import { breadcrumbRoutes, NavigationContext } from '../layout/NavigationContext'
 import type { ReactNode, InputHTMLAttributes, ButtonHTMLAttributes } from 'react'
 import { ChevronRight, Home, GripHorizontal, TrendingUp, ArrowRight, type LucideIcon } from 'lucide-react'
+import Tooltip from './Tooltip'
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(' ')
@@ -95,14 +96,16 @@ export function Button({
 
 export function IconButton({ icon: Icon, label, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon; label: string }) {
   return (
-    <button
-      aria-label={label}
-      title={label}
-      {...rest}
-      className={cx('grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-elev hover:text-foreground', className)}
-    >
-      <Icon size={16} />
-    </button>
+    <Tooltip content={label}>
+      <button
+        type="button"
+        aria-label={label}
+        {...rest}
+        className={cx('grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)}
+      >
+        <Icon size={16} aria-hidden="true" />
+      </button>
+    </Tooltip>
   )
 }
 
@@ -235,20 +238,37 @@ export function Segmented<T extends string>({
   value,
   onChange,
   keyboardNavigation = false,
+  compact = false,
 }: {
   options: { value: T; label: string; icon?: LucideIcon }[]
   value: T
   onChange: (v: T) => void
   keyboardNavigation?: boolean
+  compact?: boolean
 }) {
   const idx = Math.max(0, options.findIndex((o) => o.value === value))
+  const inset = compact ? 4 : 8
   return (
-    <div className="relative flex rounded-xl border border-line bg-card p-2 dark:border-transparent dark:bg-fg/[0.04]">
+    <div
+      className={cx(
+        'relative border border-line bg-card dark:border-transparent dark:bg-fg/[0.04]',
+        compact
+          ? 'inline-grid h-9 shrink-0 auto-cols-fr grid-flow-col rounded-lg p-1'
+          : 'flex rounded-xl p-2',
+      )}
+    >
       {/* Active pill slides between options */}
       <span
         aria-hidden
-        className="absolute bottom-2 top-2 rounded-md bg-[#f5f5f5] transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] dark:bg-fg/20"
-        style={{ width: `calc((100% - 16px) / ${options.length})`, left: 8, transform: `translateX(${idx * 100}%)` }}
+        className={cx(
+          'absolute rounded-md bg-[#f5f5f5] transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] dark:bg-fg/20',
+          compact ? 'bottom-1 top-1' : 'bottom-2 top-2',
+        )}
+        style={{
+          width: `calc((100% - ${inset * 2}px) / ${options.length})`,
+          left: inset,
+          transform: `translateX(${idx * 100}%)`,
+        }}
       />
       {options.map((o, index) => (
         <button
@@ -258,8 +278,8 @@ export function Segmented<T extends string>({
           onKeyDown={keyboardNavigation ? (event) => {
             const next = event.key === 'ArrowRight' ? (index + 1) % options.length
               : event.key === 'ArrowLeft' ? (index - 1 + options.length) % options.length
-              : event.key === 'Home' ? 0
-              : event.key === 'End' ? options.length - 1 : -1
+                : event.key === 'Home' ? 0
+                  : event.key === 'End' ? options.length - 1 : -1
             if (next < 0) return
             event.preventDefault()
             onChange(options[next].value)
@@ -267,7 +287,10 @@ export function Segmented<T extends string>({
           } : undefined}
           onClick={() => onChange(o.value)}
           className={cx(
-            'relative z-[1] flex flex-1 items-center justify-center gap-2 rounded-md py-1 text-[14px] font-semibold leading-5 transition-colors duration-200',
+            'relative z-[1] flex items-center justify-center rounded-md font-semibold transition-colors duration-200',
+            compact
+              ? 'gap-1.5 whitespace-nowrap px-3 text-xs leading-4'
+              : 'flex-1 gap-2 py-1 text-[14px] leading-5',
             value === o.value ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
           )}
         >

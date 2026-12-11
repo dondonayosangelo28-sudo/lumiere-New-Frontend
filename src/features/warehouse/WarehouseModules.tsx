@@ -15,7 +15,6 @@ import DeficitQueueModule from "./modules/DeficitQueueModule"
 import AssetAcquisitionModule from "./modules/AssetAcquisitionModule"
 import CustomFabricationModule from "./modules/CustomFabricationModule"
 import PersonnelDeploymentModule from "./modules/PersonnelDeploymentModule"
-import DamageAssessmentModule from "./modules/DamageAssessmentModule"
 import DamageMissingReportsModule from "./modules/DamageMissingReportsModule"
 import DispatchReturnsModule from "./modules/DispatchReturnsModule"
 import ReplenishmentDeficitsModule from "./modules/ReplenishmentDeficitsModule"
@@ -28,7 +27,6 @@ export {
   AssetAcquisitionModule,
   CustomFabricationModule,
   PersonnelDeploymentModule,
-  DamageAssessmentModule,
   DamageMissingReportsModule,
   DispatchReturnsModule,
   ReplenishmentDeficitsModule,

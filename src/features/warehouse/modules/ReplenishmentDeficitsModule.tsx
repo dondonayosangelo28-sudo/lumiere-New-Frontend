@@ -1,24 +1,34 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react"
-import { Menu } from "@base-ui/react/menu"
 import {
-  ArrowUpRight,
-  CheckCircle2,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react"
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  CalendarDays,
+  Check,
   ChevronDown,
-  ChevronUp,
-  Download,
-  FileSpreadsheet,
-  FileText,
-  Flag,
+  ChevronRight,
+  ClipboardList,
+  Clock3,
   Loader2,
   PackageCheck,
-  Plus,
+  Printer,
   Search,
-  ShoppingCart,
+  Truck,
 } from "lucide-react"
-import { fieldCls } from "../../../components/admin/AdminKit"
+import { SelectField, fieldCls } from "../../../components/admin/AdminKit"
+import Drawer from "../../../components/overlay/Drawer"
 import Modal from "../../../components/overlay/Modal"
-import { useOverlayContainer } from "../../../components/overlay/OverlayLayer"
-import RowMenu from "../../../components/ui/RowMenu"
+import StatCards from "../../../components/dashboard/StatCards"
+import DatePicker from "../../../components/ui/DatePicker"
+import Dropdown from "../../../components/ui/Dropdown"
+import Tooltip from "../../../components/ui/Tooltip"
 import {
   Badge,
   Button,
@@ -28,109 +38,294 @@ import {
   PageHeader,
   cx,
 } from "../../../components/ui/ui"
-import { fmtStamp } from "../../event-manager/shared"
+import {
+  MANILA_TIME_ZONE,
+  TIMEZONE,
+  fmtDateTime,
+} from "../../../auth/manilaTime"
+import { currentSession as summarySession } from "../../../auth/session"
 import {
   notifyMutationResult,
   useNotify,
 } from "../../ground-crew/ground-crew-shared"
 import {
   createAcquisitionOrder,
-  createReplenishmentRequest,
   GENERAL_STOCKROOM_EVENT_ID,
   GENERAL_STOCKROOM_EVENT_TITLE,
-  getAcquisitionReconciliationGap,
+  getPendingOrderedQtyForDeficit,
   getVendorSelectOptions,
   receiveAcquisitionOrder,
-  reconcileLegacyAcquisitionPosting,
-  updateDeficitUrgency,
   useOperationsStore,
   type AcquisitionOrder,
   type DeficitQueueEntry,
+  type FieldIncidentReport,
   type OperationsNavigationContext,
   type OpsActor,
+  type VendorRecord,
   type WarehouseInventoryItem,
+  type WarehouseOrderRequest,
 } from "../../../operations/store"
 
-type SubView = "deficits" | "consolidated" | "acquisitions"
-type Urgency = "Standard" | "High" | "Critical"
+export type LegacyReplenishmentSubView = "deficits" | "consolidated" | "acquisitions" | "events" | "general" | "history"
 
-type ConsolidatedLine = {
+type ReplenishmentTab = "events" | "general" | "history"
+type LineStatus = "To order" | "Ordered" | "Received"
+type StatusFilter = "All" | LineStatus
+type HistoryTypeFilter = "All" | "Ordered" | "Received"
+type AlertLevel = "Overdue" | "Due soon"
+type ExportScope = "Events" | "General" | "All"
+type ExportPreset = "Today" | "Last 7 days" | "This month" | "Custom"
+
+type ReplenishmentLine = {
+  id: string
+  kind: "event" | "replacement"
+  deficit?: DeficitQueueEntry
+  report?: FieldIncidentReport
+  standaloneOrder?: AcquisitionOrder
+  eventId: string
+  eventTitle: string
+  eventDateKey?: string
+  receivedDateKey?: string
   assetId: string
   assetCode: string
   assetName: string
-  category: string
-  availableStock: number
-  totalShortageQty: number
-  totalRequiredQty: number
-  pendingOrderedQty: number
-  netToOrderQty: number
-  highestUrgency: Urgency
-  knownCostTotal: number | null
-  sources: {
-    deficitId: string
-    eventId: string
-    eventTitle: string
-    isGeneralStockroom: boolean
-    shortageQty: number
-    status: DeficitQueueEntry["status"]
-  }[]
-  uncoveredDeficitIds: string[]
+  needed: number
+  inStock: number
+  missing: number
+  onTheWay: number
+  stillToOrder: number
+  totalOrderedQty: number
+  totalReceivedQty: number
+  status: LineStatus
+  linkedOrders: AcquisitionOrder[]
+  openOrders: AcquisitionOrder[]
+  primaryVendor?: VendorRecord
+  orderByDateKey?: string
+  daysUntilEvent?: number
+  alertLevel?: AlertLevel
 }
 
-function urgencyRank(u: Urgency): number {
-  if (u === "Critical") return 3
-  if (u === "High") return 2
-  return 1
+type EventGroup = {
+  eventId: string
+  eventTitle: string
+  orderRequest?: WarehouseOrderRequest
+  eventDateKey?: string
+  receivedDateKey?: string
+  lines: ReplenishmentLine[]
+  itemsShort: number
+  unitsShort: number
+  overdueCount: number
+  dueSoonCount: number
+  status: LineStatus
 }
 
-function urgencyTone(u: Urgency): "danger" | "warning" | "neutral" {
-  if (u === "Critical") return "danger"
-  if (u === "High") return "warning"
-  return "neutral"
+type HistoryEntry = {
+  id: string
+  lineId: string
+  kind: "event" | "replacement"
+  type: "Ordered" | "Received"
+  orderId: string
+  timestamp: string
+  timestampMs: number
+  manilaDateKey: string
+  manilaMonthKey: string
+  manilaYear: string
+  assetId: string
+  assetCode: string
+  assetName: string
+  quantity: number
+  supplierName: string
+  eventId: string
+  contextLabel: string
+  note: string
+  lineStatus: LineStatus
+  order: AcquisitionOrder
 }
 
-function deficitStatusLabel(d: DeficitQueueEntry): string {
-  if (d.status === "Fulfilled") return "Fulfilled"
-  if (d.status === "In Acquisition") return "In Acquisition"
-  return "Not Purchased"
+function mapInitialSubViewToTab(
+  subView?: LegacyReplenishmentSubView,
+  initialEventId?: string,
+): ReplenishmentTab {
+  if (subView === "history" || subView === "acquisitions") return "history"
+  if (subView === "general" || initialEventId === GENERAL_STOCKROOM_EVENT_ID) {
+    return "general"
+  }
+  return "events"
 }
 
-function deficitStatusTone(
-  d: DeficitQueueEntry,
-): "success" | "info" | "danger" {
-  if (d.status === "Fulfilled") return "success"
-  if (d.status === "In Acquisition") return "info"
+function toManilaDateKey(value?: string): string | undefined {
+  if (!value) return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  if (
+    /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ||
+    (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed) &&
+      !/[Zz]|[+-]\d{2}:?\d{2}$/.test(trimmed))
+  ) {
+    return trimmed.slice(0, 10)
+  }
+  const parsed = Date.parse(trimmed)
+  if (Number.isNaN(parsed)) return undefined
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: MANILA_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(parsed))
+}
+
+function getTodayManilaDateKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: MANILA_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date())
+}
+
+function manilaDaysBetween(fromDateKey: string, toDateKey: string): number {
+  const a = new Date(`${fromDateKey}T12:00:00+08:00`).getTime()
+  const b = new Date(`${toDateKey}T12:00:00+08:00`).getTime()
+  return Math.round((b - a) / 86_400_000)
+}
+
+function shiftManilaDateKey(dateKey: string, deltaDays: number): string {
+  const dt = new Date(`${dateKey}T12:00:00+08:00`)
+  dt.setUTCDate(dt.getUTCDate() + deltaDays)
+  return dt.toISOString().slice(0, 10)
+}
+
+function parseVendorLeadTimeDays(leadTime?: string): number | null {
+  if (!leadTime) return null
+  const normalized = leadTime.trim().toLowerCase()
+  if (!normalized) return null
+  const hoursMatch = normalized.match(
+    /(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/,
+  )
+  if (hoursMatch) {
+    const hrs = Number(hoursMatch[1])
+    if (Number.isFinite(hrs) && hrs > 0) {
+      return Math.max(1, Math.ceil(hrs / 24))
+    }
+  }
+  const dayMatch = normalized.match(
+    /(\d+)\s*(?:-\s*(\d+))?\s*(?:business\s+)?(?:d|day|days)\b/,
+  )
+  if (dayMatch) {
+    const upper = dayMatch[2] ? Number(dayMatch[2]) : Number(dayMatch[1])
+    if (Number.isFinite(upper) && upper > 0) return upper
+  }
+  const weekMatch = normalized.match(/(\d+)\s*(?:w|wk|wks|week|weeks)\b/)
+  if (weekMatch) {
+    const wks = Number(weekMatch[1])
+    if (Number.isFinite(wks) && wks > 0) return wks * 7
+  }
+  return null
+}
+
+function formatManilaDayTile(
+  dateKey?: string,
+): {
+  day: string
+  month: string
+} {
+  if (!dateKey) return { day: "—", month: "TBD" }
+  const dt = new Date(`${dateKey}T12:00:00+08:00`)
+  if (Number.isNaN(dt.getTime())) return { day: "—", month: "TBD" }
+  return {
+    day: new Intl.DateTimeFormat("en-US", {
+      timeZone: MANILA_TIME_ZONE,
+      day: "numeric",
+    }).format(dt),
+    month: new Intl.DateTimeFormat("en-US", {
+      timeZone: MANILA_TIME_ZONE,
+      month: "short",
+    })
+      .format(dt)
+      .toUpperCase(),
+  }
+}
+
+function formatManilaDateLong(dateKey?: string): string {
+  if (!dateKey) return "Date not scheduled"
+  const dt = new Date(`${dateKey}T12:00:00+08:00`)
+  if (Number.isNaN(dt.getTime())) return dateKey
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(dt)
+}
+
+function formatManilaDateShort(dateKey?: string): string {
+  if (!dateKey) return "—"
+  const dt = new Date(`${dateKey}T12:00:00+08:00`)
+  if (Number.isNaN(dt.getTime())) return dateKey
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(dt)
+}
+
+function formatManilaMonthHeading(monthKey: string): string {
+  const dt = new Date(`${monthKey}-01T12:00:00+08:00`)
+  if (Number.isNaN(dt.getTime())) return monthKey
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    month: "long",
+    year: "numeric",
+  }).format(dt)
+}
+
+function formatManilaStamp(iso: string): string {
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return iso
+  return `${fmtDateTime(ms)} ${TIMEZONE}`
+}
+
+function statusTone(status: LineStatus): "danger" | "info" | "success" {
+  if (status === "Received") return "success"
+  if (status === "Ordered") return "info"
   return "danger"
 }
 
-function acqStatusTone(
-  status: AcquisitionOrder["status"],
-): "success" | "warning" | "info" | "neutral" {
-  if (status === "Received & Stocked") return "success"
-  if (status === "Partially Received") return "warning"
-  if (status === "Ordered") return "info"
-  return "neutral"
+function statusPriority(status: LineStatus): number {
+  if (status === "To order") return 0
+  if (status === "Ordered") return 1
+  return 2
 }
 
-function formatPhp(amount: number): string {
-  return `₱${amount.toLocaleString("en-PH", { maximumFractionDigits: 2 })}`
+function alertPriority(alert?: AlertLevel): number {
+  if (alert === "Overdue") return 0
+  if (alert === "Due soon") return 1
+  return 2
 }
 
 function csvEscape(val: string | number | undefined): string {
   const str = String(val ?? "")
-  if (/[",\n]/.test(str)) {
+  if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`
   }
   return str
 }
 
-export function downloadCsv(filename: string, headers: string[], rows: (string | number | undefined)[][]) {
+export function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number | undefined)[][],
+) {
   if (typeof window === "undefined") return
   const lines = [
     headers.map(csvEscape).join(","),
     ...rows.map((r) => r.map(csvEscape).join(",")),
   ]
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" })
+  const blob = new Blob([lines.join("\n")], {
+    type: "text/csv;charset=utf-8;",
+  })
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
   a.href = url
@@ -141,6 +336,20 @@ export function downloadCsv(filename: string, headers: string[], rows: (string |
   URL.revokeObjectURL(url)
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[ch] ?? ch,
+  )
+}
+
 export default function ReplenishmentDeficitsModule({
   actor,
   initialEventId,
@@ -149,7 +358,7 @@ export default function ReplenishmentDeficitsModule({
 }: {
   actor: OpsActor
   initialEventId?: string
-  initialSubView?: SubView
+  initialSubView?: LegacyReplenishmentSubView
   onNavigate?: (
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
@@ -157,57 +366,78 @@ export default function ReplenishmentDeficitsModule({
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
-  const menuPortalContainer = useOverlayContainer()
 
-  const [view, setView] = useState<SubView>(initialSubView ?? "deficits")
-  const [query, setQuery] = useState("")
-  const [exportOpen, setExportOpen] = useState(false)
-  const [exporting, setExporting] = useState<"csv" | "pdf" | null>(null)
-  const [expandedEvents, setExpandedEvents] = useState<Record<string, boolean>>({})
+  const todayManila = getTodayManilaDateKey()
+  const currentMonthKey = todayManila.slice(0, 7)
 
-  // Add Replenishment Item modal
-  const [addOpen, setAddOpen] = useState(false)
-  const [addEventId, setAddEventId] = useState(GENERAL_STOCKROOM_EVENT_ID)
-  const [addAssetId, setAddAssetId] = useState(
-    state.inventory[0]?.assetId ?? "",
+  const [tab, setTab] = useState<ReplenishmentTab>(() =>
+    mapInitialSubViewToTab(initialSubView, initialEventId),
   )
-  const [addQty, setAddQty] = useState("1")
-  const [addUnitCost, setAddUnitCost] = useState("")
-  const [addUrgency, setAddUrgency] = useState<Urgency>("Standard")
-  const [addTrigger, setAddTrigger] = useState<"Manual Request" | "Auto-Threshold">("Manual Request")
-  const [addNotes, setAddNotes] = useState("")
-  const [addError, setAddError] = useState("")
 
-  // Prepare Order modal
-  const [orderModalOpen, setOrderModalOpen] = useState(false)
-  const [orderAssetId, setOrderAssetId] = useState("")
-  const [orderDeficitIds, setOrderDeficitIds] = useState<string[]>([])
-  const [orderEventId, setOrderEventId] = useState<string | undefined>(undefined)
+  // Events tab state
+  const [query, setQuery] = useState("")
+  const [eventFilter, setEventFilter] = useState<StatusFilter>("All")
+  const [expandedEvents, setExpandedEvents] = useState<string[]>(() =>
+    initialEventId && initialEventId !== GENERAL_STOCKROOM_EVENT_ID
+      ? [initialEventId]
+      : [],
+  )
+  const [completeExpanded, setCompleteExpanded] = useState(false)
+
+  // General tab state
+  const [generalQuery, setGeneralQuery] = useState("")
+  const [generalFilter, setGeneralFilter] = useState<StatusFilter>("All")
+
+  // History tab state
+  const [historyQuery, setHistoryQuery] = useState("")
+  const [historyMonth, setHistoryMonth] = useState("All")
+  const [historyYear, setHistoryYear] = useState("All")
+  const [historyType, setHistoryType] = useState<HistoryTypeFilter>("All")
+  const [historyEvent, setHistoryEvent] = useState(() =>
+    initialSubView === "acquisitions" && initialEventId
+      ? initialEventId
+      : "All",
+  )
+  const [historyStatusFilter, setHistoryStatusFilter] =
+    useState<StatusFilter>("All")
+  const [historyLineFilter, setHistoryLineFilter] = useState("All")
+  const [historyLimit, setHistoryLimit] = useState(25)
+
+  // Drawer & receipt modal state
+  const [activeLineId, setActiveLineId] = useState<string | null>(null)
+  const lastDrawerLineRef = useRef<ReplenishmentLine | null>(null)
   const [orderQty, setOrderQty] = useState("1")
-  const [orderVendorId, setOrderVendorId] = useState("")
-  const [orderUnitCost, setOrderUnitCost] = useState("")
+  const [orderedFromVendorId, setOrderedFromVendorId] = useState("")
+  const [orderNote, setOrderNote] = useState("")
   const [orderError, setOrderError] = useState("")
-  const [orderOperationId, setOrderOperationId] = useState("")
+  const [orderOpId, setOrderOpId] = useState("")
+  const [orderBusy, setOrderBusy] = useState(false)
 
-  // Record Receipt modal
-  const [receiptTarget, setReceiptTarget] = useState<AcquisitionOrder | null>(null)
-  const [receiptQty, setReceiptQty] = useState("1")
-  const [receiptNotes, setReceiptNotes] = useState("")
-  const [receiptError, setReceiptError] = useState("")
+  const [drawerView, setDrawerView] = useState<"order" | "receipt">("order")
+  const [receiveOrderId, setReceiveOrderId] = useState("")
+  const [receiveError, setReceiveError] = useState("")
   const [receiptId, setReceiptId] = useState("")
+  const [confirmReceiveOpen, setConfirmReceiveOpen] = useState(false)
+  const [receiveBusy, setReceiveBusy] = useState(false)
 
-  // Reconcile Legacy Receipt modal
-  const [reconcileTarget, setReconcileTarget] = useState<AcquisitionOrder | null>(null)
-  const [reconcileDecision, setReconcileDecision] = useState<"already-posted" | "post-missing-stock">("already-posted")
-  const [reconcileQty, setReconcileQty] = useState("1")
-  const [reconcileReason, setReconcileReason] = useState("")
-  const [reconcileError, setReconcileError] = useState("")
+  // Export modal state
+  const [exportOpen, setExportOpen] = useState(false)
 
   useEffect(() => {
     if (initialSubView) {
-      setView(initialSubView)
+      setTab(mapInitialSubViewToTab(initialSubView, initialEventId))
     }
-  }, [initialSubView])
+    if (initialEventId) {
+      if (initialEventId !== GENERAL_STOCKROOM_EVENT_ID) {
+        setExpandedEvents((prev) =>
+          prev.includes(initialEventId) ? prev : [...prev, initialEventId],
+        )
+      }
+      if (initialSubView === "acquisitions" || initialSubView === "history") {
+        setHistoryEvent(initialEventId)
+      }
+    }
+  }, [initialSubView, initialEventId])
 
   const invById = useMemo(() => {
     const map = new Map<string, WarehouseInventoryItem>()
@@ -217,1883 +447,3001 @@ export default function ReplenishmentDeficitsModule({
     return map
   }, [state.inventory])
 
-  const activeVendorOptions = useMemo(
-    () => getVendorSelectOptions(state.vendors ?? []),
-    [state.vendors],
-  )
-
-  const q = query.trim().toLowerCase()
-
-  const filteredDeficits = useMemo(() => {
-    if (!q) return state.deficitQueue
-    return state.deficitQueue.filter((d) =>
-      `${d.assetName} ${d.assetCode} ${d.category} ${d.eventTitle} ${d.id}`
-        .toLowerCase()
-        .includes(q),
-    )
-  }, [state.deficitQueue, q])
-
-  const eventGroups = useMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        eventId: string
-        eventTitle: string
-        items: DeficitQueueEntry[]
-        criticalCount: number
-        highCount: number
-        activeCost: number
-        hasAnyCost: boolean
-      }
-    >()
-
-    for (const d of filteredDeficits) {
-      if (d.isGeneralStockroom || d.eventId === GENERAL_STOCKROOM_EVENT_ID) {
-        continue
-      }
-      const existing = groups.get(d.eventId) ?? {
-        eventId: d.eventId,
-        eventTitle: d.eventTitle,
-        items: [],
-        criticalCount: 0,
-        highCount: 0,
-        activeCost: 0,
-        hasAnyCost: false,
-      }
-      existing.items.push(d)
-      if (d.status !== "Fulfilled") {
-        if (d.urgency === "Critical") existing.criticalCount += 1
-        if (d.urgency === "High") existing.highCount += 1
-        if (d.unitCost !== undefined && d.unitCost > 0) {
-          existing.activeCost += d.shortageQty * d.unitCost
-          existing.hasAnyCost = true
-        }
-      }
-      groups.set(d.eventId, existing)
-    }
-
-    return Array.from(groups.values())
-  }, [filteredDeficits])
-
-  const generalStockroomItems = useMemo(
-    () =>
-      filteredDeficits.filter(
-        (d) => d.isGeneralStockroom || d.eventId === GENERAL_STOCKROOM_EVENT_ID,
-      ),
-    [filteredDeficits],
-  )
-
-  // Pending ordered quantities per assetId (not yet received)
-  const pendingOrderQtyByAsset = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const acq of state.acquisitions) {
-      if (acq.status === "Received & Stocked") continue
-      const alreadyRec = acq.receivedQty ?? 0
-      const rem = Math.max(0, acq.quantity - alreadyRec)
-      if (rem > 0) {
-        map.set(acq.assetId, (map.get(acq.assetId) ?? 0) + rem)
-      }
+  const vendorById = useMemo(() => {
+    const map = new Map<string, VendorRecord>()
+    for (const v of state.vendors ?? []) {
+      map.set(v.id, v)
     }
     return map
-  }, [state.acquisitions])
+  }, [state.vendors])
 
-  // Consolidated demand by assetId across open / in-acquisition deficits
-  const consolidatedLines = useMemo<ConsolidatedLine[]>(() => {
-    const map = new Map<string, ConsolidatedLine>()
-    for (const d of state.deficitQueue) {
-      if (d.status === "Fulfilled") continue
+  const orderByEventId = useMemo(() => {
+    const map = new Map<string, WarehouseOrderRequest>()
+    for (const o of state.orderRequests) {
+      map.set(o.eventId, o)
+    }
+    return map
+  }, [state.orderRequests])
+
+  const activeVendorOptions = useMemo(() => {
+    return getVendorSelectOptions(state.vendors ?? [], undefined, {
+      vendorType: "Event Asset",
+    })
+  }, [state.vendors])
+
+  // Build Event shortage lines + General replacement lines from real store records
+  const { eventLines, replacementLines, lineById } = useMemo(() => {
+    const evLines: ReplenishmentLine[] = []
+    const repLines: ReplenishmentLine[] = []
+    const matchedOrderIds = new Set<string>()
+    const matchedEventAssets = new Set<string>()
+    const matchedReportIds = new Set<string>()
+
+    const computeTiming = (
+      status: LineStatus,
+      eventDateKey: string | undefined,
+      primaryVendor: VendorRecord | undefined,
+    ): {
+      orderByDateKey?: string
+      daysUntilEvent?: number
+      alertLevel?: AlertLevel
+    } => {
+      if (!eventDateKey) return {}
+      const daysUntilEvent = manilaDaysBetween(todayManila, eventDateKey)
+      const leadDays = parseVendorLeadTimeDays(primaryVendor?.leadTime)
+      const orderByDateKey =
+        leadDays !== null
+          ? shiftManilaDateKey(eventDateKey, -leadDays)
+          : undefined
+
+      if (status === "Received") {
+        return { orderByDateKey, daysUntilEvent }
+      }
+      if (daysUntilEvent < 0) {
+        return { orderByDateKey, daysUntilEvent, alertLevel: "Overdue" }
+      }
       if (
-        q &&
-        !`${d.assetName} ${d.assetCode} ${d.category} ${d.eventTitle}`
-          .toLowerCase()
-          .includes(q)
+        status === "To order" &&
+        orderByDateKey &&
+        manilaDaysBetween(todayManila, orderByDateKey) < 0
+      ) {
+        return { orderByDateKey, daysUntilEvent, alertLevel: "Overdue" }
+      }
+      if (
+        daysUntilEvent <= 3 ||
+        (status === "To order" &&
+          orderByDateKey &&
+          manilaDaysBetween(todayManila, orderByDateKey) <= 3)
+      ) {
+        return { orderByDateKey, daysUntilEvent, alertLevel: "Due soon" }
+      }
+      return { orderByDateKey, daysUntilEvent }
+    }
+
+    // 1. Event-bound lines: show all catalog stock lines for events that have at least one shortage or linked order,
+    //    matching the v0 screenshot (showing both short items and covered/Received items in an event).
+    const eventsWithShortagesOrOrders = new Set<string>()
+    for (const def of state.deficitQueue) {
+      if (
+        !def.isGeneralStockroom &&
+        def.eventId !== GENERAL_STOCKROOM_EVENT_ID
+      ) {
+        eventsWithShortagesOrOrders.add(def.eventId)
+      }
+    }
+    for (const o of state.orderRequests) {
+      if (!o.warehouseClosed && o.stockLines.some((s) => s.deficitQty > 0)) {
+        eventsWithShortagesOrOrders.add(o.eventId)
+      }
+    }
+    for (const acq of state.acquisitions) {
+      if (acq.eventId && acq.eventId !== GENERAL_STOCKROOM_EVENT_ID) {
+        eventsWithShortagesOrOrders.add(acq.eventId)
+      }
+    }
+
+    for (const eventId of eventsWithShortagesOrOrders) {
+      const orderReq = orderByEventId.get(eventId)
+      const eventDateKey = toManilaDateKey(orderReq?.startDateTime)
+      const receivedDateKey = toManilaDateKey(orderReq?.approvedAt)
+
+      // Stock lines from the authoritative OrderRequest
+      for (const sl of orderReq?.stockLines ?? []) {
+        const pairKey = `${eventId}::${sl.assetId}`
+        matchedEventAssets.add(pairKey)
+
+        const def = state.deficitQueue.find(
+          (d) =>
+            d.eventId === eventId &&
+            d.assetId === sl.assetId &&
+            !d.isGeneralStockroom,
+        )
+        const inv = invById.get(sl.assetId)
+        const primaryVendor = inv?.primaryVendorId
+          ? vendorById.get(inv.primaryVendorId)
+          : undefined
+
+        const linkedOrders = state.acquisitions.filter((acq) => {
+          const ids = [
+            ...(acq.deficitId ? [acq.deficitId] : []),
+            ...(acq.deficitIds ?? []),
+          ]
+          if (def && ids.includes(def.id)) return true
+          return acq.eventId === eventId && acq.assetId === sl.assetId
+        })
+        for (const lo of linkedOrders) matchedOrderIds.add(lo.id)
+
+        const openOrders = linkedOrders.filter(
+          (a) =>
+            a.status !== "Received & Stocked" &&
+            Math.max(0, a.quantity - (a.receivedQty ?? 0)) > 0,
+        )
+        const onTheWay = def
+          ? getPendingOrderedQtyForDeficit(state, def.id) +
+          openOrders
+            .filter(
+              (a) =>
+                !a.deficitId && (!a.deficitIds || a.deficitIds.length === 0),
+            )
+            .reduce(
+              (s, a) => s + Math.max(0, a.quantity - (a.receivedQty ?? 0)),
+              0,
+            )
+          : openOrders.reduce(
+            (s, a) => s + Math.max(0, a.quantity - (a.receivedQty ?? 0)),
+            0,
+          )
+
+        const totalOrderedQty = linkedOrders.reduce((s, a) => s + a.quantity, 0)
+        const totalReceivedQty = linkedOrders.reduce(
+          (s, a) =>
+            s +
+            (a.receivedQty ??
+              (a.status === "Received & Stocked" ? a.quantity : 0)),
+          0,
+        )
+        const missing = Math.max(0, sl.deficitQty)
+        const stillToOrder = Math.max(0, missing - onTheWay)
+        const status: LineStatus =
+          missing === 0 ? "Received" : stillToOrder > 0 ? "To order" : "Ordered"
+        const timing = computeTiming(status, eventDateKey, primaryVendor)
+
+        evLines.push({
+          id: `event:${eventId}:${sl.assetId}`,
+          kind: "event",
+          deficit: def,
+          eventId,
+          eventTitle: orderReq?.eventTitle ?? def?.eventTitle ?? eventId,
+          eventDateKey,
+          receivedDateKey,
+          assetId: sl.assetId,
+          assetCode: inv?.assetCode ?? sl.assetCode,
+          assetName: inv?.name ?? sl.name,
+          needed: sl.approvedRequestedQty,
+          inStock: inv?.availableStock ?? 0,
+          missing,
+          onTheWay,
+          stillToOrder,
+          totalOrderedQty,
+          totalReceivedQty,
+          status,
+          linkedOrders,
+          openOrders,
+          primaryVendor,
+          ...timing,
+        })
+      }
+
+      // Any manual event deficits not in OrderRequest.stockLines
+      for (const def of state.deficitQueue) {
+        if (
+          def.eventId !== eventId ||
+          def.isGeneralStockroom ||
+          matchedEventAssets.has(`${eventId}::${def.assetId}`)
+        ) {
+          continue
+        }
+        matchedEventAssets.add(`${eventId}::${def.assetId}`)
+        const inv = invById.get(def.assetId)
+        const primaryVendor = inv?.primaryVendorId
+          ? vendorById.get(inv.primaryVendorId)
+          : undefined
+        const linkedOrders = state.acquisitions.filter((acq) => {
+          const ids = [
+            ...(acq.deficitId ? [acq.deficitId] : []),
+            ...(acq.deficitIds ?? []),
+          ]
+          return (
+            ids.includes(def.id) ||
+            (acq.eventId === eventId && acq.assetId === def.assetId)
+          )
+        })
+        for (const lo of linkedOrders) matchedOrderIds.add(lo.id)
+
+        const openOrders = linkedOrders.filter(
+          (a) =>
+            a.status !== "Received & Stocked" &&
+            Math.max(0, a.quantity - (a.receivedQty ?? 0)) > 0,
+        )
+        const onTheWay = getPendingOrderedQtyForDeficit(state, def.id)
+        const totalOrderedQty = linkedOrders.reduce((s, a) => s + a.quantity, 0)
+        const totalReceivedQty = linkedOrders.reduce(
+          (s, a) =>
+            s +
+            (a.receivedQty ??
+              (a.status === "Received & Stocked" ? a.quantity : 0)),
+          0,
+        )
+        const missing =
+          def.status === "Fulfilled" ? 0 : Math.max(0, def.shortageQty)
+        const stillToOrder = Math.max(0, missing - onTheWay)
+        const status: LineStatus =
+          missing === 0 ? "Received" : stillToOrder > 0 ? "To order" : "Ordered"
+        const timing = computeTiming(status, eventDateKey, primaryVendor)
+
+        evLines.push({
+          id: `event:${eventId}:${def.assetId}`,
+          kind: "event",
+          deficit: def,
+          eventId,
+          eventTitle: orderReq?.eventTitle ?? def.eventTitle,
+          eventDateKey,
+          receivedDateKey,
+          assetId: def.assetId,
+          assetCode: inv?.assetCode ?? def.assetCode,
+          assetName: inv?.name ?? def.assetName,
+          needed: def.requiredQty ?? def.initialShortageQty ?? def.shortageQty,
+          inStock: inv?.availableStock ?? 0,
+          missing,
+          onTheWay,
+          stillToOrder,
+          totalOrderedQty,
+          totalReceivedQty,
+          status,
+          linkedOrders,
+          openOrders,
+          primaryVendor,
+          ...timing,
+        })
+      }
+    }
+
+    // 2. General replacements linked to validated (Resolved, non-Recovered) Damage/Missing FieldIncidentReports
+    for (const report of state.incidentReports) {
+      if (
+        report.resolutionStatus !== "Resolved" ||
+        report.resolutionType === "Recovered"
       ) {
         continue
       }
-      const inv = invById.get(d.assetId)
-      const existing = map.get(d.assetId) ?? {
-        assetId: d.assetId,
-        assetCode: d.assetCode,
-        assetName: d.assetName,
-        category: d.category,
-        availableStock: inv?.availableStock ?? 0,
-        totalShortageQty: 0,
-        totalRequiredQty: 0,
-        pendingOrderedQty: pendingOrderQtyByAsset.get(d.assetId) ?? 0,
-        netToOrderQty: 0,
-        highestUrgency: d.urgency,
-        knownCostTotal: null,
-        sources: [],
-        uncoveredDeficitIds: [],
-      }
+      const inv = state.inventory.find(
+        (i) =>
+          (report.lineId && i.assetId === report.lineId) ||
+          i.assetCode === report.itemCode ||
+          i.name.toLowerCase() === report.itemName.toLowerCase(),
+      )
+      if (!inv) continue
 
-      existing.totalShortageQty += d.shortageQty
-      existing.totalRequiredQty += d.requiredQty ?? d.shortageQty
-      if (urgencyRank(d.urgency) > urgencyRank(existing.highestUrgency)) {
-        existing.highestUrgency = d.urgency
-      }
-      if (d.unitCost !== undefined && d.unitCost > 0) {
-        existing.knownCostTotal =
-          (existing.knownCostTotal ?? 0) + d.shortageQty * d.unitCost
-      }
-      existing.sources.push({
-        deficitId: d.id,
-        eventId: d.eventId,
-        eventTitle: d.eventTitle,
-        isGeneralStockroom: Boolean(
-          d.isGeneralStockroom || d.eventId === GENERAL_STOCKROOM_EVENT_ID,
-        ),
-        shortageQty: d.shortageQty,
-        status: d.status,
-      })
+      matchedReportIds.add(report.id)
+      const primaryVendor = inv.primaryVendorId
+        ? vendorById.get(inv.primaryVendorId)
+        : undefined
+      const linkedOrders = state.acquisitions.filter(
+        (a) => a.reportId === report.id,
+      )
+      for (const lo of linkedOrders) matchedOrderIds.add(lo.id)
 
-      const hasPendingAcq = state.acquisitions.some(
+      const openOrders = linkedOrders.filter(
         (a) =>
           a.status !== "Received & Stocked" &&
-          (a.deficitId === d.id || a.deficitIds?.includes(d.id)),
+          Math.max(0, a.quantity - (a.receivedQty ?? 0)) > 0,
       )
-      if (!hasPendingAcq) {
-        existing.uncoveredDeficitIds.push(d.id)
+      const onTheWay = openOrders.reduce(
+        (s, a) => s + Math.max(0, a.quantity - (a.receivedQty ?? 0)),
+        0,
+      )
+      const totalOrderedQty = linkedOrders.reduce((s, a) => s + a.quantity, 0)
+      const totalReceivedQty = linkedOrders.reduce(
+        (s, a) =>
+          s +
+          (a.receivedQty ??
+            (a.status === "Received & Stocked" ? a.quantity : 0)),
+        0,
+      )
+      const missing = Math.max(0, report.quantity - totalReceivedQty)
+      const stillToOrder = Math.max(0, missing - onTheWay)
+      const status: LineStatus =
+        missing === 0 ? "Received" : stillToOrder > 0 ? "To order" : "Ordered"
+
+      const resolvedKey = toManilaDateKey(
+        report.resolvedAt ?? report.submittedAt,
+      )
+      const orderByDateKey = resolvedKey
+        ? shiftManilaDateKey(resolvedKey, 3)
+        : undefined
+      let alertLevel: AlertLevel | undefined
+      if (status === "To order" && orderByDateKey) {
+        const diff = manilaDaysBetween(todayManila, orderByDateKey)
+        if (diff < 0) alertLevel = "Overdue"
+        else if (diff <= 3) alertLevel = "Due soon"
       }
 
-      map.set(d.assetId, existing)
+      repLines.push({
+        id: `replacement:${report.id}`,
+        kind: "replacement",
+        report,
+        eventId: GENERAL_STOCKROOM_EVENT_ID,
+        eventTitle: `Replacement for ${report.reportType.toLowerCase()} report (${report.eventTitle})`,
+        assetId: inv.assetId,
+        assetCode: inv.assetCode,
+        assetName: inv.name,
+        needed: report.quantity,
+        inStock: inv.availableStock,
+        missing,
+        onTheWay,
+        stillToOrder,
+        totalOrderedQty,
+        totalReceivedQty,
+        status,
+        linkedOrders,
+        openOrders,
+        primaryVendor,
+        orderByDateKey,
+        alertLevel,
+      })
     }
 
-    return Array.from(map.values()).map((line) => ({
-      ...line,
-      netToOrderQty: Math.max(0, line.totalShortageQty - line.pendingOrderedQty),
-    }))
-  }, [state.deficitQueue, state.acquisitions, invById, pendingOrderQtyByAsset, q])
+    // 3. Preserve access to any existing general stockroom DeficitQueueEntry records (e.g. from existing data or scripts)
+    for (const def of state.deficitQueue) {
+      const isGen =
+        Boolean(def.isGeneralStockroom) ||
+        def.eventId === GENERAL_STOCKROOM_EVENT_ID
+      if (!isGen) continue
+      if (def.reportId && matchedReportIds.has(def.reportId)) continue
 
-  // Summary card metrics (actual store data)
-  const summaryMetrics = useMemo(() => {
-    const active = state.deficitQueue.filter((d) => d.status !== "Fulfilled")
-    const critical = active.filter((d) => d.urgency === "Critical").length
-    const high = active.filter((d) => d.urgency === "High").length
-    const orderCandidates = consolidatedLines.filter(
-      (c) => c.netToOrderQty > 0 && c.uncoveredDeficitIds.length > 0,
-    ).length
+      const inv = invById.get(def.assetId)
+      const primaryVendor = inv?.primaryVendorId
+        ? vendorById.get(inv.primaryVendorId)
+        : undefined
+      const linkedOrders = state.acquisitions.filter((acq) => {
+        const ids = [
+          ...(acq.deficitId ? [acq.deficitId] : []),
+          ...(acq.deficitIds ?? []),
+        ]
+        return ids.includes(def.id)
+      })
+      for (const lo of linkedOrders) matchedOrderIds.add(lo.id)
+
+      const openOrders = linkedOrders.filter(
+        (a) =>
+          a.status !== "Received & Stocked" &&
+          Math.max(0, a.quantity - (a.receivedQty ?? 0)) > 0,
+      )
+      const onTheWay = getPendingOrderedQtyForDeficit(state, def.id)
+      const totalOrderedQty = linkedOrders.reduce((s, a) => s + a.quantity, 0)
+      const totalReceivedQty = linkedOrders.reduce(
+        (s, a) =>
+          s +
+          (a.receivedQty ??
+            (a.status === "Received & Stocked" ? a.quantity : 0)),
+        0,
+      )
+      const missing =
+        def.status === "Fulfilled" ? 0 : Math.max(0, def.shortageQty)
+      const stillToOrder = Math.max(0, missing - onTheWay)
+      const status: LineStatus =
+        missing === 0 ? "Received" : stillToOrder > 0 ? "To order" : "Ordered"
+
+      repLines.push({
+        id: `general:${def.id}`,
+        kind: "replacement",
+        deficit: def,
+        eventId: GENERAL_STOCKROOM_EVENT_ID,
+        eventTitle: GENERAL_STOCKROOM_EVENT_TITLE,
+        assetId: def.assetId,
+        assetCode: inv?.assetCode ?? def.assetCode,
+        assetName: inv?.name ?? def.assetName,
+        needed: def.initialShortageQty ?? missing + totalReceivedQty,
+        inStock: inv?.availableStock ?? 0,
+        missing,
+        onTheWay,
+        stillToOrder,
+        totalOrderedQty,
+        totalReceivedQty,
+        status,
+        linkedOrders,
+        openOrders,
+        primaryVendor,
+      })
+    }
+
+    // 4. Preserve any standalone general AcquisitionOrders not tied to a deficit or report
+    for (const acq of state.acquisitions) {
+      if (matchedOrderIds.has(acq.id)) continue
+      const isGen = !acq.eventId || acq.eventId === GENERAL_STOCKROOM_EVENT_ID
+      if (!isGen) continue
+
+      const inv = invById.get(acq.assetId)
+      const primaryVendor = inv?.primaryVendorId
+        ? vendorById.get(inv.primaryVendorId)
+        : undefined
+      const rec =
+        acq.receivedQty ??
+        (acq.status === "Received & Stocked" ? acq.quantity : 0)
+      const rem =
+        acq.status === "Received & Stocked"
+          ? 0
+          : Math.max(0, acq.quantity - rec)
+      const status: LineStatus = rem > 0 ? "Ordered" : "Received"
+
+      repLines.push({
+        id: `acq:${acq.id}`,
+        kind: "replacement",
+        standaloneOrder: acq,
+        eventId: GENERAL_STOCKROOM_EVENT_ID,
+        eventTitle: acq.eventTitle ?? GENERAL_STOCKROOM_EVENT_TITLE,
+        assetId: acq.assetId,
+        assetCode: inv?.assetCode ?? acq.assetCode,
+        assetName: inv?.name ?? acq.assetName,
+        needed: acq.quantity,
+        inStock: inv?.availableStock ?? 0,
+        missing: rem,
+        onTheWay: rem,
+        stillToOrder: 0,
+        totalOrderedQty: acq.quantity,
+        totalReceivedQty: rec,
+        status,
+        linkedOrders: [acq],
+        openOrders: rem > 0 ? [acq] : [],
+        primaryVendor,
+      })
+    }
+
+    const lineMap = new Map<string, ReplenishmentLine>()
+    for (const l of evLines) lineMap.set(l.id, l)
+    for (const l of repLines) lineMap.set(l.id, l)
+
     return {
-      openDeficits: active.length,
-      critical,
-      high,
-      orderCandidates,
+      eventLines: evLines,
+      replacementLines: repLines,
+      lineById: lineMap,
     }
-  }, [state.deficitQueue, consolidatedLines])
+  }, [state, invById, vendorById, orderByEventId, todayManila])
 
-  const filteredAcquisitions = useMemo(() => {
-    if (!q) return state.acquisitions
-    return state.acquisitions.filter((a) =>
-      `${a.id} ${a.assetName} ${a.assetCode} ${a.supplierName} ${a.eventTitle ?? ""}`
-        .toLowerCase()
-        .includes(q),
+  const sortLines = (lines: ReplenishmentLine[]) =>
+    [...lines].sort(
+      (a, b) =>
+        statusPriority(a.status) - statusPriority(b.status) ||
+        alertPriority(a.alertLevel) - alertPriority(b.alertLevel) ||
+        (a.orderByDateKey ?? a.eventDateKey ?? "9999-99-99").localeCompare(
+          b.orderByDateKey ?? b.eventDateKey ?? "9999-99-99",
+        ) ||
+        a.assetName.localeCompare(b.assetName),
     )
-  }, [state.acquisitions, q])
 
-  function openAddModal(presetEventId?: string) {
-    setAddEventId(presetEventId ?? GENERAL_STOCKROOM_EVENT_ID)
-    setAddAssetId(state.inventory[0]?.assetId ?? "")
-    setAddQty("1")
-    setAddUnitCost("")
-    setAddUrgency("Standard")
-    setAddTrigger("Manual Request")
-    setAddNotes("")
-    setAddError("")
-    setAddOpen(true)
-  }
+  // Group Event lines by Event
+  const sortedEventGroups = useMemo<EventGroup[]>(() => {
+    const groupsMap = new Map<string, ReplenishmentLine[]>()
+    for (const line of eventLines) {
+      const list = groupsMap.get(line.eventId) ?? []
+      list.push(line)
+      groupsMap.set(line.eventId, list)
+    }
 
-  function handleAddSubmit(e: FormEvent) {
-    e.preventDefault()
-    setAddError("")
-    const res = createReplenishmentRequest(actor, {
-      eventId: addEventId,
-      assetId: addAssetId,
-      quantity: Number(addQty),
-      unitCost: addUnitCost.trim() ? Number(addUnitCost) : undefined,
-      urgency: addUrgency,
-      triggerSource: addTrigger,
-      notes: addNotes,
+    const list: EventGroup[] = []
+    for (const [eventId, lines] of groupsMap.entries()) {
+      const orderReq = orderByEventId.get(eventId)
+      const first = lines[0]
+      const shortLines = lines.filter((l) => l.missing > 0)
+      const unitsShort = shortLines.reduce((s, l) => s + l.missing, 0)
+      const stillToOrder = lines.reduce((s, l) => s + l.stillToOrder, 0)
+      const overdueCount = lines.filter(
+        (l) => l.alertLevel === "Overdue",
+      ).length
+      const dueSoonCount = lines.filter(
+        (l) => l.alertLevel === "Due soon",
+      ).length
+
+      const status: LineStatus =
+        unitsShort === 0
+          ? "Received"
+          : stillToOrder === 0
+            ? "Ordered"
+            : "To order"
+
+      list.push({
+        eventId,
+        eventTitle: orderReq?.eventTitle ?? first.eventTitle,
+        orderRequest: orderReq,
+        eventDateKey: first.eventDateKey,
+        receivedDateKey: first.receivedDateKey,
+        lines,
+        itemsShort: shortLines.length,
+        unitsShort,
+        overdueCount,
+        dueSoonCount,
+        status,
+      })
+    }
+
+    list.sort((a, b) => {
+      const aRank = a.overdueCount > 0 ? 0 : a.dueSoonCount > 0 ? 1 : 2
+      const bRank = b.overdueCount > 0 ? 0 : b.dueSoonCount > 0 ? 1 : 2
+      return (
+        aRank - bRank ||
+        statusPriority(a.status) - statusPriority(b.status) ||
+        (a.eventDateKey ?? "9999-99-99").localeCompare(
+          b.eventDateKey ?? "9999-99-99",
+        ) ||
+        a.eventTitle.localeCompare(b.eventTitle)
+      )
     })
-    if (!res.ok) {
-      setAddError(res.error)
-      notifyMutationResult(notify, res)
-      return
-    }
-    notifyMutationResult(
-      notify,
-      res,
-      `Added replenishment request for ${res.deficit.assetName} (${res.deficit.eventTitle}).`,
+
+    return list
+  }, [eventLines, orderByEventId])
+
+  const filteredEvents = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return sortedEventGroups.filter((entry) => {
+      if (eventFilter !== "All" && entry.status !== eventFilter) return false
+      if (!q) return true
+      const hay =
+        `${entry.eventTitle} ${entry.lines.map((l) => l.assetName).join(" ")}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [sortedEventGroups, query, eventFilter])
+
+  const activeEvents = useMemo(
+    () => filteredEvents.filter((e) => e.status !== "Received"),
+    [filteredEvents],
+  )
+  const completedEvents = useMemo(
+    () => filteredEvents.filter((e) => e.status === "Received"),
+    [filteredEvents],
+  )
+
+  const filteredGeneralLines = useMemo(() => {
+    const q = generalQuery.trim().toLowerCase()
+    return sortLines(
+      replacementLines.filter((line) => {
+        if (generalFilter !== "All" && line.status !== generalFilter) {
+          return false
+        }
+        if (!q) return true
+        const hay =
+          `${line.assetName} ${line.assetCode} ${line.eventTitle} ${line.report?.id ?? ""}`.toLowerCase()
+        return hay.includes(q)
+      }),
     )
-    if (res.deficit.eventId !== GENERAL_STOCKROOM_EVENT_ID) {
-      setExpandedEvents((prev) => ({ ...prev, [res.deficit.eventId]: true }))
+  }, [replacementLines, generalQuery, generalFilter])
+
+  // Build chronological History entries (Ordered + Received) from state.acquisitions
+  const allHistoryEntries = useMemo<HistoryEntry[]>(() => {
+    const allLines = [...eventLines, ...replacementLines]
+    const findLineForOrder = (
+      acq: AcquisitionOrder,
+    ): ReplenishmentLine | undefined => {
+      const direct = allLines.find((l) =>
+        l.linkedOrders.some((o) => o.id === acq.id),
+      )
+      if (direct) return direct
+      if (acq.reportId) {
+        return allLines.find((l) => l.report?.id === acq.reportId)
+      }
+      return allLines.find(
+        (l) =>
+          l.assetId === acq.assetId &&
+          l.eventId === (acq.eventId || GENERAL_STOCKROOM_EVENT_ID),
+      )
     }
-    setAddOpen(false)
+
+    const entries: HistoryEntry[] = []
+    for (const acq of state.acquisitions) {
+      const matchedLine = findLineForOrder(acq)
+      const isGen = !acq.eventId || acq.eventId === GENERAL_STOCKROOM_EVENT_ID
+      const kind: "event" | "replacement" =
+        matchedLine?.kind ?? (isGen || acq.reportId ? "replacement" : "event")
+      const lineId =
+        matchedLine?.id ??
+        (acq.reportId
+          ? `replacement:${acq.reportId}`
+          : isGen
+            ? `acq:${acq.id}`
+            : `event:${acq.eventId}:${acq.assetId}`)
+      const orderReq =
+        !isGen && acq.eventId ? orderByEventId.get(acq.eventId) : undefined
+      const contextLabel = acq.reportId
+        ? (matchedLine?.eventTitle ?? "Replacement for damage report")
+        : isGen
+          ? GENERAL_STOCKROOM_EVENT_TITLE
+          : (orderReq?.eventTitle ?? acq.eventTitle ?? acq.eventId ?? "Event")
+      const lineStatus: LineStatus =
+        matchedLine?.status ??
+        (acq.status === "Received & Stocked" ? "Received" : "Ordered")
+
+      const ordDateKey = toManilaDateKey(acq.createdAt) ?? todayManila
+      const ordMs = Date.parse(acq.createdAt)
+      entries.push({
+        id: `ord-${acq.id}`,
+        lineId,
+        kind,
+        type: "Ordered",
+        orderId: acq.id,
+        timestamp: acq.createdAt,
+        timestampMs: Number.isNaN(ordMs) ? 0 : ordMs,
+        manilaDateKey: ordDateKey,
+        manilaMonthKey: ordDateKey.slice(0, 7),
+        manilaYear: ordDateKey.slice(0, 4),
+        assetId: acq.assetId,
+        assetCode: acq.assetCode,
+        assetName: acq.assetName,
+        quantity: acq.quantity,
+        supplierName: acq.supplierName,
+        eventId: isGen
+          ? GENERAL_STOCKROOM_EVENT_ID
+          : (acq.eventId ?? GENERAL_STOCKROOM_EVENT_ID),
+        contextLabel,
+        note: acq.notes ?? "",
+        lineStatus,
+        order: acq,
+      })
+
+      if (acq.receiptHistory && acq.receiptHistory.length > 0) {
+        for (const rcpt of acq.receiptHistory) {
+          const rDateKey = toManilaDateKey(rcpt.receivedAt) ?? todayManila
+          const rMs = Date.parse(rcpt.receivedAt)
+          entries.push({
+            id: `rcpt-${acq.id}-${rcpt.id}`,
+            lineId,
+            kind,
+            type: "Received",
+            orderId: acq.id,
+            timestamp: rcpt.receivedAt,
+            timestampMs: Number.isNaN(rMs) ? 0 : rMs + 1,
+            manilaDateKey: rDateKey,
+            manilaMonthKey: rDateKey.slice(0, 7),
+            manilaYear: rDateKey.slice(0, 4),
+            assetId: acq.assetId,
+            assetCode: acq.assetCode,
+            assetName: acq.assetName,
+            quantity: rcpt.qty,
+            supplierName: acq.supplierName,
+            eventId: isGen
+              ? GENERAL_STOCKROOM_EVENT_ID
+              : (acq.eventId ?? GENERAL_STOCKROOM_EVENT_ID),
+            contextLabel,
+            note: rcpt.notes ?? "",
+            lineStatus,
+            order: acq,
+          })
+        }
+      } else {
+        const legacyRec =
+          acq.receivedQty ??
+          (acq.status === "Received & Stocked" ? acq.quantity : 0)
+        if (legacyRec > 0) {
+          const ts = acq.receivedAt ?? acq.createdAt
+          const rDateKey = toManilaDateKey(ts) ?? todayManila
+          const rMs = Date.parse(ts)
+          entries.push({
+            id: `rcpt-legacy-${acq.id}`,
+            lineId,
+            kind,
+            type: "Received",
+            orderId: acq.id,
+            timestamp: ts,
+            timestampMs: Number.isNaN(rMs) ? 0 : rMs + 1,
+            manilaDateKey: rDateKey,
+            manilaMonthKey: rDateKey.slice(0, 7),
+            manilaYear: rDateKey.slice(0, 4),
+            assetId: acq.assetId,
+            assetCode: acq.assetCode,
+            assetName: acq.assetName,
+            quantity: legacyRec,
+            supplierName: acq.supplierName,
+            eventId: isGen
+              ? GENERAL_STOCKROOM_EVENT_ID
+              : (acq.eventId ?? GENERAL_STOCKROOM_EVENT_ID),
+            contextLabel,
+            note: acq.notes ?? "",
+            lineStatus,
+            order: acq,
+          })
+        }
+      }
+    }
+
+    entries.sort((a, b) => b.timestampMs - a.timestampMs)
+    return entries
+  }, [
+    state.acquisitions,
+    eventLines,
+    replacementLines,
+    orderByEventId,
+    todayManila,
+  ])
+
+  // Summary metrics matching the screenshot & v0 logic
+  const summary = useMemo(() => {
+    const allLines = [...eventLines, ...replacementLines]
+    const toOrderLines = allLines.filter((l) => l.stillToOrder > 0)
+    const overdueCount = toOrderLines.filter(
+      (l) => l.alertLevel === "Overdue",
+    ).length
+    const orderedLines = allLines.filter((l) => l.onTheWay > 0)
+    const receivedThisMonth = allHistoryEntries.filter(
+      (e) =>
+        e.type === "Received" &&
+        e.manilaMonthKey === currentMonthKey &&
+        e.manilaDateKey <= todayManila,
+    )
+    const receivedItemsCount = new Set(receivedThisMonth.map((e) => e.lineId))
+      .size
+    const receivedUnits = receivedThisMonth.reduce((s, e) => s + e.quantity, 0)
+    const eventCountShort = sortedEventGroups.filter(
+      (g) => g.unitsShort > 0,
+    ).length
+
+    return {
+      toOrderCount: toOrderLines.length,
+      toOrderUnits: toOrderLines.reduce((s, l) => s + l.stillToOrder, 0),
+      overdueCount,
+      orderedCount: orderedLines.length,
+      orderedUnits: orderedLines.reduce((s, l) => s + l.onTheWay, 0),
+      receivedItemsCount,
+      receivedUnits,
+      eventCountShort,
+    }
+  }, [
+    eventLines,
+    replacementLines,
+    allHistoryEntries,
+    currentMonthKey,
+    todayManila,
+    sortedEventGroups,
+  ])
+
+  const historyYears = useMemo(
+    () =>
+      Array.from(new Set(allHistoryEntries.map((e) => e.manilaYear)))
+        .sort()
+        .reverse(),
+    [allHistoryEntries],
+  )
+
+  const historyEventOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const o of state.orderRequests) {
+      map.set(o.eventId, o.eventTitle)
+    }
+    for (const e of allHistoryEntries) {
+      if (e.eventId !== GENERAL_STOCKROOM_EVENT_ID) {
+        map.set(e.eventId, e.contextLabel)
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+  }, [state.orderRequests, allHistoryEntries])
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase()
+    return allHistoryEntries.filter((entry) => {
+      if (
+        q &&
+        !`${entry.assetName} ${entry.assetCode} ${entry.contextLabel} ${entry.type} ${entry.supplierName} ${entry.note} ${entry.orderId}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      if (
+        historyMonth !== "All" &&
+        entry.manilaMonthKey.slice(5, 7) !== historyMonth
+      ) {
+        return false
+      }
+      if (historyYear !== "All" && entry.manilaYear !== historyYear) {
+        return false
+      }
+      if (historyType !== "All" && entry.type !== historyType) return false
+      if (historyEvent !== "All" && entry.eventId !== historyEvent) return false
+      if (historyLineFilter !== "All" && entry.lineId !== historyLineFilter) {
+        return false
+      }
+      if (
+        historyStatusFilter !== "All" &&
+        entry.lineStatus !== historyStatusFilter
+      ) {
+        return false
+      }
+      return true
+    })
+  }, [
+    allHistoryEntries,
+    historyQuery,
+    historyMonth,
+    historyYear,
+    historyType,
+    historyEvent,
+    historyLineFilter,
+    historyStatusFilter,
+  ])
+
+  const shownHistory = filteredHistory.slice(0, historyLimit)
+
+  const groupedHistory = useMemo(() => {
+    const map = new Map<string, HistoryEntry[]>()
+    for (const entry of shownHistory) {
+      const list = map.get(entry.manilaMonthKey) ?? []
+      list.push(entry)
+      map.set(entry.manilaMonthKey, list)
+    }
+    return Array.from(map.entries()).map(
+      ([monthKey, entries]) =>
+        [formatManilaMonthHeading(monthKey), entries] as const,
+    )
+  }, [shownHistory])
+
+  // Active drawer line (preserved during 300ms close animation)
+  const liveDrawerLine = activeLineId
+    ? (lineById.get(activeLineId) ?? null)
+    : null
+  if (liveDrawerLine) {
+    lastDrawerLineRef.current = liveDrawerLine
+  }
+  const drawerLine = liveDrawerLine ?? lastDrawerLineRef.current
+
+  function resolvePreferredVendorId(assetId: string): string {
+    const inv = invById.get(assetId)
+    if (
+      inv?.primaryVendorId &&
+      activeVendorOptions.some((o) => o.value === inv.primaryVendorId)
+    ) {
+      return inv.primaryVendorId
+    }
+    return activeVendorOptions[0]?.value ?? ""
   }
 
-  function openPrepareOrderModal(opts?: {
-    assetId?: string
-    deficitIds?: string[]
-    eventId?: string
-    qty?: number
-    unitCost?: number
-  }) {
-    const firstCandidate = consolidatedLines.find(
-      (c) => c.netToOrderQty > 0 && c.uncoveredDeficitIds.length > 0,
-    )
-    const targetAssetId =
-      opts?.assetId ??
-      firstCandidate?.assetId ??
-      state.inventory[0]?.assetId ??
-      ""
-    const matchingLine = consolidatedLines.find(
-      (c) => c.assetId === targetAssetId,
-    )
-    setOrderAssetId(targetAssetId)
-    setOrderDeficitIds(
-      opts?.deficitIds ?? matchingLine?.uncoveredDeficitIds ?? [],
-    )
-    setOrderEventId(opts?.eventId)
-    setOrderQty(
-      String(opts?.qty ?? matchingLine?.netToOrderQty ?? 1),
-    )
-    setOrderVendorId(activeVendorOptions[0]?.value ?? "")
-    setOrderUnitCost(opts?.unitCost !== undefined ? String(opts.unitCost) : "")
+  function openLineDrawer(line: ReplenishmentLine) {
+    lastDrawerLineRef.current = line
+    setActiveLineId(line.id)
+    setDrawerView(line.stillToOrder > 0 ? "order" : "receipt")
+    setOrderedFromVendorId(resolvePreferredVendorId(line.assetId))
+    setOrderQty(String(Math.max(1, line.stillToOrder || 1)))
+    setOrderNote("")
     setOrderError("")
-    setOrderOperationId(
+    setOrderOpId(
       `acq-op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     )
-    setOrderModalOpen(true)
-  }
 
-  function handlePlaceOrder(receiveImmediately: boolean) {
-    setOrderError("")
-    if (!orderVendorId) {
-      setOrderError("Select an active vendor before placing an order.")
-      return
+    const firstOpen = line.openOrders[0]
+    if (firstOpen) {
+      setReceiveOrderId(firstOpen.id)
+    } else {
+      setReceiveOrderId("")
     }
-    const res = createAcquisitionOrder({
-      operationId: orderOperationId || undefined,
-      assetId: orderAssetId,
-      deficitIds: orderDeficitIds,
-      eventId: orderEventId,
-      vendorId: orderVendorId,
-      supplierName: "",
-      quantity: Number(orderQty),
-      unitCost: orderUnitCost.trim() ? Number(orderUnitCost) : 0,
-      actorName: actor.name,
-      receiveImmediately,
-    })
-    if (!res.ok) {
-      setOrderError(res.error)
-      notifyMutationResult(notify, res)
-      return
-    }
-    notifyMutationResult(
-      notify,
-      res,
-      receiveImmediately
-        ? `Order ${res.order.id} received into inventory (+${res.order.quantity}).`
-        : `Order ${res.order.id} placed with ${res.order.supplierName}. Inventory updates upon confirmed receipt.`,
-    )
-    setOrderOperationId("")
-    setOrderModalOpen(false)
-  }
-
-  function openReceiptModal(acq: AcquisitionOrder) {
-    const rem = Math.max(1, acq.quantity - (acq.receivedQty ?? 0))
-    setReceiptTarget(acq)
-    setReceiptQty(String(rem))
-    setReceiptNotes("")
-    setReceiptError("")
+    setReceiveError("")
     setReceiptId(`rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+    setConfirmReceiveOpen(false)
   }
 
-  function handleConfirmReceipt(e: FormEvent) {
+  useEffect(() => {
+    if (!liveDrawerLine) return
+    if (liveDrawerLine.stillToOrder > 0) {
+      setOrderQty(String(liveDrawerLine.stillToOrder))
+    } else if (liveDrawerLine.onTheWay > 0) {
+      setDrawerView("receipt")
+    }
+    const existingOpen = liveDrawerLine.openOrders.find(
+      (o) => o.id === receiveOrderId,
+    )
+    const targetOpen = existingOpen ?? liveDrawerLine.openOrders[0]
+    if (targetOpen) {
+      if (!existingOpen) setReceiveOrderId(targetOpen.id)
+    } else {
+      setReceiveOrderId("")
+    }
+  }, [
+    liveDrawerLine?.id,
+    liveDrawerLine?.stillToOrder,
+    liveDrawerLine?.onTheWay,
+    liveDrawerLine?.openOrders.length,
+  ])
+
+  function closeLineDrawer() {
+    if (orderBusy || receiveBusy) return
+    setConfirmReceiveOpen(false)
+    setActiveLineId(null)
+  }
+
+  function handlePlaceOrder(e: FormEvent) {
     e.preventDefault()
-    if (!receiptTarget) return
-    setReceiptError("")
-    const res = receiveAcquisitionOrder(receiptTarget.id, {
-      receiveQty: Number(receiptQty),
-      receiptId: receiptId || undefined,
-      actorName: actor.name,
-      notes: receiptNotes,
-    })
-    if (!res.ok) {
-      setReceiptError(res.error)
-      notifyMutationResult(notify, res)
+    if (!liveDrawerLine || orderBusy) return
+    setOrderError("")
+
+    if (!orderedFromVendorId) {
+      setOrderError("Select an active supplier before placing an order.")
       return
     }
-    notifyMutationResult(
-      notify,
-      res,
-      res.alreadyReceived
-        ? `Order ${receiptTarget.id} was already fully received.`
-        : `Confirmed receipt of +${res.addedQty} × ${receiptTarget.assetName} (${res.status}).`,
-    )
-    setReceiptId("")
-    setReceiptTarget(null)
-  }
-
-  function openReconcileModal(acq: AcquisitionOrder) {
-    const gap = getAcquisitionReconciliationGap(state, acq)
-    setReconcileTarget(acq)
-    setReconcileDecision("already-posted")
-    setReconcileQty(String(Math.max(1, gap.unverifiedQty)))
-    setReconcileReason("")
-    setReconcileError("")
-  }
-
-  function handleConfirmReconcile(e: FormEvent) {
-    e.preventDefault()
-    if (!reconcileTarget) return
-    setReconcileError("")
-    const res = reconcileLegacyAcquisitionPosting(reconcileTarget.id, actor, {
-      decision: reconcileDecision,
-      qty: Number(reconcileQty),
-      reason: reconcileReason,
-    })
-    if (!res.ok) {
-      setReconcileError(res.error)
-      notifyMutationResult(notify, res)
+    const parsedQty = Number(orderQty)
+    if (
+      !Number.isFinite(parsedQty) ||
+      !Number.isInteger(parsedQty) ||
+      parsedQty < 1
+    ) {
+      setOrderError("Order quantity must be a whole number of at least 1.")
       return
     }
-    notifyMutationResult(
-      notify,
-      res,
-      reconcileDecision === "already-posted"
-        ? `Verified ${res.postedQty} × ${reconcileTarget.assetName} as already stocked.`
-        : `Posted ${res.postedQty} missing units of ${reconcileTarget.assetName} to inventory.`,
-    )
-    setReconcileTarget(null)
-  }
-
-  function buildCurrentExportTable(): {
-    title: string
-    filenameBase: string
-    headers: string[]
-    rows: (string | number | undefined)[][]
-  } {
-    if (view === "consolidated") {
-      return {
-        title: "Consolidated Replenishment Register",
-        filenameBase: "consolidated-replenishment-register",
-        headers: [
-          "Item Code",
-          "Item Name",
-          "Category",
-          "Sources",
-          "Available Stock",
-          "Total Shortage",
-          "Pending On Order",
-          "Net To Order",
-          "Est. Cost",
-          "Priority",
-        ],
-        rows: consolidatedLines.map((line) => [
-          line.assetCode,
-          line.assetName,
-          line.category,
-          line.sources.map((s) => `${s.eventTitle} (${s.shortageQty})`).join("; "),
-          line.availableStock,
-          line.totalShortageQty,
-          line.pendingOrderedQty,
-          line.netToOrderQty,
-          line.knownCostTotal !== null ? formatPhp(line.knownCostTotal) : "Unavailable",
-          line.highestUrgency,
-        ]),
-      }
-    }
-    if (view === "acquisitions") {
-      return {
-        title: "Warehouse Acquisitions & Receipts",
-        filenameBase: "replenishment-acquisitions-report",
-        headers: [
-          "Order ID",
-          "Event / Scope",
-          "Item Code",
-          "Item Name",
-          "Vendor",
-          "Received",
-          "Ordered",
-          "Total Cost",
-          "Status",
-        ],
-        rows: filteredAcquisitions.map((acq) => {
-          const rec =
-            acq.receivedQty ??
-            (acq.status === "Received & Stocked" ? acq.quantity : 0)
-          return [
-            acq.id,
-            acq.eventTitle ?? "General / Direct",
-            acq.assetCode,
-            acq.assetName,
-            acq.supplierName,
-            rec,
-            acq.quantity,
-            acq.unitCost > 0 ? formatPhp(acq.unitCost * acq.quantity) : "Unavailable",
-            acq.status,
-          ]
-        }),
-      }
-    }
-    return {
-      title: "Event-Bound & Stockroom Deficits",
-      filenameBase: "replenishment-deficits-report",
-      headers: [
-        "Deficit ID",
-        "Event",
-        "Item Code",
-        "Item Name",
-        "Category",
-        "Trigger Source",
-        "Available Stock",
-        "Required Qty",
-        "Shortage Qty",
-        "Est. Cost",
-        "Priority",
-        "Status",
-      ],
-      rows: filteredDeficits.map((d) => {
-        const inv = invById.get(d.assetId)
-        const avail = inv?.availableStock ?? 0
-        const req = d.requiredQty ?? d.shortageQty + avail
-        const cost =
-          d.unitCost !== undefined && d.unitCost > 0
-            ? formatPhp(d.shortageQty * d.unitCost)
-            : "Unavailable"
-        return [
-          d.id,
-          d.eventTitle,
-          d.assetCode,
-          d.assetName,
-          d.category,
-          d.triggerSource ?? "Event Allocation",
-          avail,
-          req,
-          d.shortageQty,
-          cost,
-          d.urgency,
-          deficitStatusLabel(d),
-        ]
-      }),
-    }
-  }
-
-  function exportCurrentScopeCsv() {
-    setExporting("csv")
-    try {
-      const table = buildCurrentExportTable()
-      downloadCsv(`${table.filenameBase}.csv`, table.headers, table.rows)
-    } finally {
-      setExporting(null)
-      setExportOpen(false)
-    }
-  }
-
-  async function exportCurrentScopePdf() {
-    if (typeof document === "undefined") return
-    setExporting("pdf")
-    try {
-      const { buildPdfFromJpegPages } = await import(
-        "../../event-manager/mood-board/board-export"
+    if (parsedQty > liveDrawerLine.stillToOrder) {
+      setOrderError(
+        `Cannot order ${parsedQty}; only ${liveDrawerLine.stillToOrder} unit(s) remain to order on this line.`,
       )
-      const table = buildCurrentExportTable()
-      const pageWidth = 1240
-      const pageHeight = 1754
-      const margin = 56
-      const rowsPerPage = 24
-      const totalPages = Math.max(1, Math.ceil(table.rows.length / rowsPerPage))
-      const pages = []
+      return
+    }
 
-      for (let p = 0; p < totalPages; p += 1) {
-        const canvas = document.createElement("canvas")
-        canvas.width = pageWidth
-        canvas.height = pageHeight
-        const ctx = canvas.getContext("2d")
-        if (!ctx) throw new Error("Canvas 2D context unavailable for PDF export.")
-
-        ctx.fillStyle = "#ffffff"
-        ctx.fillRect(0, 0, pageWidth, pageHeight)
-
-        // Header
-        ctx.fillStyle = "#18181b"
-        ctx.font = "bold 28px sans-serif"
-        ctx.fillText(`Lumière Warehouse — ${table.title}`, margin, margin + 28)
-
-        ctx.fillStyle = "#52525b"
-        ctx.font = "14px sans-serif"
-        const filterLabel = query.trim()
-          ? `Filter: "${query.trim()}"`
-          : "Filter: All records"
-        ctx.fillText(
-          `Generated: ${new Date().toLocaleString()}   |   ${filterLabel}   |   Page ${p + 1} of ${totalPages}`,
-          margin,
-          margin + 56,
-        )
-
-        // Summary strip on page 1
-        let y = margin + 92
-        if (p === 0) {
-          ctx.fillStyle = "#f4f4f5"
-          ctx.fillRect(margin, y, pageWidth - margin * 2, 48)
-          ctx.fillStyle = "#18181b"
-          ctx.font = "bold 15px sans-serif"
-          ctx.fillText(
-            `Open Deficits: ${summaryMetrics.openDeficits}    Critical: ${summaryMetrics.critical}    High Priority: ${summaryMetrics.high}    Order Candidates: ${summaryMetrics.orderCandidates}`,
-            margin + 18,
-            y + 30,
-          )
-          y += 72
-        }
-
-        // Table headers (compact subset for clean horizontal fit)
-        const colCount = Math.min(table.headers.length, 8)
-        const usableW = pageWidth - margin * 2
-        const colW = usableW / colCount
-        ctx.fillStyle = "#27272a"
-        ctx.fillRect(margin, y, usableW, 38)
-        ctx.fillStyle = "#ffffff"
-        ctx.font = "bold 12px sans-serif"
-        for (let c = 0; c < colCount; c += 1) {
-          ctx.fillText(
-            String(table.headers[c]).slice(0, 18),
-            margin + c * colW + 8,
-            y + 24,
-          )
-        }
-        y += 38
-
-        const slice = table.rows.slice(p * rowsPerPage, (p + 1) * rowsPerPage)
-        slice.forEach((row, idx) => {
-          if (idx % 2 === 1) {
-            ctx.fillStyle = "#fafafa"
-            ctx.fillRect(margin, y, usableW, 52)
-          }
-          ctx.strokeStyle = "#e4e4e7"
-          ctx.beginPath()
-          ctx.moveTo(margin, y + 52)
-          ctx.lineTo(pageWidth - margin, y + 52)
-          ctx.stroke()
-
-          ctx.fillStyle = "#18181b"
-          ctx.font = "12px sans-serif"
-          for (let c = 0; c < colCount; c += 1) {
-            const raw = String(row[c] ?? "—")
-            const clipped = raw.length > 22 ? `${raw.slice(0, 20)}…` : raw
-            ctx.fillText(clipped, margin + c * colW + 8, y + 31)
-          }
-          y += 52
-        })
-
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.92)
-        const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1)
-        const bin = atob(base64)
-        const bytes = new Uint8Array(bin.length)
-        for (let i = 0; i < bin.length; i += 1) {
-          bytes[i] = bin.charCodeAt(i)
-        }
-        pages.push({
-          jpegBytes: bytes,
-          pixelWidth: pageWidth,
-          pixelHeight: pageHeight,
-          pageWidthPt: 595.28,
-          pageHeightPt: 841.89,
-        })
-      }
-
-      const pdfBytes = buildPdfFromJpegPages(pages)
-      const blob = new Blob([pdfBytes as unknown as BlobPart], {
-        type: "application/pdf",
+    setOrderBusy(true)
+    try {
+      const res = createAcquisitionOrder({
+        operationId: orderOpId || undefined,
+        deficitIds: liveDrawerLine.deficit ? [liveDrawerLine.deficit.id] : [],
+        reportId: liveDrawerLine.report?.id,
+        eventId: liveDrawerLine.eventId,
+        vendorId: orderedFromVendorId,
+        assetId: liveDrawerLine.assetId,
+        supplierName: "",
+        quantity: parsedQty,
+        unitCost: 0,
+        actorName: actor.name,
+        receiveImmediately: false,
+        notes: orderNote,
       })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `${table.filenameBase}.pdf`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Could not generate PDF export.")
+      if (!res.ok) {
+        setOrderError(res.error)
+        notifyMutationResult(notify, res)
+        return
+      }
+      notifyMutationResult(
+        notify,
+        res,
+        `${parsedQty} ${liveDrawerLine.assetName} ordered from ${res.order.supplierName}.`,
+      )
+      setOrderNote("")
+      setOrderOpId(
+        `acq-op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      )
     } finally {
-      setExporting(null)
-      setExportOpen(false)
+      setOrderBusy(false)
     }
   }
 
-  function exportDeficitsCsv(filename: string, items: DeficitQueueEntry[]) {
-    downloadCsv(
-      filename,
-      [
-        "Deficit ID",
-        "Event",
-        "Item Code",
-        "Item Name",
-        "Category",
-        "Trigger Source",
-        "Available Stock",
-        "Required Qty",
-        "Shortage Qty",
-        "Est. Cost",
-        "Priority",
-        "Status",
-      ],
-      items.map((d) => {
-        const inv = invById.get(d.assetId)
-        const avail = inv?.availableStock ?? 0
-        const req = d.requiredQty ?? d.shortageQty + avail
-        const cost =
-          d.unitCost !== undefined && d.unitCost > 0
-            ? d.shortageQty * d.unitCost
-            : "Unavailable"
-        return [
-          d.id,
-          d.eventTitle,
-          d.assetCode,
-          d.assetName,
-          d.category,
-          d.triggerSource ?? "Event Allocation",
-          avail,
-          req,
-          d.shortageQty,
-          cost,
-          d.urgency,
-          deficitStatusLabel(d),
-        ]
-      }),
-    )
-  }
-
-  function renderDeficitRow(d: DeficitQueueEntry) {
-    const inv = invById.get(d.assetId)
-    const avail = inv?.availableStock ?? 0
-    const req = d.requiredQty ?? avail + d.shortageQty
-    const ratio = req > 0 ? Math.min(100, Math.round((avail / req) * 100)) : 0
-    const hasCost = d.unitCost !== undefined && d.unitCost > 0
-    const rowCost = hasCost ? d.shortageQty * (d.unitCost ?? 0) : null
-
+  const selectedReceiveOrder = useMemo(() => {
+    if (!drawerLine) return null
     return (
-      <tr key={d.id} className="hover:bg-fg/[0.02]">
-        <td className="px-4 py-3 align-top">
-          <div className="font-semibold text-foreground">{d.assetName}</div>
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
-            {d.category} · {d.assetCode}
-          </div>
-        </td>
-        <td className="px-4 py-3 align-top">
-          <Badge tone="neutral">{d.triggerSource ?? "Event Allocation"}</Badge>
-        </td>
-        <td className="px-4 py-3 align-top min-w-[190px]">
-          <div className="flex items-center gap-2">
-            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-fg/[0.1]">
-              <div
-                className={cx(
-                  "h-full rounded-full",
-                  avail === 0 ? "bg-red-500" : "bg-accent",
-                )}
-                style={{ width: `${ratio}%` }}
-              />
-            </div>
-            <span className="font-mono text-xs text-foreground">
-              {avail}/{req}
-            </span>
-          </div>
-          <div className="mt-1 text-[11px] text-muted-foreground">
-            Avail: {avail} · Req: {req} ·{" "}
-            <span className="font-semibold text-red-500">
-              Shortage: {d.shortageQty}
-            </span>
-          </div>
-        </td>
-        <td className="px-4 py-3 align-top font-mono text-xs text-foreground">
-          {rowCost !== null ? formatPhp(rowCost) : (
-            <span className="text-muted-foreground">Cost unavailable</span>
-          )}
-        </td>
-        <td className="px-4 py-3 align-top">
-          <Badge tone={urgencyTone(d.urgency)}>{d.urgency}</Badge>
-        </td>
-        <td className="px-4 py-3 align-top">
-          <Badge tone={deficitStatusTone(d)}>{deficitStatusLabel(d)}</Badge>
-        </td>
-        <td className="px-4 py-3 align-top text-right">
-          <div className="inline-flex justify-end">
-            <RowMenu
-              label={`Actions for ${d.assetName}`}
-              menuClassName="w-52 text-left"
-              items={[
-                ...(d.status === "Open"
-                  ? [{
-                    label: `Prepare Order (${d.shortageQty})`,
-                    icon: ShoppingCart,
-                    onClick: () => openPrepareOrderModal({
-                      assetId: d.assetId,
-                      deficitIds: [d.id],
-                      eventId: d.eventId,
-                      qty: d.shortageQty,
-                      unitCost: d.unitCost,
-                    }),
-                  }]
-                  : []),
-                ...(["Critical", "High", "Standard"] as Urgency[]).map((u) => ({
-                  label: `Mark Priority: ${u}`,
-                  icon: Flag,
-                  onClick: () => {
-                    const res = updateDeficitUrgency(actor, d.id, u)
-                    notifyMutationResult(notify, res, `Updated priority to ${u}.`)
-                  },
-                })),
-                ...(onNavigate && !d.isGeneralStockroom && d.eventId !== GENERAL_STOCKROOM_EVENT_ID
-                  ? [{
-                    label: "Open Source Event",
-                    icon: ArrowUpRight,
-                    onClick: () => onNavigate("module-events", {
-                      eventId: d.eventId,
-                      subView: "orders",
-                    }),
-                  }]
-                  : []),
-              ]}
-            />
-          </div>
-        </td>
-      </tr>
+      drawerLine.openOrders.find((o) => o.id === receiveOrderId) ??
+      drawerLine.openOrders[0] ??
+      null
     )
+  }, [drawerLine, receiveOrderId])
+
+  const selectedReceiveRemaining = selectedReceiveOrder
+    ? Math.max(
+      0,
+      selectedReceiveOrder.quantity - (selectedReceiveOrder.receivedQty ?? 0),
+    )
+    : 0
+
+  function formatOpenOrderOptionLabel(
+    ord: AcquisitionOrder,
+    idx: number,
+  ): string {
+    const rem = Math.max(0, ord.quantity - (ord.receivedQty ?? 0))
+    const refLabel = ord.poNumber?.trim()
+      ? ord.poNumber.trim()
+      : `Order #${idx + 1} · ${formatManilaDateShort(toManilaDateKey(ord.createdAt))}`
+    return `${refLabel} · ${ord.supplierName} (${rem} remaining)`
   }
+
+  function handleOpenConfirmReceipt(e: FormEvent) {
+    e.preventDefault()
+    if (!selectedReceiveOrder || receiveBusy) return
+    setReceiveError("")
+    if (selectedReceiveRemaining < 1) {
+      setReceiveError("No outstanding units remain on this order.")
+      return
+    }
+    if (!receiptId) {
+      setReceiptId(
+        `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      )
+    }
+    setConfirmReceiveOpen(true)
+  }
+
+  function handleConfirmReceipt() {
+    if (!selectedReceiveOrder || receiveBusy || selectedReceiveRemaining < 1) {
+      return
+    }
+    setReceiveBusy(true)
+    setReceiveError("")
+    try {
+      const beforeStock =
+        invById.get(selectedReceiveOrder.assetId)?.availableStock ?? 0
+      const res = receiveAcquisitionOrder(selectedReceiveOrder.id, {
+        receiveQty: selectedReceiveRemaining,
+        receiptId: receiptId || undefined,
+        actorName: actor.name,
+      })
+      if (!res.ok) {
+        setReceiveError(res.error)
+        setConfirmReceiveOpen(false)
+        notifyMutationResult(notify, res)
+        return
+      }
+      notifyMutationResult(
+        notify,
+        res,
+        res.alreadyReceived
+          ? `${selectedReceiveOrder.assetName} was already received.`
+          : `${selectedReceiveOrder.assetName}: in stock ${beforeStock} → ${beforeStock + res.addedQty}.`,
+      )
+      setConfirmReceiveOpen(false)
+      setReceiptId(
+        `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      )
+    } finally {
+      setReceiveBusy(false)
+    }
+  }
+
+  function selectSummaryStatus(status: LineStatus) {
+    if (tab === "events") {
+      setEventFilter((cur) => (cur === status ? "All" : status))
+    } else if (tab === "general") {
+      setGeneralFilter((cur) => (cur === status ? "All" : status))
+    } else {
+      setHistoryStatusFilter((cur) => (cur === status ? "All" : status))
+    }
+  }
+
+  function exportFilteredHistory(print = false) {
+    const headers = [
+      "Date and time (GMT+8)",
+      "Item",
+      "Event / Context",
+      "Type",
+      "Quantity",
+      "Supplier",
+      "Status",
+      "Note",
+    ]
+    const rows = filteredHistory.map((entry) => [
+      formatManilaStamp(entry.timestamp),
+      entry.assetName,
+      entry.contextLabel,
+      entry.type,
+      entry.quantity,
+      entry.supplierName || "Not specified",
+      entry.lineStatus,
+      entry.note || "—",
+    ])
+
+    if (print) {
+      const win = window.open("", "_blank")
+      if (!win) {
+        notify("Allow pop-ups to open the print view.")
+        return
+      }
+      const body = rows
+        .map(
+          (r) =>
+            `<tr>${r.map((cell) => `<td>${escapeHtml(String(cell ?? ""))}</td>`).join("")}</tr>`,
+        )
+        .join("")
+      win.document.write(
+        `<html><head><title>LUMIÈRE · Replenishment history</title><style>body{font:12px Arial,sans-serif;padding:28px;color:#222}h1{font:24px Georgia,serif}table{border-collapse:collapse;width:100%;margin-top:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f3f4f6}</style></head><body><h1>LUMIÈRE · Replenishment history</h1><p>${rows.length} entries</p><table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`,
+      )
+      win.document.close()
+      return
+    }
+
+    downloadCsv(`replenishment-history-${todayManila}.csv`, headers, rows)
+    notify("History report downloaded.")
+  }
+
+  const tabsConfig: {
+    key: ReplenishmentTab
+    label: string
+    count?: number
+  }[] = [
+      {
+        key: "events",
+        label: "Events",
+        ...(summary.eventCountShort > 0
+          ? { count: summary.eventCountShort }
+          : {}),
+      },
+      { key: "general", label: "General" },
+      { key: "history", label: "History" },
+    ]
+
+  function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const i = tabsConfig.findIndex((t) => t.key === tab)
+    const next =
+      e.key === "ArrowRight"
+        ? (i + 1) % tabsConfig.length
+        : e.key === "ArrowLeft"
+          ? (i - 1 + tabsConfig.length) % tabsConfig.length
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? tabsConfig.length - 1
+              : -1
+    if (next < 0) return
+    e.preventDefault()
+    const nextKey = tabsConfig[next].key
+    setTab(nextKey)
+    document.getElementById(`rep-tab-${nextKey}`)?.focus()
+  }
+
+  const toOrderActive =
+    (tab === "events" && eventFilter === "To order") ||
+    (tab === "general" && generalFilter === "To order") ||
+    (tab === "history" && historyStatusFilter === "To order")
+  const orderedActive =
+    (tab === "events" && eventFilter === "Ordered") ||
+    (tab === "general" && generalFilter === "Ordered") ||
+    (tab === "history" && historyStatusFilter === "Ordered")
+  const receivedActive =
+    (tab === "events" && eventFilter === "Received") ||
+    (tab === "general" && generalFilter === "Received") ||
+    (tab === "history" && historyStatusFilter === "Received")
+
+  const drawerUpdates = useMemo(() => {
+    if (!drawerLine) return []
+    return allHistoryEntries.filter((e) => e.lineId === drawerLine.id)
+  }, [allHistoryEntries, drawerLine])
 
   return (
     <div className="space-y-5">
       <PageHeader
         crumbs={["Dashboard", "Replenishment"]}
         title="Replenishment"
-        subtitle="Automated deficit detection, inventory replenishment alerts, and order preparation."
+        subtitle="Track stock for upcoming events and general inventory."
+        actions={
+          <Button
+            type="button"
+            icon={ArrowDownToLine}
+            onClick={() => setExportOpen(true)}
+          >
+            Export Report
+          </Button>
+        }
       />
 
-      {/* Top Controls */}
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-card p-1">
-          {(
-            [
-              {
-                key: "deficits" as SubView,
-                label: `Event-Bound Deficits (${eventGroups.length} Events)`,
-              },
-              {
-                key: "consolidated" as SubView,
-                label: `Consolidated Register (${consolidatedLines.length} Lines)`,
-              },
-              {
-                key: "acquisitions" as SubView,
-                label: `Acquisitions (${state.acquisitions.length})`,
-              },
-            ]
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setView(tab.key)}
-              className={cx(
-                "rounded-md px-3 py-1.5 text-xs font-semibold uppercase tracking-wide transition-colors",
-                view === tab.key
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+      {/* Three Summary Cards matching screenshot hierarchy */}
+      <section
+        aria-label="Replenishment summary"
+        className="dashboard-surfaces"
+      >
+        <StatCards
+          key={`${summarySession()?.accountId ?? 0}-warehouse-replenishment-summary`}
+          userId={summarySession()?.accountId ?? 0}
+          groupId="warehouse-replenishment-summary"
+          gridCols="grid grid-cols-1 gap-4 md:grid-cols-3"
+          data={[
+            {
+              id: "to-order",
+              title: "To order",
+              value: summary.toOrderCount,
+              icon: AlertTriangle,
+            },
+            {
+              id: "ordered",
+              title: "Ordered",
+              value: summary.orderedCount,
+              icon: Truck,
+            },
+            {
+              id: "received-this-month",
+              title: "Received this month",
+              value: summary.receivedItemsCount,
+              icon: PackageCheck,
+            },
+          ]}
+          renderCard={(card, handle) => {
+            const config =
+              card.id === "to-order"
+                ? {
+                  active: toOrderActive,
+                  status: "To order" as const,
+                  tooltip: `${summary.toOrderUnits} units to order`,
+                  title: "To order",
+                  count: summary.toOrderCount,
+                  valueClassName: "text-amber-600 dark:text-amber-300",
+                  description:
+                    summary.overdueCount > 0
+                      ? `${summary.overdueCount} overdue · Waiting for you to order`
+                      : "Waiting for you to order",
+                }
+                : card.id === "ordered"
+                  ? {
+                    active: orderedActive,
+                    status: "Ordered" as const,
+                    tooltip: `${summary.orderedUnits} units on order`,
+                    title: "Ordered",
+                    count: summary.orderedCount,
+                    valueClassName: "text-sky-600 dark:text-sky-300",
+                    description: "Waiting for suppliers to deliver",
+                  }
+                  : {
+                    active: receivedActive,
+                    status: "Received" as const,
+                    tooltip: `${summary.receivedUnits} units received this month`,
+                    title: "Received this month",
+                    count: summary.receivedItemsCount,
+                    valueClassName: "text-emerald-600 dark:text-emerald-300",
+                    description: "Delivered and added to stock",
+                  }
+            return (
+              <Card
+                className={cx(
+                  "relative h-full overflow-hidden transition-colors",
+                  config.active && "ring-2 ring-ring",
+                )}
+              >
+                <Tooltip content={config.tooltip}>
+                  <button
+                    type="button"
+                    aria-pressed={config.active}
+                    onClick={() => selectSummaryStatus(config.status)}
+                    className="flex h-full w-full cursor-pointer flex-col justify-between gap-3 p-5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <span className="pr-8 text-[12px] font-medium text-muted-foreground">
+                      {config.title}
+                    </span>
+                    <strong
+                      className={cx(
+                        "text-2xl font-semibold tabular-nums",
+                        config.valueClassName,
+                      )}
+                    >
+                      {config.count} {config.count === 1 ? "item" : "items"}
+                    </strong>
+                    <small className="text-xs text-muted-foreground">
+                      {config.description}
+                    </small>
+                  </button>
+                </Tooltip>
+                <div className="absolute right-3 top-3 z-10">{handle}</div>
+              </Card>
+            )
+          }}
+        />
+      </section>
+
+      {/* Single Panel containing Events, General, and History */}
+      <div className="dashboard-surfaces">
+        <Card className="overflow-hidden">
+          {/* Underline Tabs Header */}
+          <div
+            role="tablist"
+            aria-label="Replenishment views"
+            onKeyDown={onTabKeyDown}
+            className="flex items-stretch gap-5 border-b border-line px-4 sm:px-5"
+          >
+            {tabsConfig.map((t) => {
+              const active = tab === t.key
+              return (
+                <button
+                  key={t.key}
+                  id={`rep-tab-${t.key}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={`rep-panel-${t.key}`}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => setTab(t.key)}
+                  className={cx(
+                    "relative inline-flex min-h-[46px] cursor-pointer items-center gap-2 border-b-2 px-1 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                    active
+                      ? "border-foreground text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{t.label}</span>
+                  {t.count !== undefined && (
+                    <span className="inline-grid min-w-[20px] h-5 place-items-center rounded-full bg-warning/15 px-1.5 text-[11px] font-semibold tabular-nums text-warning">
+                      {t.count}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* ================================================================
+            TAB 1: EVENTS
+           ================================================================ */}
+          {tab === "events" && (
+            <div
+              id="rep-panel-events"
+              role="tabpanel"
+              aria-labelledby="rep-tab-events"
+              className="space-y-4 p-4 sm:p-5"
             >
-              {tab.label}
-            </button>
-          ))}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="search-control w-full sm:max-w-xs">
+                  <Input
+                    icon={Search}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search events or items"
+                    aria-label="Search upcoming events"
+                  />
+                </div>
+                <div
+                  role="group"
+                  aria-label="Filter events"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(["All", "To order", "Ordered", "Received"] as const).map(
+                    (value) => {
+                      const selected = eventFilter === value
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setEventFilter(value)}
+                          className={cx(
+                            "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            selected
+                              ? "border-foreground/50 bg-fg/[0.1] text-foreground"
+                              : "border-line bg-transparent text-muted-foreground hover:bg-fg/[0.04] hover:text-foreground",
+                          )}
+                        >
+                          {value}
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+              </div>
+
+              {filteredEvents.length === 0 ? (
+                <EmptyPanel
+                  title="No upcoming events found"
+                  text="Try another search or change the status filter."
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {(eventFilter === "Received"
+                    ? completedEvents
+                    : activeEvents
+                  ).map((entry) => (
+                    <EventRowCard
+                      key={entry.eventId}
+                      entry={entry}
+                      expanded={expandedEvents.includes(entry.eventId)}
+                      onToggle={() =>
+                        setExpandedEvents((cur) =>
+                          cur.includes(entry.eventId)
+                            ? cur.filter((id) => id !== entry.eventId)
+                            : [...cur, entry.eventId],
+                        )
+                      }
+                      lines={sortLines(entry.lines)}
+                      onLog={openLineDrawer}
+                      onOpenReport={
+                        onNavigate
+                          ? (report) =>
+                            onNavigate("module-damage-missing-reports", {
+                              eventId: report.eventId,
+                              reportId: report.id,
+                            })
+                          : undefined
+                      }
+                    />
+                  ))}
+
+                  {eventFilter === "All" && completedEvents.length > 0 && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        aria-expanded={completeExpanded}
+                        onClick={() => setCompleteExpanded((v) => !v)}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-1 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                      >
+                        {completeExpanded ? (
+                          <ChevronDown size={15} aria-hidden="true" />
+                        ) : (
+                          <ChevronRight size={15} aria-hidden="true" />
+                        )}
+                        <span>Received ({completedEvents.length})</span>
+                      </button>
+
+                      {completeExpanded && (
+                        <div className="mt-2 space-y-2.5">
+                          {completedEvents.map((entry) => (
+                            <EventRowCard
+                              key={entry.eventId}
+                              entry={entry}
+                              expanded={expandedEvents.includes(entry.eventId)}
+                              onToggle={() =>
+                                setExpandedEvents((cur) =>
+                                  cur.includes(entry.eventId)
+                                    ? cur.filter((id) => id !== entry.eventId)
+                                    : [...cur, entry.eventId],
+                                )
+                              }
+                              lines={sortLines(entry.lines)}
+                              onLog={openLineDrawer}
+                              onOpenReport={
+                                onNavigate
+                                  ? (report) =>
+                                    onNavigate(
+                                      "module-damage-missing-reports",
+                                      {
+                                        eventId: report.eventId,
+                                        reportId: report.id,
+                                      },
+                                    )
+                                  : undefined
+                              }
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================================================================
+            TAB 2: GENERAL (Damaged & Missing Replacements)
+           ================================================================ */}
+          {tab === "general" && (
+            <div
+              id="rep-panel-general"
+              role="tabpanel"
+              aria-labelledby="rep-tab-general"
+              className="space-y-4 p-4 sm:p-5"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="search-control w-full sm:max-w-xs">
+                  <Input
+                    icon={Search}
+                    value={generalQuery}
+                    onChange={(e) => setGeneralQuery(e.target.value)}
+                    placeholder="Search items or reports"
+                    aria-label="Search general replacement lines"
+                  />
+                </div>
+                <div
+                  role="group"
+                  aria-label="Filter general stock lines"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(["All", "To order", "Ordered", "Received"] as const).map(
+                    (value) => {
+                      const selected = generalFilter === value
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setGeneralFilter(value)}
+                          className={cx(
+                            "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            selected
+                              ? "border-foreground/50 bg-fg/[0.1] text-foreground"
+                              : "border-line bg-transparent text-muted-foreground hover:bg-fg/[0.04] hover:text-foreground",
+                          )}
+                        >
+                          {value}
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <h2 className="text-base font-semibold text-foreground">
+                  Damaged and missing replacements
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Validated reports waiting for replacement units
+                </p>
+              </div>
+
+              {filteredGeneralLines.length > 0 ? (
+                <StockLinesTable
+                  lines={filteredGeneralLines}
+                  onLog={openLineDrawer}
+                  onOpenReport={
+                    onNavigate
+                      ? (report) =>
+                        onNavigate("module-damage-missing-reports", {
+                          eventId: report.eventId,
+                          reportId: report.id,
+                        })
+                      : undefined
+                  }
+                />
+              ) : (
+                <EmptyPanel
+                  title="No replacement requests"
+                  text="Validated damage and missing reports appear here."
+                />
+              )}
+            </div>
+          )}
+
+          {/* ================================================================
+            TAB 3: HISTORY
+           ================================================================ */}
+          {tab === "history" && (
+            <div
+              id="rep-panel-history"
+              role="tabpanel"
+              aria-labelledby="rep-tab-history"
+              className="space-y-4 p-4 sm:p-5"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1.5fr_repeat(4,minmax(120px,1fr))]">
+                <div className="flex flex-col justify-end">
+                  <div className="search-control">
+                    <Input
+                      icon={Search}
+                      value={historyQuery}
+                      onChange={(e) => {
+                        setHistoryQuery(e.target.value)
+                        setHistoryLimit(25)
+                      }}
+                      placeholder="Search item, supplier, event or note"
+                      aria-label="Search replenishment history"
+                    />
+                  </div>
+                </div>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-muted-foreground">
+                    Month
+                  </span>
+                  <SelectField
+                    label="Month"
+                    value={historyMonth}
+                    onChange={(v) => {
+                      setHistoryMonth(v)
+                      setHistoryLimit(25)
+                    }}
+                  >
+                    <option value="All">All months</option>
+                    {Array.from({ length: 12 }, (_, idx) =>
+                      String(idx + 1).padStart(2, "0"),
+                    ).map((m) => (
+                      <option key={m} value={m}>
+                        {new Intl.DateTimeFormat("en-US", {
+                          month: "long",
+                          timeZone: "UTC",
+                        }).format(new Date(`2026-${m}-01T12:00:00Z`))}
+                      </option>
+                    ))}
+                  </SelectField>
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-muted-foreground">
+                    Year
+                  </span>
+                  <SelectField
+                    label="Year"
+                    value={historyYear}
+                    onChange={(v) => {
+                      setHistoryYear(v)
+                      setHistoryLimit(25)
+                    }}
+                  >
+                    <option value="All">All years</option>
+                    {historyYears.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </SelectField>
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-muted-foreground">
+                    Type
+                  </span>
+                  <SelectField
+                    label="Type"
+                    value={historyType}
+                    onChange={(v) => {
+                      setHistoryType(v as HistoryTypeFilter)
+                      setHistoryLimit(25)
+                    }}
+                  >
+                    <option value="All">All</option>
+                    <option value="Ordered">Ordered</option>
+                    <option value="Received">Received</option>
+                  </SelectField>
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-muted-foreground">
+                    Event
+                  </span>
+                  <SelectField
+                    label="Event"
+                    value={historyEvent}
+                    onChange={(v) => {
+                      setHistoryEvent(v)
+                      setHistoryLimit(25)
+                    }}
+                  >
+                    <option value="All">All events</option>
+                    <option value={GENERAL_STOCKROOM_EVENT_ID}>
+                      {GENERAL_STOCKROOM_EVENT_TITLE}
+                    </option>
+                    {historyEventOptions.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.name}
+                      </option>
+                    ))}
+                  </SelectField>
+                </label>
+              </div>
+
+              {historyLineFilter !== "All" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.03] px-3 py-2 text-xs text-muted-foreground">
+                  <span>
+                    Showing full history for{" "}
+                    <strong className="text-foreground">
+                      {lineById.get(historyLineFilter)?.assetName ??
+                        "selected line"}
+                    </strong>
+                    .
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryLineFilter("All")}
+                    className="cursor-pointer font-semibold text-foreground hover:underline"
+                  >
+                    Clear line filter
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {filteredHistory.length}{" "}
+                  {filteredHistory.length === 1 ? "entry" : "entries"}
+                </span>
+                <div
+                  role="group"
+                  aria-label="Filter history status"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(["All", "To order", "Ordered", "Received"] as const).map(
+                    (value) => {
+                      const selected = historyStatusFilter === value
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setHistoryStatusFilter(value)}
+                          className={cx(
+                            "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            selected
+                              ? "border-foreground/50 bg-fg/[0.1] text-foreground"
+                              : "border-line bg-transparent text-muted-foreground hover:bg-fg/[0.04] hover:text-foreground",
+                          )}
+                        >
+                          {value}
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+              </div>
+
+              {shownHistory.length > 0 ? (
+                <div className="space-y-5">
+                  {groupedHistory.map(([monthHeading, rows]) => (
+                    <section key={monthHeading} className="space-y-2">
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {monthHeading}
+                      </h3>
+                      <div className="overflow-x-auto">
+                        <div className="divide-y divide-line border-t border-line">
+                          <div
+                            aria-hidden="true"
+                            className="hidden bg-fg/[0.04] py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground sm:grid sm:grid-cols-[155px_minmax(130px,1fr)_minmax(140px,1.2fr)_98px_80px_minmax(120px,1fr)_minmax(120px,1.4fr)] sm:items-center sm:gap-3"
+                          >
+                            <span className="pl-3">Date &amp; Time</span>
+                            <span>Item</span>
+                            <span>Context</span>
+                            <span className="pl-2">Status</span>
+                            <span>Quantity</span>
+                            <span>Supplier</span>
+                            <span>Note</span>
+                          </div>
+                          {rows.map((entry) => (
+                            <article
+                              key={entry.id}
+                              className="grid grid-cols-1 gap-2 py-3 text-xs sm:grid-cols-[155px_minmax(130px,1fr)_minmax(140px,1.2fr)_98px_80px_minmax(120px,1fr)_minmax(120px,1.4fr)] sm:items-center sm:gap-3"
+                            >
+                              <time
+                                dateTime={entry.timestamp}
+                                className="pl-3 tabular-nums text-muted-foreground"
+                              >
+                                {formatManilaStamp(entry.timestamp)}
+                              </time>
+                              <strong className="break-words font-semibold text-foreground">
+                                {entry.assetName}
+                              </strong>
+                              <Tooltip
+                                content={entry.contextLabel}
+                                onlyWhenTruncated
+                              >
+                                <span
+                                  tabIndex={0}
+                                  className="block truncate rounded-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {entry.contextLabel}
+                                </span>
+                              </Tooltip>
+                              <div className="sm:pl-2">
+                                <Badge
+                                  tone={
+                                    entry.type === "Received"
+                                      ? "success"
+                                      : "info"
+                                  }
+                                >
+                                  {entry.type}
+                                </Badge>
+                              </div>
+                              <span className="tabular-nums text-foreground">
+                                {entry.quantity} units
+                              </span>
+                              <span className="break-words text-muted-foreground">
+                                {entry.supplierName || "—"}
+                              </span>
+                              <span className="break-words text-muted-foreground">
+                                {entry.note || "—"}
+                              </span>
+                            </article>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+                  ))}
+                  {shownHistory.length < filteredHistory.length && (
+                    <div className="flex justify-center pt-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setHistoryLimit((v) => v + 25)}
+                      >
+                        Load more
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <EmptyPanel
+                  title="No history found"
+                  text="Ordered and received entries matching these filters will appear here."
+                />
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* ================================================================
+          V0-STYLE STATUS / ORDER / RECEIPT DRAWER
+         ================================================================ */}
+      <Drawer
+        open={Boolean(activeLineId && drawerLine)}
+        collapseSidebar={false}
+        onClose={closeLineDrawer}
+        eyebrow={
+          drawerLine
+            ? `STATUS · ${drawerLine.kind === "replacement" ? "REPLACEMENT" : "EVENT"
+            }`
+            : undefined
+        }
+        title={drawerLine?.assetName ?? "Replenishment line"}
+        subtitle={
+          drawerLine
+            ? drawerLine.kind === "replacement"
+              ? drawerLine.eventTitle
+              : drawerLine.eventTitle
+            : undefined
+        }
+        headerClassName="pb-3"
+        bodyClassName="pt-0 pb-5"
+      >
+        {drawerLine && (
+          <div className="space-y-5 border-t border-line pt-4 text-[13px]">
+            <p className="leading-relaxed text-muted-foreground">
+              {drawerLine.kind === "event"
+                ? `${drawerLine.eventTitle} needs ${drawerLine.needed} units of ${drawerLine.assetName}. ${drawerLine.inStock} are in stock, so ${drawerLine.missing} are missing. ${drawerLine.totalOrderedQty} have been ordered.`
+                : `Replacement for damage/missing report needs ${drawerLine.needed} units of ${drawerLine.assetName}. ${drawerLine.inStock} are in stock, so ${drawerLine.missing} are missing. ${drawerLine.totalOrderedQty} have been ordered.`}
+            </p>
+
+            {/* Needed / In stock / Missing metric tiles */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+                <div className="text-[11px] text-muted-foreground">Needed</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                  {drawerLine.needed}
+                </div>
+              </div>
+              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  In stock
+                </div>
+                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                  {drawerLine.inStock}
+                </div>
+              </div>
+              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+                <div className="text-[11px] text-muted-foreground">Missing</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                  {drawerLine.missing}
+                </div>
+              </div>
+            </div>
+
+            {/* 3-Step Stepper: To order -> Ordered -> Received */}
+            <ol
+              aria-label={`Status progress: ${drawerLine.status}`}
+              className="grid grid-cols-3 gap-2 text-center text-xs"
+            >
+              {(["To order", "Ordered", "Received"] as const).map(
+                (label, idx) => {
+                  const step =
+                    drawerLine.status === "To order"
+                      ? 0
+                      : drawerLine.status === "Ordered"
+                        ? 1
+                        : 2
+                  const done = idx < step
+                  const current = idx === step
+                  return (
+                    <li
+                      key={label}
+                      className="flex flex-col items-center gap-1.5"
+                    >
+                      <span
+                        className={cx(
+                          "grid size-6 place-items-center rounded-full border text-[11px] font-semibold tabular-nums",
+                          done
+                            ? "border-success/40 bg-success/15 text-success"
+                            : current
+                              ? "border-foreground bg-foreground text-background"
+                              : "border-line bg-fg/[0.03] text-muted-foreground",
+                        )}
+                      >
+                        {done ? (
+                          <Check size={12} aria-hidden="true" />
+                        ) : (
+                          idx + 1
+                        )}
+                      </span>
+                      <span
+                        className={cx(
+                          current
+                            ? "font-semibold text-foreground"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {label}
+                      </span>
+                    </li>
+                  )
+                },
+              )}
+            </ol>
+
+            {/* Latest update + View full history */}
+            <section className="space-y-2 border-t border-line pt-4">
+              <h3 className="text-xs font-semibold text-foreground">
+                Latest update
+              </h3>
+              {drawerUpdates[0] ? (
+                <div className="flex items-start gap-3 py-1 text-xs">
+                  <span
+                    className={cx(
+                      "grid size-7 shrink-0 place-items-center rounded-full",
+                      drawerUpdates[0].type === "Received"
+                        ? "bg-success/15 text-success"
+                        : "bg-fg/[0.08] text-foreground",
+                    )}
+                  >
+                    {drawerUpdates[0].type === "Received" ? (
+                      <PackageCheck size={14} aria-hidden="true" />
+                    ) : (
+                      <Truck size={14} aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-foreground">
+                      {drawerUpdates[0].type} · {drawerUpdates[0].quantity}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {formatManilaStamp(drawerUpdates[0].timestamp)}
+                      {drawerUpdates[0].type === "Ordered" &&
+                        drawerUpdates[0].supplierName
+                        ? ` · ${drawerUpdates[0].supplierName}`
+                        : ""}
+                    </div>
+                    {drawerUpdates[0].note && (
+                      <p className="break-words text-muted-foreground">
+                        {drawerUpdates[0].note}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No order or receipt updates yet.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryLineFilter(drawerLine.id)
+                  setHistoryQuery("")
+                  setHistoryMonth("All")
+                  setHistoryYear("All")
+                  setHistoryType("All")
+                  setHistoryEvent("All")
+                  setHistoryStatusFilter("All")
+                  setHistoryLimit(25)
+                  setTab("history")
+                  setActiveLineId(null)
+                }}
+                className="cursor-pointer text-xs font-semibold text-foreground/85 hover:text-foreground hover:underline"
+              >
+                View full history
+              </button>
+            </section>
+
+            {/* Update status section */}
+            <section className="space-y-3 border-t border-line pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-foreground">
+                  Update status
+                </h3>
+                {drawerLine.stillToOrder > 0 &&
+                  drawerLine.openOrders.length > 0 &&
+                  drawerLine.onTheWay > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrawerView((v) =>
+                          v === "order" ? "receipt" : "order",
+                        )
+                      }
+                      className="cursor-pointer text-xs font-semibold text-foreground/85 hover:text-foreground hover:underline"
+                    >
+                      {drawerView === "order"
+                        ? `Record delivery (${drawerLine.onTheWay})`
+                        : "Back to order"}
+                    </button>
+                  )}
+              </div>
+
+              {drawerLine.stillToOrder > 0 &&
+                (drawerView === "order" || drawerLine.openOrders.length === 0) && (
+                  <form onSubmit={handlePlaceOrder} className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        Order by{" "}
+                        {drawerLine.orderByDateKey
+                          ? formatManilaDateShort(drawerLine.orderByDateKey)
+                          : "—"}
+                      </span>
+                      {drawerLine.alertLevel && (
+                        <AlertChip level={drawerLine.alertLevel} />
+                      )}
+                    </div>
+
+                    {orderError && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-400"
+                      >
+                        {orderError}
+                      </div>
+                    )}
+
+                    <Field label="Quantity *">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={drawerLine.stillToOrder}
+                        step={1}
+                        value={orderQty}
+                        onChange={(e) => setOrderQty(e.target.value)}
+                        disabled={orderBusy}
+                        aria-label="Order quantity"
+                      />
+                    </Field>
+
+                    <Field label="Ordered from *">
+                      <div className="relative">
+                        <Dropdown
+                          aria-label="Ordered from supplier"
+                          value={orderedFromVendorId}
+                          disabled={orderBusy || activeVendorOptions.length === 0}
+                          onChange={(e) =>
+                            setOrderedFromVendorId(e.target.value)
+                          }
+                          className={cx(
+                            fieldCls,
+                            "flex items-center appearance-none pr-9 text-left truncate",
+                          )}
+                        >
+                          {activeVendorOptions.length === 0 ? (
+                            <option value="">No eligible suppliers</option>
+                          ) : (
+                            activeVendorOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))
+                          )}
+                        </Dropdown>
+                        <ChevronDown
+                          size={16}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                        />
+                      </div>
+                      <span className="mt-1 block text-[11px] text-muted-foreground">
+                        {drawerLine.primaryVendor &&
+                          drawerLine.primaryVendor.vendorType !== "Rental Asset"
+                          ? orderedFromVendorId === drawerLine.primaryVendor.id
+                            ? "Primary vendor"
+                            : `Primary vendor: ${drawerLine.primaryVendor.name}`
+                          : "No eligible primary vendor set"}
+                      </span>
+                    </Field>
+
+                    <div className="border-t border-line pt-3">
+                      <Field label="Note">
+                        <textarea
+                          rows={3}
+                          maxLength={240}
+                          value={orderNote}
+                          onChange={(e) => setOrderNote(e.target.value)}
+                          disabled={orderBusy}
+                          placeholder="Delivery or PO note"
+                          className={cx(fieldCls, "h-auto py-2")}
+                          aria-label="Note"
+                        />
+                      </Field>
+                    </div>
+
+                    <Button
+                      type="submit"
+                      icon={orderBusy ? Loader2 : Truck}
+                      disabled={
+                        orderBusy ||
+                        activeVendorOptions.length === 0 ||
+                        drawerLine.stillToOrder < 1
+                      }
+                      className="w-full justify-center"
+                    >
+                      {orderBusy
+                        ? "Saving…"
+                        : `Mark as Ordered · ${Number(orderQty) > 0
+                          ? orderQty
+                          : drawerLine.stillToOrder
+                        }`}
+                    </Button>
+                  </form>
+                )}
+
+              {drawerLine.onTheWay > 0 &&
+                selectedReceiveOrder &&
+                (drawerLine.stillToOrder === 0 || drawerView === "receipt") && (
+                  <form
+                    onSubmit={handleOpenConfirmReceipt}
+                    className="space-y-3"
+                  >
+                    {receiveError && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-400"
+                      >
+                        {receiveError}
+                      </div>
+                    )}
+
+                    {drawerLine.openOrders.length > 1 ? (
+                      <Field label="Order to receive">
+                        <SelectField
+                          label="Order to receive"
+                          value={selectedReceiveOrder.id}
+                          onChange={(nextId) => setReceiveOrderId(nextId)}
+                        >
+                          {drawerLine.openOrders.map((ord, idx) => (
+                            <option key={ord.id} value={ord.id}>
+                              {formatOpenOrderOptionLabel(ord, idx)}
+                            </option>
+                          ))}
+                        </SelectField>
+                      </Field>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Receiving{" "}
+                        <span className="font-medium text-foreground">
+                          {selectedReceiveOrder.poNumber?.trim()
+                            ? `${selectedReceiveOrder.poNumber.trim()} · `
+                            : ""}
+                          {selectedReceiveOrder.supplierName}
+                        </span>
+                        {(selectedReceiveOrder.receivedQty ?? 0) > 0
+                          ? ` (${selectedReceiveOrder.receivedQty} of ${selectedReceiveOrder.quantity} already received)`
+                          : ""}
+                      </p>
+                    )}
+
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      icon={PackageCheck}
+                      disabled={receiveBusy || selectedReceiveRemaining < 1}
+                      className="w-full justify-center"
+                    >
+                      Mark as Received · {selectedReceiveRemaining}
+                    </Button>
+
+                    {drawerLine.kind === "event" &&
+                      drawerLine.daysUntilEvent !== undefined &&
+                      drawerLine.daysUntilEvent <= 3 && (
+                        <div className="inline-flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                          <AlertTriangle size={13} aria-hidden="true" />
+                          <span>
+                            {drawerLine.daysUntilEvent < 0
+                              ? "Delivery late, event date has passed"
+                              : `Delivery late, event in ${drawerLine.daysUntilEvent} ${drawerLine.daysUntilEvent === 1
+                                ? "day"
+                                : "days"
+                              }`}
+                          </span>
+                        </div>
+                      )}
+                  </form>
+                )}
+
+              {drawerLine.status === "Received" && (
+                <p className="rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-warning">
+                  This line is complete. No status update is needed.
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <CalendarDays size={13} aria-hidden="true" />
+                  <span>System date and time</span>
+                </span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {formatManilaStamp(new Date().toISOString())}
+                </span>
+              </div>
+            </section>
+          </div>
+        )}
+      </Drawer>
+
+      {/* ================================================================
+          CONFIRM RECEIPT MODAL
+         ================================================================ */}
+      <Modal
+        open={confirmReceiveOpen && Boolean(selectedReceiveOrder && drawerLine)}
+        onClose={() => {
+          if (!receiveBusy) setConfirmReceiveOpen(false)
+        }}
+        title="Confirm receipt"
+        compact
+      >
+        {selectedReceiveOrder && drawerLine && (
+          <div className="space-y-4 text-[13px]">
+            {(() => {
+              const qty = selectedReceiveRemaining
+              const before = drawerLine.inStock
+              const after = before + qty
+              const orderRef = selectedReceiveOrder.poNumber?.trim()
+                ? `${selectedReceiveOrder.poNumber.trim()} · ${selectedReceiveOrder.supplierName}`
+                : selectedReceiveOrder.supplierName
+              return (
+                <p className="leading-relaxed text-muted-foreground">
+                  <strong className="text-foreground">
+                    {selectedReceiveOrder.assetName}
+                  </strong>{" "}
+                  ({orderRef}): in stock{" "}
+                  <strong className="tabular-nums text-foreground">
+                    {before}
+                  </strong>{" "}
+                  to{" "}
+                  <strong className="tabular-nums text-foreground">
+                    {after}
+                  </strong>
+                  . Receive all {qty} remaining{" "}
+                  {qty === 1 ? "unit" : "units"}
+                  {drawerLine.kind === "replacement"
+                    ? " for damaged/missing replacement."
+                    : "."}
+                </p>
+              )
+            })()}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={receiveBusy}
+                onClick={() => setConfirmReceiveOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                icon={receiveBusy ? Loader2 : Check}
+                disabled={receiveBusy}
+                onClick={handleConfirmReceipt}
+              >
+                {receiveBusy ? "Saving…" : "Confirm received"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ================================================================
+          EXPORT MODAL (History or Events/General scope)
+         ================================================================ */}
+      {exportOpen && (
+        <ExportReportModal
+          tab={tab}
+          todayManila={todayManila}
+          historyCount={filteredHistory.length}
+          allHistory={allHistoryEntries}
+          events={sortedEventGroups}
+          onClose={() => setExportOpen(false)}
+          onExportHistoryCsv={() => {
+            exportFilteredHistory(false)
+            setExportOpen(false)
+          }}
+          onExportHistoryPrint={() => exportFilteredHistory(true)}
+          onNotify={notify}
+        />
+      )}
+    </div>
+  )
+}
+
+type EmptyPanelProps = {
+  title: string
+  text: string
+}
+
+function EmptyPanel({ title, text }: EmptyPanelProps) {
+  return (
+    <div className="flex min-h-[140px] flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line p-6 text-center">
+      <ClipboardList
+        size={20}
+        className="text-muted-foreground"
+        aria-hidden="true"
+      />
+      <p className="text-xs font-semibold text-foreground">{title}</p>
+      <p className="text-xs text-muted-foreground">{text}</p>
+    </div>
+  )
+}
+
+function AlertChip({ level }: { level: AlertLevel }) {
+  if (level === "Overdue") {
+    return (
+      <Badge tone="danger">
+        <span className="inline-flex items-center gap-1">
+          <AlertTriangle size={11} aria-hidden="true" />
+          <span>Overdue</span>
+        </span>
+      </Badge>
+    )
+  }
+  return (
+    <Badge tone="warning">
+      <span className="inline-flex items-center gap-1">
+        <Clock3 size={11} aria-hidden="true" />
+        <span>Due soon</span>
+      </span>
+    </Badge>
+  )
+}
+
+function EventRowCard({
+  entry,
+  expanded,
+  onToggle,
+  lines,
+  onLog,
+  onOpenReport,
+}: {
+  entry: EventGroup
+  expanded: boolean
+  onToggle: () => void
+  lines: ReplenishmentLine[]
+  onLog: (line: ReplenishmentLine) => void
+  onOpenReport?: (report: FieldIncidentReport) => void
+}) {
+  const tile = formatManilaDayTile(entry.eventDateKey)
+
+  return (
+    <article className="overflow-hidden rounded-xl border border-line bg-card">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex w-full cursor-pointer flex-col gap-3 px-3.5 py-3 text-left transition-colors hover:bg-fg/[0.03] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-11 w-10 shrink-0 flex-col items-center justify-center rounded-md border border-line bg-fg/[0.04] tabular-nums">
+            <b className="text-[15px] font-semibold leading-none text-foreground">
+              {tile.day}
+            </b>
+            <small className="mt-1 text-[9px] font-medium uppercase tracking-wider text-muted-foreground">
+              {tile.month}
+            </small>
+          </span>
+          <span className="min-w-0 flex-1">
+            <b className="block truncate text-[13px] font-semibold text-foreground">
+              {entry.eventTitle}
+            </b>
+            <small className="mt-0.5 block truncate text-xs text-muted-foreground">
+              {formatManilaDateLong(entry.eventDateKey)}
+              {entry.receivedDateKey
+                ? ` · Received ${formatManilaDateShort(entry.receivedDateKey)}`
+                : ""}
+            </small>
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:shrink-0 sm:justify-end">
+          <Badge tone={statusTone(entry.status)}>{entry.status}</Badge>
+          <span className="min-w-[140px] text-right text-xs tabular-nums text-muted-foreground">
+            {entry.itemsShort} {entry.itemsShort === 1 ? "item" : "items"}{" "}
+            short, {entry.unitsShort.toLocaleString()} units
+            {entry.overdueCount > 0
+              ? ` · ${entry.overdueCount} overdue`
+              : entry.dueSoonCount > 0
+                ? ` · ${entry.dueSoonCount} due soon`
+                : ""}
+          </span>
+          {expanded ? (
+            <ChevronDown
+              size={15}
+              className="shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search items or events..."
-              aria-label="Search deficits and items"
-              className="pl-9"
+          ) : (
+            <ChevronRight
+              size={15}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden="true"
             />
+          )}
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="border-t border-line bg-fg/[0.015] p-3.5">
+          <div className="mb-2.5 text-xs text-muted-foreground">
+            {lines.length} catalog {lines.length === 1 ? "line" : "lines"}
           </div>
+          {lines.length > 0 ? (
+            <StockLinesTable
+              lines={lines}
+              onLog={onLog}
+              onOpenReport={onOpenReport}
+            />
+          ) : (
+            <EmptyPanel
+              title="No stock lines"
+              text="This event has no catalog stock requirements."
+            />
+          )}
+        </div>
+      )}
+    </article>
+  )
+}
+
+function StockLinesTable({
+  lines,
+  onLog,
+  onOpenReport,
+}: {
+  lines: ReplenishmentLine[]
+  onLog: (line: ReplenishmentLine) => void
+  onOpenReport?: (report: FieldIncidentReport) => void
+}) {
+  return (
+    <>
+      {/* Desktop Table */}
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-line bg-fg/[0.04] text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <th className="px-3 py-2.5">Item</th>
+              <th className="w-[92px] px-3 py-2.5 text-right">Needed</th>
+              <th className="w-[92px] px-3 py-2.5 text-right">In stock</th>
+              <th className="w-[92px] px-3 py-2.5 text-right">Missing</th>
+              <th className="w-[116px] px-3 py-2.5 text-right">
+                Units ordered
+              </th>
+              <th className="w-[140px] border-l border-line px-4 py-2.5">
+                Status
+              </th>
+              <th className="w-[184px] px-3 py-2.5 text-center">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {lines.map((line) => (
+              <tr
+                key={line.id}
+                tabIndex={0}
+                aria-label={`Open status and order history for ${line.assetName}`}
+                onClick={(e) => {
+                  if (
+                    (e.target as HTMLElement).closest(
+                      "button, a, input, select, textarea",
+                    )
+                  ) {
+                    return
+                  }
+                  onLog(line)
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault()
+                    onLog(line)
+                  }
+                }}
+                className="cursor-pointer transition-colors hover:bg-fg/[0.05] focus-visible:bg-fg/[0.05] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              >
+                <th scope="row" className="px-3 py-3 font-medium">
+                  <div className="flex flex-col gap-1">
+                    <span className="font-semibold text-foreground">
+                      {line.assetName}
+                    </span>
+                    {line.status === "To order" && line.orderByDateKey && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
+                        <span>
+                          Order by {formatManilaDateShort(line.orderByDateKey)}
+                        </span>
+                        {line.alertLevel && (
+                          <AlertChip level={line.alertLevel} />
+                        )}
+                      </div>
+                    )}
+                    {line.status === "Ordered" &&
+                      line.kind === "event" &&
+                      line.daysUntilEvent !== undefined &&
+                      line.daysUntilEvent <= 3 &&
+                      line.onTheWay > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-normal text-warning">
+                          <AlertTriangle size={11} aria-hidden="true" />
+                          <span>
+                            {line.daysUntilEvent < 0
+                              ? "Delivery late, event date passed"
+                              : `Delivery late, event in ${line.daysUntilEvent} ${line.daysUntilEvent === 1 ? "day" : "days"
+                              }`}
+                          </span>
+                        </span>
+                      )}
+                    {line.report && onOpenReport && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onOpenReport(line.report!)
+                        }}
+                        className="w-fit cursor-pointer text-[11px] font-normal text-muted-foreground hover:text-foreground hover:underline"
+                      >
+                        View original report
+                      </button>
+                    )}
+                  </div>
+                </th>
+                <td className="px-3 py-3 text-right tabular-nums text-foreground">
+                  {line.needed}
+                </td>
+                <td className="px-3 py-3 text-right tabular-nums text-foreground">
+                  {line.inStock}
+                </td>
+                <td className="px-3 py-3 text-right tabular-nums text-foreground">
+                  {line.missing}
+                </td>
+                <td className="px-3 py-3 text-right tabular-nums text-foreground">
+                  {line.onTheWay}
+                </td>
+                <td className="border-l border-line px-4 py-3">
+                  <Badge tone={statusTone(line.status)}>{line.status}</Badge>
+                </td>
+                <td className="px-3 py-3 text-center">
+                  {line.stillToOrder > 0 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      icon={ClipboardList}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onLog(line)
+                      }}
+                      className="mx-auto whitespace-nowrap"
+                    >
+                      Mark as Ordered
+                    </Button>
+                  ) : line.onTheWay > 0 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      icon={PackageCheck}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onLog(line)
+                      }}
+                      className="mx-auto whitespace-nowrap"
+                    >
+                      Mark as Received
+                    </Button>
+                  ) : (
+                    <span className="block w-full text-center text-xs text-muted-foreground">
+                      Received
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile Stacked Cards */}
+      <div className="space-y-2.5 md:hidden">
+        {lines.map((line) => (
+          <div
+            key={line.id}
+            tabIndex={0}
+            aria-label={`Open status and order history for ${line.assetName}`}
+            onClick={(e) => {
+              if (
+                (e.target as HTMLElement).closest(
+                  "button, a, input, select, textarea",
+                )
+              ) {
+                return
+              }
+              onLog(line)
+            }}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault()
+                onLog(line)
+              }
+            }}
+            className="cursor-pointer space-y-2.5 rounded-lg border border-line bg-card p-3 text-xs transition-colors hover:bg-fg/[0.04] focus-visible:bg-fg/[0.04] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-foreground">
+                  {line.assetName}
+                </div>
+                {line.status === "To order" && line.orderByDateKey && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>
+                      Order by {formatManilaDateShort(line.orderByDateKey)}
+                    </span>
+                    {line.alertLevel && <AlertChip level={line.alertLevel} />}
+                  </div>
+                )}
+                {line.report && onOpenReport && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onOpenReport(line.report!)
+                    }}
+                    className="mt-1 cursor-pointer text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    View original report
+                  </button>
+                )}
+              </div>
+              <Badge tone={statusTone(line.status)}>{line.status}</Badge>
+            </div>
+            <div className="grid grid-cols-4 gap-2 border-t border-line pt-2 text-[11px] tabular-nums">
+              <div>
+                <span className="block text-muted-foreground">Needed</span>
+                <strong className="text-foreground">{line.needed}</strong>
+              </div>
+              <div>
+                <span className="block text-muted-foreground">In stock</span>
+                <strong className="text-foreground">{line.inStock}</strong>
+              </div>
+              <div>
+                <span className="block text-muted-foreground">Missing</span>
+                <strong className="text-foreground">{line.missing}</strong>
+              </div>
+              <div>
+                <span className="block text-muted-foreground">Ordered</span>
+                <strong className="text-foreground">{line.onTheWay}</strong>
+              </div>
+            </div>
+            <div className="flex justify-end pt-1">
+              {line.stillToOrder > 0 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  icon={ClipboardList}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onLog(line)
+                  }}
+                >
+                  Mark as Ordered
+                </Button>
+              ) : line.onTheWay > 0 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  icon={PackageCheck}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onLog(line)
+                  }}
+                >
+                  Mark as Received
+                </Button>
+              ) : (
+                <span className="text-xs text-muted-foreground">Received</span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
+function ExportReportModal({
+  tab,
+  todayManila,
+  historyCount,
+  allHistory,
+  events,
+  onClose,
+  onExportHistoryCsv,
+  onExportHistoryPrint,
+  onNotify,
+}: {
+  tab: ReplenishmentTab
+  todayManila: string
+  historyCount: number
+  allHistory: HistoryEntry[]
+  events: EventGroup[]
+  onClose: () => void
+  onExportHistoryCsv: () => void
+  onExportHistoryPrint: () => void
+  onNotify: (msg: string) => void
+}) {
+  const [scope, setScope] = useState<ExportScope>("All")
+  const [preset, setPreset] = useState<ExportPreset>("This month")
+  const [from, setFrom] = useState(`${todayManila.slice(0, 8)}01`)
+  const [to, setTo] = useState(todayManila)
+  const [status, setStatus] = useState("All statuses")
+  const [itemId, setItemId] = useState("")
+  const [eventId, setEventId] = useState("")
+
+  const start =
+    preset === "Today"
+      ? todayManila
+      : preset === "Last 7 days"
+        ? shiftManilaDateKey(todayManila, -6)
+        : preset === "This month"
+          ? `${todayManila.slice(0, 8)}01`
+          : from
+  const end = preset === "Custom" ? to : todayManila
+
+  const availableItems = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const e of allHistory) {
+      map.set(e.assetId, e.assetName)
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+  }, [allHistory])
+
+  const matchingRows = useMemo(
+    () =>
+      allHistory.filter((entry) => {
+        if (entry.manilaDateKey < start || entry.manilaDateKey > end) {
+          return false
+        }
+        if (
+          scope !== "All" &&
+          (scope === "Events"
+            ? entry.kind !== "event"
+            : entry.kind !== "replacement")
+        ) {
+          return false
+        }
+        if (status !== "All statuses" && entry.lineStatus !== status) {
+          return false
+        }
+        if (itemId && entry.assetId !== itemId) return false
+        if (eventId && entry.eventId !== eventId) return false
+        return true
+      }),
+    [allHistory, start, end, scope, status, itemId, eventId],
+  )
+
+  const handleScopedCsv = () => {
+    const headers = [
+      "Date and time (GMT+8)",
+      "Type",
+      "Item",
+      "Quantity",
+      "Supplier",
+      "Event / Context",
+      "Status",
+      "Note",
+    ]
+    const rows = matchingRows.map((e) => [
+      formatManilaStamp(e.timestamp),
+      e.type,
+      e.assetName,
+      e.quantity,
+      e.supplierName || "Not specified",
+      e.contextLabel,
+      e.lineStatus,
+      e.note || "—",
+    ])
+    downloadCsv(`lumiere-replenishment-${todayManila}.csv`, headers, rows)
+    onNotify("CSV report downloaded.")
+    onClose()
+  }
+
+  const handleScopedPrint = () => {
+    const win = window.open("", "_blank")
+    if (!win) {
+      onNotify("Allow pop-ups to open the print view.")
+      return
+    }
+    const headers = [
+      "Date and time (GMT+8)",
+      "Type",
+      "Item",
+      "Quantity",
+      "Supplier",
+      "Event / Context",
+      "Status",
+      "Note",
+    ]
+    const body = matchingRows
+      .map(
+        (e) =>
+          `<tr><td>${escapeHtml(formatManilaStamp(e.timestamp))}</td><td>${escapeHtml(e.type)}</td><td>${escapeHtml(e.assetName)}</td><td>${e.quantity}</td><td>${escapeHtml(e.supplierName || "Not specified")}</td><td>${escapeHtml(e.contextLabel)}</td><td>${escapeHtml(e.lineStatus)}</td><td>${escapeHtml(e.note || "—")}</td></tr>`,
+      )
+      .join("")
+    win.document.write(
+      `<html><head><title>LUMIÈRE replenishment report</title><style>body{font:12px Arial,sans-serif;padding:28px;color:#222}h1{font:24px Georgia,serif}p{color:#555}table{border-collapse:collapse;width:100%;margin-top:12px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#f3f4f6}</style></head><body><h1>LUMIÈRE · Replenishment report</h1><p>${escapeHtml(scope)} · ${escapeHtml(start)} to ${escapeHtml(end)} · ${matchingRows.length} rows</p><table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`,
+    )
+    win.document.close()
+  }
+
+  if (tab === "history") {
+    return (
+      <Modal open onClose={onClose} title="Export report" compact>
+        <div className="space-y-4 text-[13px]">
+          <p className="text-muted-foreground">
+            Export {historyCount} filtered{" "}
+            {historyCount === 1 ? "record" : "records"} from History.
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              icon={ArrowDownToLine}
+              onClick={onExportHistoryCsv}
+            >
+              Download CSV
+            </Button>
+            <Button type="button" icon={Printer} onClick={onExportHistoryPrint}>
+              Print or save as PDF
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    )
+  }
+
+  return (
+    <Modal open onClose={onClose} title="Export report">
+      <div className="space-y-4 text-[13px]">
+        <p className="text-xs text-muted-foreground">
+          Choose a scope and order or receipt date range. The preview updates as
+          you filter.
+        </p>
+
+        <Field label="Scope">
+          <SelectField
+            label="Scope"
+            value={scope}
+            onChange={(v) => setScope(v as ExportScope)}
+          >
+            <option value="Events">Events</option>
+            <option value="General">General</option>
+            <option value="All">All</option>
+          </SelectField>
+        </Field>
+
+        <div
+          role="group"
+          aria-label="Date range"
+          className="flex flex-wrap gap-1.5"
+        >
+          {(["Today", "Last 7 days", "This month", "Custom"] as const).map(
+            (val) => {
+              const selected = preset === val
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setPreset(val)
+                    if (val === "Custom") {
+                      setFrom(todayManila)
+                      setTo(todayManila)
+                    }
+                  }}
+                  className={cx(
+                    "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    selected
+                      ? "border-foreground/50 bg-fg/[0.1] text-foreground"
+                      : "border-line text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {val}
+                </button>
+              )
+            },
+          )}
+        </div>
+
+        {preset === "Custom" && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="From">
+              <DatePicker
+                aria-label="From date"
+                value={from}
+                max={to}
+                onChange={setFrom}
+              />
+            </Field>
+            <Field label="To">
+              <DatePicker
+                aria-label="To date"
+                value={to}
+                min={from}
+                max={todayManila}
+                onChange={setTo}
+              />
+            </Field>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <Field label="Status">
+              <SelectField label="Status" value={status} onChange={setStatus}>
+                <option value="All statuses">All statuses</option>
+                <option value="To order">To order</option>
+                <option value="Ordered">Ordered</option>
+                <option value="Received">Received</option>
+              </SelectField>
+            </Field>
+          </div>
+          <div className="min-w-0">
+            <Field label="Item (optional)">
+              <SelectField label="Item" value={itemId} onChange={setItemId}>
+                <option value="">All items</option>
+                {availableItems.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.name}
+                  </option>
+                ))}
+              </SelectField>
+            </Field>
+          </div>
+          <div className="min-w-0">
+            <Field label="Event (optional)">
+              {(() => {
+                const selectedEventLabel =
+                  events.find((ev) => ev.eventId === eventId)?.eventTitle ??
+                  "All events"
+                return (
+                  <div className="relative">
+                    <Tooltip content={selectedEventLabel} onlyWhenTruncated>
+                      <Dropdown
+                        aria-label={`Event: ${selectedEventLabel}`}
+                        value={eventId}
+                        onChange={(e) => setEventId(e.target.value)}
+                        className={cx(
+                          fieldCls,
+                          "filter-control min-w-0 appearance-none overflow-hidden whitespace-nowrap pr-9 [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate",
+                        )}
+                      >
+                        <option value="">All events</option>
+                        {events.map((ev) => (
+                          <option key={ev.eventId} value={ev.eventId}>
+                            {ev.eventTitle}
+                          </option>
+                        ))}
+                      </Dropdown>
+                    </Tooltip>
+                    <ChevronDown
+                      size={16}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                    />
+                  </div>
+                )
+              })()}
+            </Field>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg border border-line bg-fg/[0.03] px-3.5 py-2.5 text-xs">
+          <span className="text-muted-foreground">
+            Matching order and receipt entries
+          </span>
+          <strong className="tabular-nums text-foreground">
+            {matchingRows.length}
+          </strong>
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             type="button"
             variant="outline"
-            icon={Plus}
-            onClick={() => openAddModal(GENERAL_STOCKROOM_EVENT_ID)}
+            icon={ArrowDownToLine}
+            onClick={handleScopedCsv}
           >
-            Add Item
+            Download CSV
           </Button>
-          <Menu.Root
-            modal={false}
-            open={exportOpen}
-            onOpenChange={(next) => {
-              const hasData =
-                view === "deficits"
-                  ? filteredDeficits.length > 0
-                  : view === "consolidated"
-                    ? consolidatedLines.length > 0
-                    : filteredAcquisitions.length > 0
-              if (!exporting && hasData) setExportOpen(next)
-              else if (!next) setExportOpen(false)
-            }}
-          >
-            <Menu.Trigger
-              type="button"
-              aria-label="Export"
-              aria-busy={!!exporting}
-              disabled={
-                !!exporting ||
-                (view === "deficits"
-                  ? filteredDeficits.length === 0
-                  : view === "consolidated"
-                    ? consolidatedLines.length === 0
-                    : filteredAcquisitions.length === 0)
-              }
-              className="inline-flex h-9 items-center justify-center gap-2 rounded-full border border-line bg-card px-4 text-[13px] font-semibold text-foreground transition-colors hover:bg-fg/[0.04] disabled:opacity-50"
-            >
-              {exporting ? (
-                <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden />
-              ) : (
-                <Download size={15} className="shrink-0" aria-hidden />
-              )}
-              <span>{exporting ? "Exporting…" : "Export"}</span>
-            </Menu.Trigger>
-            <Menu.Portal container={menuPortalContainer}>
-              <Menu.Positioner
-                sideOffset={8}
-                align="end"
-                collisionPadding={8}
-                className="pointer-events-auto z-[100] max-w-[calc(100vw-16px)]"
-              >
-                <Menu.Popup className="w-52 overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl outline-none animate-pop">
-                  <Menu.Item
-                    onClick={exportCurrentScopeCsv}
-                    className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
-                  >
-                    <FileSpreadsheet size={18} className="shrink-0 text-blue-400" aria-hidden />
-                    <span>
-                      <span className="block text-[14px] font-semibold">Export as CSV</span>
-                      <span className="block text-[12px] text-muted-foreground">Download CSV</span>
-                    </span>
-                  </Menu.Item>
-                  <Menu.Item
-                    onClick={() => void exportCurrentScopePdf()}
-                    className="flex w-full cursor-pointer items-center gap-3 border-t border-border px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
-                  >
-                    <FileText size={18} className="shrink-0 text-emerald-400" aria-hidden />
-                    <span>
-                      <span className="block text-[14px] font-semibold">Export as PDF</span>
-                      <span className="block text-[12px] text-muted-foreground">Download PDF</span>
-                    </span>
-                  </Menu.Item>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
-          <Button
-            type="button"
-            icon={ShoppingCart}
-            disabled={activeVendorOptions.length === 0}
-            onClick={() => openPrepareOrderModal()}
-          >
-            Prepare Order ({summaryMetrics.orderCandidates})
+          <Button type="button" icon={Printer} onClick={handleScopedPrint}>
+            Print or save as PDF
           </Button>
         </div>
       </div>
-
-      {/* Summary Cards */}
-      <div className="dashboard-surfaces grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="relative overflow-hidden p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Open Deficits
-          </div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-foreground">
-            {summaryMetrics.openDeficits}
-          </div>
-        </Card>
-        <Card className="relative overflow-hidden p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-red-500">
-            Critical
-          </div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-foreground">
-            {summaryMetrics.critical}
-          </div>
-        </Card>
-        <Card className="relative overflow-hidden p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-500">
-            High Priority
-          </div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-foreground">
-            {summaryMetrics.high}
-          </div>
-        </Card>
-        <Card className="relative overflow-hidden p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Order Candidates
-          </div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-foreground">
-            {summaryMetrics.orderCandidates}
-          </div>
-        </Card>
-      </div>
-
-      {/* VIEW 1: Event-Bound Deficits + General Stockroom */}
-      {view === "deficits" && (
-        <div className="dashboard-surfaces space-y-4">
-          {eventGroups.length === 0 && generalStockroomItems.length === 0 ? (
-            <Card className="p-8 text-center space-y-2">
-              <CheckCircle2
-                className="mx-auto size-8 text-emerald-500"
-                aria-hidden="true"
-              />
-              <div className="text-sm font-semibold text-foreground">
-                No event deficits or stockroom requests found
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Shortages from approved event allocations and manual replenishment requests appear here automatically.
-              </p>
-            </Card>
-          ) : (
-            <>
-              {eventGroups.map((group) => {
-                const isOpen = Boolean(expandedEvents[group.eventId])
-                return (
-                  <Card key={group.eventId} className="relative overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedEvents((prev) => ({
-                          ...prev,
-                          [group.eventId]: !isOpen,
-                        }))
-                      }
-                      className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left hover:bg-fg/[0.02]"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-base font-semibold text-foreground truncate">
-                          {group.eventTitle}
-                        </div>
-                        <div className="mt-0.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                          {group.items.length} deficit item{group.items.length === 1 ? "" : "s"} ·{" "}
-                          {group.criticalCount} critical · {group.highCount} high
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-4">
-                        <div className="text-right">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Active Deficit
-                          </div>
-                          <div className="text-sm font-bold tabular-nums text-foreground">
-                            {group.hasAnyCost
-                              ? formatPhp(group.activeCost)
-                              : "Cost unavailable"}
-                          </div>
-                        </div>
-                        <span className="rounded-md border border-line p-1.5 text-muted-foreground">
-                          {isOpen ? (
-                            <ChevronUp className="size-4" />
-                          ) : (
-                            <ChevronDown className="size-4" />
-                          )}
-                        </span>
-                      </div>
-                    </button>
-
-                    {isOpen && (
-                      <div className="border-t border-line">
-                        <div className="flex flex-wrap items-center justify-end gap-2 bg-fg/[0.015] px-4 py-2.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            icon={Plus}
-                            onClick={() => openAddModal(group.eventId)}
-                          >
-                            Add Item
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            icon={Download}
-                            onClick={() =>
-                              exportDeficitsCsv(
-                                `deficits-${group.eventId}.csv`,
-                                group.items,
-                              )
-                            }
-                          >
-                            Export
-                          </Button>
-                        </div>
-
-                        {/* Desktop Table */}
-                        <div className="hidden overflow-x-auto md:block">
-                          <table className="w-full border-collapse text-left text-xs">
-                            <thead>
-                              <tr className="border-y border-line bg-fg/[0.02] text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                                <th className="px-4 py-2.5">Item</th>
-                                <th className="px-4 py-2.5">Trigger Source</th>
-                                <th className="px-4 py-2.5">Stock</th>
-                                <th className="px-4 py-2.5">Cost</th>
-                                <th className="px-4 py-2.5">Priority</th>
-                                <th className="px-4 py-2.5">Status</th>
-                                <th className="px-4 py-2.5 text-right">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-line">
-                              {group.items.map(renderDeficitRow)}
-                            </tbody>
-                          </table>
-                        </div>
-
-                        {/* Mobile Cards */}
-                        <div className="divide-y divide-line md:hidden">
-                          {group.items.map((d) => {
-                            const inv = invById.get(d.assetId)
-                            const avail = inv?.availableStock ?? 0
-                            const req = d.requiredQty ?? avail + d.shortageQty
-                            return (
-                              <div key={d.id} className="p-4 space-y-2 text-xs">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <div className="font-semibold text-foreground">
-                                      {d.assetName}
-                                    </div>
-                                    <div className="text-muted-foreground">
-                                      {d.category} · {d.triggerSource ?? "Event Allocation"}
-                                    </div>
-                                  </div>
-                                  <Badge tone={deficitStatusTone(d)}>
-                                    {deficitStatusLabel(d)}
-                                  </Badge>
-                                </div>
-                                <div className="text-muted-foreground">
-                                  Available: {avail} · Required: {req} ·{" "}
-                                  <span className="font-semibold text-red-500">
-                                    Shortage: {d.shortageQty}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between pt-1">
-                                  <Badge tone={urgencyTone(d.urgency)}>
-                                    {d.urgency}
-                                  </Badge>
-                                  {d.status === "Open" && (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      onClick={() =>
-                                        openPrepareOrderModal({
-                                          assetId: d.assetId,
-                                          deficitIds: [d.id],
-                                          eventId: d.eventId,
-                                          qty: d.shortageQty,
-                                          unitCost: d.unitCost,
-                                        })
-                                      }
-                                    >
-                                      Prepare Order
-                                    </Button>
-                                  )}
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </Card>
-                )
-              })}
-
-              {/* General Stockroom Section (Collapsible Accordion) */}
-              {(() => {
-                const isGeneralOpen = Boolean(expandedEvents[GENERAL_STOCKROOM_EVENT_ID])
-                let generalActiveCost = 0
-                let generalHasAnyCost = false
-                for (const d of generalStockroomItems) {
-                  if (d.status !== "Fulfilled" && d.unitCost !== undefined && d.unitCost > 0) {
-                    generalActiveCost += d.shortageQty * d.unitCost
-                    generalHasAnyCost = true
-                  }
-                }
-                return (
-                  <Card className="relative overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedEvents((prev) => ({
-                          ...prev,
-                          [GENERAL_STOCKROOM_EVENT_ID]: !isGeneralOpen,
-                        }))
-                      }
-                      className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left hover:bg-fg/[0.02]"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-base font-semibold text-foreground truncate">
-                          General Stockroom
-                        </div>
-                        <div className="mt-0.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                          Not tied to a specific event — visible here and in Consolidated Register
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-4">
-                        <div className="text-right">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Active Deficit
-                          </div>
-                          <div className="text-sm font-bold tabular-nums text-foreground">
-                            {generalHasAnyCost
-                              ? formatPhp(generalActiveCost)
-                              : "Cost unavailable"}
-                          </div>
-                        </div>
-                        <span className="rounded-md border border-line p-1.5 text-muted-foreground">
-                          {isGeneralOpen ? (
-                            <ChevronUp className="size-4" />
-                          ) : (
-                            <ChevronDown className="size-4" />
-                          )}
-                        </span>
-                      </div>
-                    </button>
-
-                    {isGeneralOpen && (
-                      <div className="border-t border-line">
-                        <div className="flex flex-wrap items-center justify-end gap-2 bg-fg/[0.015] px-4 py-2.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            icon={Plus}
-                            onClick={() => openAddModal(GENERAL_STOCKROOM_EVENT_ID)}
-                          >
-                            Add Item
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            icon={Download}
-                            disabled={generalStockroomItems.length === 0}
-                            onClick={() =>
-                              exportDeficitsCsv(
-                                "general-stockroom-replenishment.csv",
-                                generalStockroomItems,
-                              )
-                            }
-                          >
-                            Export
-                          </Button>
-                        </div>
-
-                        {generalStockroomItems.length === 0 ? (
-                          <div className="p-6 text-center text-xs text-muted-foreground">
-                            No general stockroom replenishment requests yet. Use Add Item to log stockroom requests unrelated to a specific event.
-                          </div>
-                        ) : (
-                          <>
-                            <div className="hidden overflow-x-auto md:block">
-                              <table className="w-full border-collapse text-left text-xs">
-                                <thead>
-                                  <tr className="border-y border-line bg-fg/[0.02] text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                                    <th className="px-4 py-2.5">Item</th>
-                                    <th className="px-4 py-2.5">Trigger Source</th>
-                                    <th className="px-4 py-2.5">Stock</th>
-                                    <th className="px-4 py-2.5">Cost</th>
-                                    <th className="px-4 py-2.5">Priority</th>
-                                    <th className="px-4 py-2.5">Status</th>
-                                    <th className="px-4 py-2.5 text-right">Actions</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-line">
-                                  {generalStockroomItems.map(renderDeficitRow)}
-                                </tbody>
-                              </table>
-                            </div>
-
-                            <div className="divide-y divide-line md:hidden">
-                              {generalStockroomItems.map((d) => {
-                                const inv = invById.get(d.assetId)
-                                const avail = inv?.availableStock ?? 0
-                                const req = d.requiredQty ?? avail + d.shortageQty
-                                return (
-                                  <div key={d.id} className="p-4 space-y-2 text-xs">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div>
-                                        <div className="font-semibold text-foreground">
-                                          {d.assetName}
-                                        </div>
-                                        <div className="text-muted-foreground">
-                                          {d.category} · {d.triggerSource ?? "Manual Request"}
-                                        </div>
-                                      </div>
-                                      <Badge tone={deficitStatusTone(d)}>
-                                        {deficitStatusLabel(d)}
-                                      </Badge>
-                                    </div>
-                                    <div className="text-muted-foreground">
-                                      Available: {avail} · Required: {req} ·{" "}
-                                      <span className="font-semibold text-red-500">
-                                        Shortage: {d.shortageQty}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center justify-between pt-1">
-                                      <Badge tone={urgencyTone(d.urgency)}>
-                                        {d.urgency}
-                                      </Badge>
-                                      {d.status === "Open" && (
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          onClick={() =>
-                                            openPrepareOrderModal({
-                                              assetId: d.assetId,
-                                              deficitIds: [d.id],
-                                              eventId: d.eventId,
-                                              qty: d.shortageQty,
-                                              unitCost: d.unitCost,
-                                            })
-                                          }
-                                        >
-                                          Prepare Order
-                                        </Button>
-                                      )}
-                                    </div>
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </Card>
-                )
-              })()}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* VIEW 2: Consolidated Register */}
-      {view === "consolidated" && (
-        <Card className="overflow-hidden">
-          {consolidatedLines.length === 0 ? (
-            <div className="p-8 text-center text-xs text-muted-foreground">
-              No active consolidated shortages or replenishment demand.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-line bg-fg/[0.02] text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="px-4 py-3">Item</th>
-                    <th className="px-4 py-3">Source Events / Requests</th>
-                    <th className="px-4 py-3">Demand &amp; On Order</th>
-                    <th className="px-4 py-3">Est. Cost</th>
-                    <th className="px-4 py-3">Priority</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {consolidatedLines.map((line) => (
-                    <tr key={line.assetId} className="hover:bg-fg/[0.02]">
-                      <td className="px-4 py-3 align-top">
-                        <div className="font-semibold text-foreground">
-                          {line.assetName}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {line.category} · {line.assetCode}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <div className="flex flex-wrap gap-1.5">
-                          {line.sources.map((src) => (
-                            <button
-                              key={src.deficitId}
-                              type="button"
-                              onClick={() => {
-                                setView("deficits")
-                                if (!src.isGeneralStockroom) {
-                                  setExpandedEvents((prev) => ({
-                                    ...prev,
-                                    [src.eventId]: true,
-                                  }))
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 rounded-full border border-line bg-fg/[0.03] px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:border-accent hover:text-accent"
-                            >
-                              <span>{src.eventTitle}</span>
-                              <span className="font-mono text-muted-foreground">
-                                ({src.shortageQty})
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top space-y-0.5">
-                        <div className="text-foreground">
-                          Total Shortage: <span className="font-semibold">{line.totalShortageQty}</span> ·{" "}
-                          On Order: <span className="font-semibold">{line.pendingOrderedQty}</span>
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          Available Stock: {line.availableStock} ·{" "}
-                          <span className="font-semibold text-foreground">
-                            Net to Order: {line.netToOrderQty}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top font-mono">
-                        {line.knownCostTotal !== null ? (
-                          formatPhp(line.knownCostTotal)
-                        ) : (
-                          <span className="text-muted-foreground">Cost unavailable</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <Badge tone={urgencyTone(line.highestUrgency)}>
-                          {line.highestUrgency}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 align-top text-right">
-                        {line.netToOrderQty > 0 && line.uncoveredDeficitIds.length > 0 ? (
-                          <Button
-                            type="button"
-                            onClick={() =>
-                              openPrepareOrderModal({
-                                assetId: line.assetId,
-                                deficitIds: line.uncoveredDeficitIds,
-                                qty: line.netToOrderQty,
-                              })
-                            }
-                          >
-                            Prepare Order ({line.netToOrderQty})
-                          </Button>
-                        ) : (
-                          <Badge tone="info">Covered by Pending Order</Badge>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* VIEW 3: Acquisitions & Receipts */}
-      {view === "acquisitions" && (
-        <Card className="overflow-hidden">
-          {filteredAcquisitions.length === 0 ? (
-            <div className="p-8 text-center text-xs text-muted-foreground">
-              No acquisition orders recorded yet. Prepare an order from Event-Bound Deficits or Consolidated Register.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-line bg-fg/[0.02] text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="px-4 py-3">Order ID</th>
-                    <th className="px-4 py-3">Asset</th>
-                    <th className="px-4 py-3">Vendor</th>
-                    <th className="px-4 py-3">Received / Ordered</th>
-                    <th className="px-4 py-3">Cost</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {filteredAcquisitions.map((acq) => {
-                    const rec =
-                      acq.receivedQty ??
-                      (acq.status === "Received & Stocked" ? acq.quantity : 0)
-                    const remaining = Math.max(0, acq.quantity - rec)
-                    const gap = getAcquisitionReconciliationGap(state, acq)
-                    const lastReconcile =
-                      acq.reconciliationHistory &&
-                      acq.reconciliationHistory.length > 0
-                        ? acq.reconciliationHistory[
-                            acq.reconciliationHistory.length - 1
-                          ]
-                        : null
-                    return (
-                      <tr key={acq.id} className="hover:bg-fg/[0.02]">
-                        <td className="px-4 py-3 align-top">
-                          <div className="font-mono font-semibold text-foreground">
-                            {acq.id}
-                          </div>
-                          {acq.eventTitle && (
-                            <div className="text-[11px] text-muted-foreground">
-                              {acq.eventTitle}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="font-semibold text-foreground">
-                            {acq.assetName}
-                          </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {acq.assetCode}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 align-top text-foreground">
-                          {acq.supplierName}
-                        </td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="font-mono font-semibold text-foreground">
-                            {rec} / {acq.quantity}
-                          </div>
-                          {acq.receiptHistory && acq.receiptHistory.length > 0 && (
-                            <div className="mt-0.5 text-[11px] text-muted-foreground">
-                              Last receipt: {fmtStamp(acq.receiptHistory[acq.receiptHistory.length - 1].receivedAt)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top font-mono">
-                          {acq.unitCost > 0 ? (
-                            formatPhp(acq.unitCost * acq.quantity)
-                          ) : (
-                            <span className="text-muted-foreground">Unavailable</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="flex flex-col items-start gap-1">
-                            <Badge tone={acqStatusTone(acq.status)}>
-                              {acq.status}
-                            </Badge>
-                            {gap.needsReconciliation && (
-                              <Badge tone="warning">
-                                {gap.assetMatched
-                                  ? `Needs Reconciliation (${gap.unverifiedQty} unverified)`
-                                  : "Unmatched Asset"}
-                              </Badge>
-                            )}
-                            {lastReconcile && (
-                              <div className="text-[11px] text-muted-foreground">
-                                Reconciled ({lastReconcile.qty} &times;{" "}
-                                {lastReconcile.decision === "already-posted"
-                                  ? "already stocked"
-                                  : "posted missing"}
-                                ) by {lastReconcile.actorName}
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 align-top text-right">
-                          <div className="flex flex-col items-end gap-1.5">
-                            {remaining > 0 && acq.status !== "Received & Stocked" ? (
-                              <Button
-                                type="button"
-                                icon={PackageCheck}
-                                onClick={() => openReceiptModal(acq)}
-                              >
-                                Record Receipt ({remaining} left)
-                              </Button>
-                            ) : !gap.needsReconciliation ? (
-                              <span className="text-[11px] text-muted-foreground">
-                                Completed
-                              </span>
-                            ) : null}
-                            {gap.needsReconciliation && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => openReconcileModal(acq)}
-                              >
-                                Reconcile Receipt
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* Add Replenishment Item Modal */}
-      <Modal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title="Add Replenishment Item"
-      >
-        <form onSubmit={handleAddSubmit} className="space-y-3.5">
-          {addError && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-              {addError}
-            </div>
-          )}
-          <Field label="Event or Stockroom">
-            <select
-              aria-label="Replenishment target event"
-              value={addEventId}
-              onChange={(e) => setAddEventId(e.target.value)}
-              className={fieldCls}
-            >
-              <option value={GENERAL_STOCKROOM_EVENT_ID}>
-                {GENERAL_STOCKROOM_EVENT_TITLE} (Unrelated to an event)
-              </option>
-              {state.orderRequests.map((o) => (
-                <option key={o.eventId} value={o.eventId}>
-                  {o.eventTitle}
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <Field label="Catalog Asset">
-            <select
-              aria-label="Replenishment catalog asset"
-              value={addAssetId}
-              onChange={(e) => setAddAssetId(e.target.value)}
-              className={fieldCls}
-            >
-              {state.inventory.map((inv) => (
-                <option key={inv.assetId} value={inv.assetId}>
-                  {inv.assetCode} — {inv.name} (Avail: {inv.availableStock})
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Shortage / Request Quantity *">
-              <Input
-                type="number"
-                min={1}
-                value={addQty}
-                onChange={(e) => setAddQty(e.target.value)}
-                aria-label="Replenishment quantity"
-              />
-            </Field>
-            <Field label="Unit Cost (PHP, optional)">
-              <Input
-                type="number"
-                min={0}
-                value={addUnitCost}
-                onChange={(e) => setAddUnitCost(e.target.value)}
-                placeholder="Leave blank if unavailable"
-                aria-label="Replenishment unit cost"
-              />
-            </Field>
-            <Field label="Priority">
-              <select
-                aria-label="Replenishment priority"
-                value={addUrgency}
-                onChange={(e) => setAddUrgency(e.target.value as Urgency)}
-                className={fieldCls}
-              >
-                <option value="Standard">Standard</option>
-                <option value="High">High</option>
-                <option value="Critical">Critical</option>
-              </select>
-            </Field>
-            <Field label="Trigger Source">
-              <select
-                aria-label="Replenishment trigger source"
-                value={addTrigger}
-                onChange={(e) =>
-                  setAddTrigger(
-                    e.target.value as "Manual Request" | "Auto-Threshold",
-                  )
-                }
-                className={fieldCls}
-              >
-                <option value="Manual Request">Manual Request</option>
-                <option value="Auto-Threshold">Auto-Threshold</option>
-              </select>
-            </Field>
-          </div>
-
-          <Field label="Notes (optional)">
-            <Input
-              value={addNotes}
-              onChange={(e) => setAddNotes(e.target.value)}
-              placeholder="Reason or stockroom threshold note..."
-              aria-label="Replenishment notes"
-            />
-          </Field>
-
-          <div className="flex justify-end gap-2 border-t border-line pt-3">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setAddOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit">Add Replenishment Request</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Prepare Acquisition Order Modal */}
-      <Modal
-        open={orderModalOpen}
-        onClose={() => setOrderModalOpen(false)}
-        title="Prepare Acquisition Order"
-      >
-        <div className="space-y-3.5">
-          {orderError && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-              {orderError}
-            </div>
-          )}
-
-          <Field label="Asset">
-            <select
-              aria-label="Order asset"
-              value={orderAssetId}
-              onChange={(e) => {
-                const nextId = e.target.value
-                setOrderAssetId(nextId)
-                const matched = consolidatedLines.find(
-                  (c) => c.assetId === nextId,
-                )
-                setOrderDeficitIds(matched?.uncoveredDeficitIds ?? [])
-                if (matched && matched.netToOrderQty > 0) {
-                  setOrderQty(String(matched.netToOrderQty))
-                }
-              }}
-              className={fieldCls}
-            >
-              {state.inventory.map((inv) => (
-                <option key={inv.assetId} value={inv.assetId}>
-                  {inv.assetCode} — {inv.name} (Avail: {inv.availableStock})
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <Field label="Active Vendor *">
-            <select
-              aria-label="Order vendor"
-              value={orderVendorId}
-              onChange={(e) => setOrderVendorId(e.target.value)}
-              className={fieldCls}
-            >
-              {activeVendorOptions.length === 0 ? (
-                <option value="">No active vendors available</option>
-              ) : (
-                activeVendorOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))
-              )}
-            </select>
-          </Field>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Order Quantity *">
-              <Input
-                type="number"
-                min={1}
-                value={orderQty}
-                onChange={(e) => setOrderQty(e.target.value)}
-                aria-label="Order quantity"
-              />
-            </Field>
-            <Field label="Unit Cost (PHP, optional)">
-              <Input
-                type="number"
-                min={0}
-                value={orderUnitCost}
-                onChange={(e) => setOrderUnitCost(e.target.value)}
-                placeholder="0 if unavailable"
-                aria-label="Order unit cost"
-              />
-            </Field>
-          </div>
-
-          <p className="text-xs text-muted-foreground">
-            Placing an order sets its status to <strong>Ordered</strong> without adding to available inventory until receipt is confirmed.
-          </p>
-
-          <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setOrderModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => handlePlaceOrder(true)}
-            >
-              Acquire &amp; Receive Now
-            </Button>
-            <Button type="button" onClick={() => handlePlaceOrder(false)}>
-              Place Order (Receive Later)
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Record Receipt Modal (Full or Partial) */}
-      <Modal
-        open={Boolean(receiptTarget)}
-        onClose={() => setReceiptTarget(null)}
-        title={`Record Receipt — ${receiptTarget?.id ?? ""}`}
-      >
-        {receiptTarget && (
-          <form onSubmit={handleConfirmReceipt} className="space-y-3.5">
-            {receiptError && (
-              <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-                {receiptError}
-              </div>
-            )}
-            <div className="rounded-md border border-line bg-fg/[0.02] p-3 text-xs space-y-1">
-              <div className="font-semibold text-foreground">
-                {receiptTarget.assetName} ({receiptTarget.assetCode})
-              </div>
-              <div className="text-muted-foreground">
-                Ordered: {receiptTarget.quantity} · Already Received:{" "}
-                {receiptTarget.receivedQty ?? 0} · Remaining:{" "}
-                {Math.max(
-                  0,
-                  receiptTarget.quantity - (receiptTarget.receivedQty ?? 0),
-                )}
-              </div>
-            </div>
-            <Field label="Quantity Received Now *">
-              <Input
-                type="number"
-                min={1}
-                max={Math.max(
-                  1,
-                  receiptTarget.quantity - (receiptTarget.receivedQty ?? 0),
-                )}
-                value={receiptQty}
-                onChange={(e) => setReceiptQty(e.target.value)}
-                aria-label="Quantity received now"
-              />
-            </Field>
-            <Field label="Receipt Notes (optional)">
-              <Input
-                value={receiptNotes}
-                onChange={(e) => setReceiptNotes(e.target.value)}
-                placeholder="Delivery note or partial shipment reference..."
-                aria-label="Receipt notes"
-              />
-            </Field>
-            <div className="flex justify-end gap-2 border-t border-line pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setReceiptTarget(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit">Confirm Receipt</Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal
-        open={Boolean(reconcileTarget)}
-        onClose={() => setReconcileTarget(null)}
-        title="Reconcile Acquisition Receipt"
-      >
-        {reconcileTarget && (
-          <form onSubmit={handleConfirmReconcile} className="space-y-4">
-            {(() => {
-              const gap = getAcquisitionReconciliationGap(state, reconcileTarget)
-              return (
-                <div className="rounded-lg border border-line bg-fg/[0.02] p-3 text-xs">
-                  <div className="font-semibold text-foreground">
-                    {reconcileTarget.id} &middot; {reconcileTarget.assetName}
-                  </div>
-                  <div className="mt-1 text-muted-foreground">
-                    Received: {gap.receivedQty} &middot; Verified posted:{" "}
-                    {gap.verifiedPostedQty} &middot; Unverified:{" "}
-                    {gap.unverifiedQty}
-                  </div>
-                  {gap.issue && (
-                    <div className="mt-1.5 text-amber-300">{gap.issue}</div>
-                  )}
-                </div>
-              )
-            })()}
-            {reconcileError && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                {reconcileError}
-              </div>
-            )}
-            <Field label="Verification Outcome">
-              <select
-                value={reconcileDecision}
-                onChange={(e) =>
-                  setReconcileDecision(
-                    e.target.value as "already-posted" | "post-missing-stock",
-                  )
-                }
-                className={fieldCls}
-                aria-label="Verification outcome"
-              >
-                <option value="already-posted">
-                  Confirm already stocked (leave inventory unchanged)
-                </option>
-                <option value="post-missing-stock">
-                  Post missing units to matching inventory asset
-                </option>
-              </select>
-            </Field>
-            <Field label="Verified Quantity">
-              <Input
-                type="number"
-                min={1}
-                max={Math.max(
-                  1,
-                  getAcquisitionReconciliationGap(state, reconcileTarget)
-                    .unverifiedQty,
-                )}
-                value={reconcileQty}
-                onChange={(e) => setReconcileQty(e.target.value)}
-                aria-label="Verified quantity"
-              />
-            </Field>
-            <Field label="Audit Reason (required)">
-              <textarea
-                rows={3}
-                value={reconcileReason}
-                onChange={(e) => setReconcileReason(e.target.value)}
-                placeholder="Cite physical bin count, receiving log, or invoice reference..."
-                className={fieldCls}
-                aria-label="Audit reason"
-              />
-            </Field>
-            <div className="flex justify-end gap-2 border-t border-line pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setReconcileTarget(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  !reconcileReason.trim() ||
-                  Number(reconcileQty) < 1 ||
-                  !Number.isFinite(Number(reconcileQty))
-                }
-              >
-                Confirm Reconciliation
-              </Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-    </div>
+    </Modal>
   )
 }
 

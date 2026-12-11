@@ -120,7 +120,7 @@ function loadStudioModule() {
 function prefetchStudio() {
   // Fetch the lazy UI while the user opens the file picker. Do not start
   // segmentation or download model weights until an image is selected.
-  void loadStudioModule().catch(() => {})
+  void loadStudioModule().catch(() => { })
 }
 
 const BackgroundRemovalStudioModal = lazy(loadStudioModule)
@@ -209,11 +209,11 @@ export default function AssetInventoryModule({
   const [studioSession, setStudioSession] = useState<
     | { kind: "file"; file: File }
     | {
-        kind: "reopen"
-        imageSrc: string
-        framing?: ThumbnailFraming
-        snapshot?: StudioSnapshot | null
-      }
+      kind: "reopen"
+      imageSrc: string
+      framing?: ThumbnailFraming
+      snapshot?: StudioSnapshot | null
+    }
     | null
   >(null)
   const [savedStudioSnapshot, setSavedStudioSnapshot] =
@@ -450,45 +450,9 @@ export default function AssetInventoryModule({
         title="Asset Inventory"
         subtitle="Review available, allocated, and dispatched stock."
         actions={
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
-            <div
-              role="group"
-              aria-label="Inventory view"
-              className="inline-flex h-9 items-center gap-1 rounded-full border border-line bg-card p-1"
-            >
-              <button
-                type="button"
-                aria-pressed={viewMode === "grid"}
-                onClick={() => setViewMode("grid")}
-                className={cx(
-                  "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors",
-                  viewMode === "grid"
-                    ? "bg-invert text-invert-fg"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <LayoutGrid size={14} aria-hidden />
-                Grid
-              </button>
-              <button
-                type="button"
-                aria-pressed={viewMode === "list"}
-                onClick={() => setViewMode("list")}
-                className={cx(
-                  "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors",
-                  viewMode === "list"
-                    ? "bg-invert text-invert-fg"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <List size={14} aria-hidden />
-                List
-              </button>
-            </div>
-            <Button type="button" icon={Plus} onClick={openAddModal}>
-              Add item
-            </Button>
-          </div>
+          <Button type="button" icon={Plus} onClick={openAddModal}>
+            Add item
+          </Button>
         }
       />
 
@@ -506,16 +470,52 @@ export default function AssetInventoryModule({
             </button>
           ))}
         </div>
-        <label className="em-search">
-          <Search size={15} strokeWidth={1.5} aria-hidden />
-          <span className="sr-only">Search assets</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search assets"
-          />
-        </label>
+        <div className="flex w-full flex-wrap items-center justify-end gap-3 md:w-auto">
+          <label className="em-search">
+            <Search size={15} strokeWidth={1.5} aria-hidden />
+            <span className="sr-only">Search assets</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search assets"
+            />
+          </label>
+          <div
+            role="group"
+            aria-label="Inventory view"
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-line bg-card p-1"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+              className={cx(
+                "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors",
+                viewMode === "grid"
+                  ? "bg-invert text-invert-fg"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <LayoutGrid size={14} aria-hidden />
+              Grid
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={cx(
+                "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors",
+                viewMode === "list"
+                  ? "bg-invert text-invert-fg"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <List size={14} aria-hidden />
+              List
+            </button>
+          </div>
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -713,27 +713,27 @@ export default function AssetInventoryModule({
                   )}
                 />
               </div>
-                {draft.image && (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    title="Open background removal studio"
-                    aria-label="Open background removal studio"
-                    onClick={() =>
-                      setStudioSession({
-                        kind: "reopen",
-                        imageSrc: draft.image,
-                        framing: draft.thumbnailFraming,
-                        snapshot: savedStudioSnapshot,
-                      })
-                    }
-                    onPointerEnter={prefetchStudio}
-                    onFocus={prefetchStudio}
-                    className="absolute top-0 right-0 z-10 flex size-6 items-center justify-center rounded-md border border-line bg-panel/90 text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-elev disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <Maximize2 className="size-3.5" aria-hidden />
-                  </button>
-                )}
+              {draft.image && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  title="Open background removal studio"
+                  aria-label="Open background removal studio"
+                  onClick={() =>
+                    setStudioSession({
+                      kind: "reopen",
+                      imageSrc: draft.image,
+                      framing: draft.thumbnailFraming,
+                      snapshot: savedStudioSnapshot,
+                    })
+                  }
+                  onPointerEnter={prefetchStudio}
+                  onFocus={prefetchStudio}
+                  className="absolute top-0 right-0 z-10 flex size-6 items-center justify-center rounded-md border border-line bg-panel/90 text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-elev disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <Maximize2 className="size-3.5" aria-hidden />
+                </button>
+              )}
               <div className="min-w-0 flex-1 space-y-2 pr-8">
                 <div>
                   <p className="text-[14px] font-semibold text-foreground">

@@ -194,6 +194,13 @@ export type DailyGroupProgressReport = {
   submittedAt: string
 }
 
+export type MediaIntegrityMetadata = {
+  sha256?: string
+  capturedAt?: string
+  signatureStatus?: "match" | "mismatch" | "unavailable"
+  simulated?: boolean
+}
+
 export type VerificationSubmission = {
   id: string
   jobId: string
@@ -206,6 +213,7 @@ export type VerificationSubmission = {
   photoUrls: string[]
   summary: string
   isCorrectionResubmission?: boolean
+  mediaIntegrity?: MediaIntegrityMetadata
 }
 
 export type CorrectionRequestRecord = {
@@ -552,6 +560,7 @@ export type FieldIncidentReport = {
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
+  mediaIntegrity?: MediaIntegrityMetadata
   resolutionStatus: "Pending" | "Resolved"
   resolutionType?: IssueResolutionType
   resolutionNotes?: string
@@ -636,11 +645,13 @@ export type DeficitQueueEntry = {
   eventId: string
   eventTitle: string
   isGeneralStockroom?: boolean
+  reportId?: string
   assetId: string
   assetCode: string
   assetName: string
   category: string
   shortageQty: number
+  initialShortageQty?: number
   requiredQty?: number
   triggerSource?: "Event Allocation" | "Manual Request" | "Auto-Threshold"
   unitCost?: number
@@ -662,24 +673,16 @@ export type AcquisitionReceiptEntry = {
   postedAt?: string
 }
 
-export type AcquisitionReconciliationEntry = {
-  id: string
-  decision: "already-posted" | "post-missing-stock"
-  qty: number
-  reason: string
-  actorName: string
-  actorEmail: string
-  reconciledAt: string
-}
-
 export type AcquisitionOrder = {
   id: string
   operationId?: string
   deficitId?: string
   deficitIds?: string[]
+  reportId?: string
   eventId?: string
   eventTitle?: string
   vendorId?: string
+  poNumber?: string
   assetId: string
   assetCode: string
   assetName: string
@@ -692,8 +695,8 @@ export type AcquisitionOrder = {
   orderedByName: string
   createdAt: string
   receivedAt?: string
+  notes?: string
   receiptHistory?: AcquisitionReceiptEntry[]
-  reconciliationHistory?: AcquisitionReconciliationEntry[]
 }
 
 export type ThumbnailFraming = {
@@ -906,11 +909,41 @@ export type CancelledEventAuditRecord = {
   releasedReservations: { assetId: string; name: string; allocatedQty: number }[]
 }
 
+export type LeaveLetterStatus = "Waiting for checking" | "Approved" | "Declined"
+
+export type LeaveLetterRecord = {
+  id: string
+  crewEmail: string
+  crewName: string
+  requestedStart: string
+  requestedEnd: string
+  startDate?: string
+  endDate?: string
+  message: string
+  status: LeaveLetterStatus
+  submittedAt: string
+  decidedAt?: string
+  decidedByEmail?: string
+  decidedByName?: string
+  decisionNote?: string
+}
+
+export type CrewNotificationDeliveryRecord = {
+  id: string
+  eventId: string
+  crewEmail: string
+  role: "Production" | "Onsite" | "Both"
+  deliveredAt: string
+  channel?: "in-app" | "email" | "sms"
+}
+
 export type OperationsStoreState = {
   version: number
   migratedAt?: string
   vendors?: VendorRecord[]
   cancelledEvents?: CancelledEventAuditRecord[]
+  leaveLetters?: LeaveLetterRecord[]
+  crewNotificationDeliveries?: CrewNotificationDeliveryRecord[]
   inventory: WarehouseInventoryItem[]
   orderRequests: WarehouseOrderRequest[]
   fabricationJobs: FabricationJob[]

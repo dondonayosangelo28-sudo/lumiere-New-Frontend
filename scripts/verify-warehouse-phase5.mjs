@@ -793,7 +793,7 @@ const requiredUiStrings = [
   "No assigned events or scheduled work yet",
   "Submit Final Loading Checklist (Team Lead)",
   "Not saved—changes may be lost on refresh.",
-  "Approve Finished Work",
+  "match client-approved specifications.",
 ]
 for (const s of requiredUiStrings) {
   const plain = s.replace("&amp;", "&")

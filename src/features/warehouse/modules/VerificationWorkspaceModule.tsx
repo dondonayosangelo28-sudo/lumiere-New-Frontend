@@ -1,42 +1,153 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
-  RotateCcw,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Eye,
+  FileQuestion,
   Search,
-  ShieldAlert,
+  Send,
 } from "lucide-react"
-import { Badge, Button, Card, Field, Input, PageHeader } from "../../../components/ui/ui"
-import { Visual, fmtStamp, textareaCls } from "../../event-manager/shared"
+import { SelectField } from "../../../components/admin/AdminKit"
+import Drawer from "../../../components/overlay/Drawer"
+import Modal from "../../../components/overlay/Modal"
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Input,
+  PageHeader,
+  cx,
+} from "../../../components/ui/ui"
 import {
   approveProductionJobFinishedWork,
   requestProductionJobCorrections,
   useOperationsStore,
+  type FabricationJob,
   type OperationsNavigationContext,
   type OpsActor,
+  type VerificationSubmission,
+  type WarehouseOrderRequest,
 } from "../../../operations/store"
+import { Visual, fmtStamp, textareaCls } from "../../event-manager/shared"
 import { notifyMutationResult, useNotify } from "../warehouse-shared"
+import {
+  extractManilaDateKey,
+  formatManilaDateTile,
+  formatManilaMonthDay,
+  getInitials,
+  getManilaTodayKey,
+} from "./crewSchedulingUtils"
+import {
+  ASSET_STATUS_LABELS,
+  getEventProductionBounds,
+  getJobProgressMetrics,
+  manilaDaysBetween,
+} from "./productionHelpers"
 
-type VerifyChecklistDraft = {
-  fullQuantityFinished: boolean
-  matchesClientApprovedSpec: boolean
-  correctionsResolved: boolean
-  notes: string
+type TabKey = "Queue" | "History"
+type SortOrder = "oldest" | "newest"
+
+type SendBackDraft = {
+  open: boolean
+  reason: string
+  responsibleWorkers: string[]
 }
 
-type CorrectionDraft = {
-  open: boolean
-  explanation: string
-  referencePhotoUrl: string
-  responsibleWorkers: string[]
-  includeAdditionalShift: boolean
-  shiftCrewEmail: string
-  shiftStartDateTime: string
-  shiftEndDateTime: string
-  shiftBreakMinutes: string
-  shiftBreakStart: string
-  shiftBreakEnd: string
+function formatShortManilaDateTime(iso: string | undefined): string {
+  if (!iso) return "Time not recorded"
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return "Time not recorded"
+  return new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(ms))
+}
+
+type CorrectionRequestEntry = NonNullable<
+  FabricationJob["correctionRequests"]
+>[number]
+
+function findMatchingCorrection(
+  job: FabricationJob,
+  sub: VerificationSubmission,
+  nextSubSubmittedAt?: string,
+): CorrectionRequestEntry | undefined {
+  const subMs = Date.parse(sub.submittedAt) || 0
+  const nextMs = nextSubSubmittedAt
+    ? Date.parse(nextSubSubmittedAt) || Number.POSITIVE_INFINITY
+    : Number.POSITIVE_INFINITY
+  return (job.correctionRequests ?? []).find((c) => {
+    const reqMs = Date.parse(c.requestedAt) || 0
+    return reqMs >= subMs && reqMs <= nextMs
+  })
+}
+
+function getSubmissionOutcome(
+  job: FabricationJob,
+  sub: VerificationSubmission,
+  nextSubSubmittedAt?: string,
+): "Awaiting verification" | "Approved" | "Sent back" {
+  const lastSubId = job.submissions?.[job.submissions.length - 1]?.id
+  if (
+    job.approval?.submissionId === sub.id ||
+    (job.status === "Ready to Load" && sub.id === lastSubId)
+  ) {
+    return "Approved"
+  }
+  if (job.status === "Awaiting Verification" && sub.id === lastSubId) {
+    return "Awaiting verification"
+  }
+  const matchedCorr = findMatchingCorrection(job, sub, nextSubSubmittedAt)
+  if (matchedCorr || job.status === "Needs Correction") {
+    return "Sent back"
+  }
+  return job.status === "Ready to Load" ? "Approved" : "Sent back"
+}
+
+function displayQueueStatusLabel(
+  status: "Awaiting verification" | "Approved" | "Sent back",
+): string {
+  if (status === "Awaiting verification") {
+    return ASSET_STATUS_LABELS["Awaiting verification"]
+  }
+  if (status === "Sent back") return "Sent back"
+  return "Approved"
+}
+
+function StatusDotBadge({
+  status,
+}: {
+  status: "Awaiting verification" | "Approved" | "Sent back"
+}) {
+  const tone =
+    status === "Approved"
+      ? "success"
+      : status === "Sent back"
+        ? "danger"
+        : "info"
+  const dotCls =
+    status === "Approved"
+      ? "bg-emerald-400"
+      : status === "Sent back"
+        ? "bg-rose-400"
+        : "bg-sky-400"
+  return (
+    <Badge tone={tone}>
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden className={cx("size-1.5 rounded-full", dotCls)} />
+        {displayQueueStatusLabel(status)}
+      </span>
+    </Badge>
+  )
 }
 
 export default function VerificationWorkspaceModule({
@@ -57,697 +168,1429 @@ export default function VerificationWorkspaceModule({
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
+  const todayKey = getManilaTodayKey()
 
-  const [search, setSearch] = useState("")
-  const [focusedJobId, setFocusedJobId] = useState<string>(initialJobId ?? "")
-  const [statusFilter, setStatusFilter] = useState<
-    "awaiting" | "ready" | "all"
-  >(() => (initialJobId ? "all" : "awaiting"))
-
-  const [checklistByJob, setChecklistByJob] = useState<Record<string, VerifyChecklistDraft>>({})
-  const [correctionByJob, setCorrectionByJob] = useState<Record<string, CorrectionDraft>>({})
+  const [tab, setTab] = useState<TabKey>("Queue")
+  const [query, setQuery] = useState("")
+  const [eventFilter, setEventFilter] = useState(initialEventId ?? "")
+  const [statusFilter, setStatusFilter] = useState("")
+  const [sourceFilter, setSourceFilter] = useState("")
+  const [sortOrder, setSortOrder] = useState<SortOrder>("oldest")
+  const [detailJobId, setDetailJobId] = useState<string | null>(
+    () => initialJobId || null,
+  )
+  const [expandedEventIds, setExpandedEventIds] = useState<string[]>(() => {
+    if (initialJobId) {
+      const targetJob = state.fabricationJobs.find((j) => j.id === initialJobId)
+      if (targetJob) return [targetJob.eventId]
+    }
+    if (embedded && initialEventId) return [initialEventId]
+    return []
+  })
 
   useEffect(() => {
-    if (initialJobId !== undefined) {
-      setFocusedJobId(initialJobId)
-      if (initialJobId) setStatusFilter("all")
+    if (initialEventId !== undefined) {
+      setEventFilter(initialEventId)
     }
-  }, [initialJobId])
+  }, [initialEventId])
 
-  const getChecklist = (jobId: string): VerifyChecklistDraft =>
-    checklistByJob[jobId] ?? {
-      fullQuantityFinished: false,
-      matchesClientApprovedSpec: false,
-      correctionsResolved: false,
-      notes: "",
+  useEffect(() => {
+    if (initialJobId) {
+      setTab("Queue")
+      setDetailJobId(initialJobId)
+      const job = state.fabricationJobs.find((j) => j.id === initialJobId)
+      if (job) {
+        setExpandedEventIds([job.eventId])
+      }
     }
+  }, [initialJobId, state.fabricationJobs])
 
-  const updateChecklist = (
-    jobId: string,
-    patch: Partial<VerifyChecklistDraft>,
+  const effectiveEventFilter = embedded ? (initialEventId ?? "") : eventFilter
+
+  const orderMap = useMemo(
+    () => new Map(state.orderRequests.map((o) => [o.eventId, o])),
+    [state.orderRequests],
+  )
+
+  const scopedJobs = useMemo(
+    () =>
+      embedded
+        ? state.fabricationJobs.filter(
+          (j) => Boolean(initialEventId) && j.eventId === initialEventId,
+        )
+        : state.fabricationJobs,
+    [embedded, initialEventId, state.fabricationJobs],
+  )
+
+  const getReporterName = (
+    job: FabricationJob,
+    order: WarehouseOrderRequest | undefined,
   ) => {
-    setChecklistByJob((prev) => ({
-      ...prev,
-      [jobId]: { ...getChecklist(jobId), ...patch },
-    }))
+    const latest = job.submissions?.[job.submissions.length - 1]
+    if (latest?.submittedByName) return latest.submittedByName
+    if (job.productionLeadName) return job.productionLeadName
+    const leadEmail = (
+      job.productionLeadEmail ||
+      job.participantEmails?.[0] ||
+      job.assignedCrewEmails[0] ||
+      ""
+    ).toLowerCase()
+    const rosterMatch = order?.eventRoster?.find(
+      (r) => r.crewEmail.toLowerCase() === leadEmail,
+    )
+    return rosterMatch?.crewName || leadEmail || "Assigned reporter"
   }
 
-  const getCorrectionDraft = (
-    job: (typeof state.fabricationJobs)[number],
-  ): CorrectionDraft => {
-    if (correctionByJob[job.id]) return correctionByJob[job.id]
-    const participants =
+  const stats = useMemo(() => {
+    const waiting = scopedJobs.filter(
+      (j) => j.status === "Awaiting Verification",
+    ).length
+    const approvedThisWeek = scopedJobs.filter((j) => {
+      if (j.status !== "Ready to Load" && !j.approval) return false
+      const dateKey = extractManilaDateKey(
+        j.approval?.verifiedAt ?? j.verifiedAt,
+      )
+      if (!dateKey) return false
+      const age = manilaDaysBetween(dateKey, todayKey)
+      return age >= 0 && age <= 6
+    }).length
+    const sentBack = scopedJobs.reduce(
+      (sum, j) => sum + (j.correctionRequests?.length ?? 0),
+      0,
+    )
+
+    const eventIds = new Set(scopedJobs.map((j) => j.eventId))
+    let checkWindow = 0
+    const windowBanners: {
+      eventId: string
+      eventTitle: string
+      daysToEvent: number
+      deadlineDate: string
+      countdown: string
+    }[] = []
+
+    for (const eid of eventIds) {
+      const order = orderMap.get(eid)
+      const jobs = scopedJobs.filter((j) => j.eventId === eid)
+      const bounds = getEventProductionBounds(order, jobs)
+      const allReady = jobs.every((j) => j.status === "Ready to Load")
+      const daysToEvent = manilaDaysBetween(todayKey, bounds.eventDate)
+      if (!allReady && daysToEvent >= 0 && daysToEvent <= 2) {
+        checkWindow += 1
+        const diffDeadline = manilaDaysBetween(todayKey, bounds.deadlineDate)
+        windowBanners.push({
+          eventId: eid,
+          eventTitle: order?.eventTitle ?? jobs[0].eventTitle,
+          daysToEvent,
+          deadlineDate: bounds.deadlineDate,
+          countdown:
+            diffDeadline < 0
+              ? `Deadline passed ${Math.abs(diffDeadline)}d ago`
+              : `Deadline in ${diffDeadline}d`,
+        })
+      }
+    }
+
+    return { waiting, approvedThisWeek, sentBack, checkWindow, windowBanners }
+  }, [orderMap, scopedJobs, todayKey])
+
+  const queueGroups = useMemo(() => {
+    if (sourceFilter === "Onsite update") return []
+    const q = query.trim().toLowerCase()
+    const jobsByEvent = new Map<string, FabricationJob[]>()
+    for (const j of scopedJobs) {
+      const list = jobsByEvent.get(j.eventId) ?? []
+      list.push(j)
+      jobsByEvent.set(j.eventId, list)
+    }
+
+    const groups: {
+      eventId: string
+      eventTitle: string
+      venue: string
+      eventDate: string
+      order: WarehouseOrderRequest | undefined
+      items: {
+        job: FabricationJob
+        status: "Awaiting verification" | "Approved" | "Sent back"
+        reporterName: string
+        latestTimestamp: number
+        latestIso: string
+        submissionCount: number
+        waiting: boolean
+      }[]
+      waitingCount: number
+    }[] = []
+
+    for (const [eid, jobs] of jobsByEvent.entries()) {
+      if (effectiveEventFilter && eid !== effectiveEventFilter) continue
+      const order = orderMap.get(eid)
+      const bounds = getEventProductionBounds(order, jobs)
+      const eventTitle = order?.eventTitle ?? jobs[0].eventTitle
+      const venue = order?.venue ?? "Warehouse Workshop"
+
+      const items = jobs
+        .flatMap((job) => {
+          const subs = job.submissions ?? []
+          const corrs = job.correctionRequests ?? []
+          const hasReviewableActivity =
+            job.status === "Awaiting Verification" ||
+            job.status === "Ready to Load" ||
+            subs.length > 0 ||
+            corrs.length > 0 ||
+            job.linkedShiftPhotoIds.length > 0
+          if (!hasReviewableActivity) return []
+
+          const status: "Awaiting verification" | "Approved" | "Sent back" =
+            job.status === "Awaiting Verification"
+              ? "Awaiting verification"
+              : job.status === "Ready to Load"
+                ? "Approved"
+                : "Sent back"
+
+          if (statusFilter && status !== statusFilter) return []
+          const reporterName = getReporterName(job, order)
+          if (
+            q &&
+            !`${job.spec.name} ${eventTitle} ${reporterName}`
+              .toLowerCase()
+              .includes(q)
+          ) {
+            return []
+          }
+
+          const latestIso =
+            subs[subs.length - 1]?.submittedAt ??
+            corrs[corrs.length - 1]?.requestedAt ??
+            job.verifiedAt ??
+            job.updatedAt
+          const latestTimestamp = Date.parse(latestIso) || 0
+
+          return [
+            {
+              job,
+              status,
+              reporterName,
+              latestTimestamp,
+              latestIso,
+              submissionCount: Math.max(
+                1,
+                subs.length || job.linkedShiftPhotoIds.length,
+              ),
+              waiting: status === "Awaiting verification",
+            },
+          ]
+        })
+        .sort(
+          (a, b) =>
+            Number(b.waiting) - Number(a.waiting) ||
+            (sortOrder === "oldest"
+              ? a.latestTimestamp - b.latestTimestamp
+              : b.latestTimestamp - a.latestTimestamp),
+        )
+
+      if (items.length === 0) continue
+      groups.push({
+        eventId: eid,
+        eventTitle,
+        venue,
+        eventDate: bounds.eventDate,
+        order,
+        items,
+        waitingCount: items.filter((i) => i.waiting).length,
+      })
+    }
+
+    return groups.sort(
+      (a, b) =>
+        Number(b.waitingCount > 0) - Number(a.waitingCount > 0) ||
+        a.eventDate.localeCompare(b.eventDate),
+    )
+  }, [
+    effectiveEventFilter,
+    orderMap,
+    query,
+    scopedJobs,
+    sortOrder,
+    sourceFilter,
+    statusFilter,
+  ])
+
+  const historyItems = useMemo(() => {
+    if (sourceFilter === "Onsite update") return []
+    const q = query.trim().toLowerCase()
+    const items: {
+      id: string
+      job: FabricationJob
+      eventTitle: string
+      status: "Approved" | "Sent back"
+      quantityLabel: string
+      shortDate: string
+      reviewerLine: string
+      timestampMs: number
+      note?: string
+    }[] = []
+
+    for (const job of scopedJobs) {
+      if (effectiveEventFilter && job.eventId !== effectiveEventFilter) continue
+      const order = orderMap.get(job.eventId)
+      const eventTitle = order?.eventTitle ?? job.eventTitle
+      const orderedSubs = [...(job.submissions ?? [])].sort(
+        (a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt),
+      )
+      const matchedCorrectionIds = new Set<string>()
+
+      orderedSubs.forEach((sub, idx) => {
+        const nextSub = orderedSubs[idx + 1]
+        const outcome = getSubmissionOutcome(job, sub, nextSub?.submittedAt)
+        if (outcome === "Awaiting verification") return
+        if (statusFilter && outcome !== statusFilter) return
+        const matchedCorr = findMatchingCorrection(
+          job,
+          sub,
+          nextSub?.submittedAt,
+        )
+        if (matchedCorr) matchedCorrectionIds.add(matchedCorr.id)
+
+        const verifierName =
+          job.approval?.verifiedByName ??
+          job.verifiedByName ??
+          "Warehouse manager"
+        const verifiedIso = job.approval?.verifiedAt ?? job.verifiedAt
+        const decisionIso =
+          outcome === "Approved"
+            ? (verifiedIso ?? sub.submittedAt)
+            : (matchedCorr?.requestedAt ?? sub.submittedAt)
+        const note =
+          outcome === "Approved"
+            ? (job.approval?.notes ?? job.verificationNotes)
+            : (matchedCorr?.explanation ?? job.correctionNotes)
+
+        if (
+          q &&
+          !`${job.spec.name} ${eventTitle} ${sub.submittedByName} ${verifierName} ${note ?? ""}`
+            .toLowerCase()
+            .includes(q)
+        ) {
+          return
+        }
+
+        const dateKey = extractManilaDateKey(sub.submittedAt || decisionIso)
+        const countedQty =
+          outcome === "Approved" ? job.spec.requestedQty : sub.completedQty
+
+        items.push({
+          id: `hist-sub-${sub.id}`,
+          job,
+          eventTitle,
+          status: outcome,
+          quantityLabel: `${countedQty} items`,
+          shortDate: dateKey ? formatManilaMonthDay(dateKey) : "Date unrecorded",
+          reviewerLine:
+            outcome === "Approved"
+              ? `Approved by ${verifierName} · ${verifiedIso ? fmtStamp(verifiedIso) : "Time not recorded"} · ${countedQty} counted`
+              : matchedCorr
+                ? `Sent back by ${matchedCorr.requestedByName} · ${fmtStamp(matchedCorr.requestedAt)}`
+                : "",
+          timestampMs: Date.parse(decisionIso) || 0,
+          note: note?.trim() || undefined,
+        })
+      })
+
+      for (const corr of job.correctionRequests ?? []) {
+        if (matchedCorrectionIds.has(corr.id)) continue
+        if (statusFilter && statusFilter !== "Sent back") continue
+        if (
+          q &&
+          !`${job.spec.name} ${eventTitle} ${corr.requestedByName} ${corr.explanation}`
+            .toLowerCase()
+            .includes(q)
+        ) {
+          continue
+        }
+        const dateKey = extractManilaDateKey(corr.requestedAt)
+        items.push({
+          id: `hist-corr-${corr.id}`,
+          job,
+          eventTitle,
+          status: "Sent back",
+          quantityLabel: `${job.spec.requestedQty} items`,
+          shortDate: dateKey ? formatManilaMonthDay(dateKey) : "Date unrecorded",
+          reviewerLine: `Sent back by ${corr.requestedByName} · ${fmtStamp(corr.requestedAt)}`,
+          timestampMs: Date.parse(corr.requestedAt) || 0,
+          note: corr.explanation?.trim() || undefined,
+        })
+      }
+
+      if (
+        orderedSubs.length === 0 &&
+        job.status === "Ready to Load" &&
+        (!statusFilter || statusFilter === "Approved")
+      ) {
+        const verifierName =
+          job.approval?.verifiedByName ??
+          job.verifiedByName ??
+          "Warehouse manager"
+        const verifiedIso = job.approval?.verifiedAt ?? job.verifiedAt
+        const note = job.approval?.notes ?? job.verificationNotes
+        if (
+          !q ||
+          `${job.spec.name} ${eventTitle} ${verifierName} ${note ?? ""}`
+            .toLowerCase()
+            .includes(q)
+        ) {
+          const dateKey = extractManilaDateKey(verifiedIso ?? job.updatedAt)
+          items.push({
+            id: `hist-job-${job.id}`,
+            job,
+            eventTitle,
+            status: "Approved",
+            quantityLabel: `${job.spec.requestedQty} items`,
+            shortDate: dateKey
+              ? formatManilaMonthDay(dateKey)
+              : "Date unrecorded",
+            reviewerLine: `Approved by ${verifierName} · ${verifiedIso ? fmtStamp(verifiedIso) : "Time not recorded"} · ${job.spec.requestedQty} counted`,
+            timestampMs: Date.parse(verifiedIso ?? job.updatedAt) || 0,
+            note: note?.trim() || undefined,
+          })
+        }
+      }
+    }
+
+    return items.sort((a, b) =>
+      sortOrder === "oldest"
+        ? a.timestampMs - b.timestampMs
+        : b.timestampMs - a.timestampMs,
+    )
+  }, [
+    effectiveEventFilter,
+    orderMap,
+    query,
+    scopedJobs,
+    sortOrder,
+    sourceFilter,
+    statusFilter,
+  ])
+
+  const eventOptions = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const j of state.fabricationJobs) {
+      const o = orderMap.get(j.eventId)
+      seen.set(j.eventId, o?.eventTitle ?? j.eventTitle)
+    }
+    return [...seen.entries()].map(([value, label]) => ({ value, label }))
+  }, [orderMap, state.fabricationJobs])
+
+  const toggleEvent = (eventId: string) => {
+    setExpandedEventIds((cur) =>
+      cur.includes(eventId)
+        ? cur.filter((id) => id !== eventId)
+        : [...cur, eventId],
+    )
+  }
+
+  const collapseIfClear = (eventId: string, handledJobId: string) => {
+    const remainingWaiting = scopedJobs.filter(
+      (j) =>
+        j.eventId === eventId &&
+        j.id !== handledJobId &&
+        j.status === "Awaiting Verification",
+    ).length
+    if (remainingWaiting === 0) {
+      setExpandedEventIds((cur) => cur.filter((id) => id !== eventId))
+    }
+  }
+
+  const detailJob = detailJobId
+    ? state.fabricationJobs.find((j) => j.id === detailJobId) ?? null
+    : null
+  const detailOrder = detailJob ? orderMap.get(detailJob.eventId) : undefined
+  const hasActiveFilters = Boolean(
+    query.trim() || effectiveEventFilter || statusFilter || sourceFilter,
+  )
+
+  return (
+    <div className="space-y-5">
+      {!embedded ? (
+        <PageHeader
+          crumbs={["Warehouse Operations", "Verification"]}
+          title="Verification"
+          subtitle="Audit submitted evidence and counted quantities from reporters."
+        />
+      ) : (
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">
+            Verification
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            Audit submitted evidence and counted quantities from reporters.
+          </p>
+        </div>
+      )}
+
+      <div className="dashboard-surfaces space-y-4">
+        <Card className="overflow-hidden">
+          {/* Underline Tabs */}
+          <div
+            role="tablist"
+            aria-label="Verification section"
+            className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "Queue"}
+              onClick={() => setTab("Queue")}
+              className={cx(
+                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                tab === "Queue"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>Queue</span>
+              {stats.waiting > 0 && (
+                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                  {stats.waiting}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "History"}
+              onClick={() => setTab("History")}
+              className={cx(
+                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                tab === "History"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>History</span>
+            </button>
+          </div>
+
+          {/* 4 Summary Cards */}
+          <dl className="grid grid-cols-2 gap-3 border-b border-line p-4 sm:grid-cols-4 sm:p-5">
+            {[
+              { label: "Waiting for checking", value: stats.waiting },
+              { label: "Approved this week", value: stats.approvedThisWeek },
+              { label: "Sent back", value: stats.sentBack },
+              {
+                label: "Events in 2-day check window",
+                value: stats.checkWindow,
+              },
+            ].map((s) => (
+              <div
+                key={s.label}
+                className="rounded-xl border border-line bg-elev/25 px-4 py-3.5"
+              >
+                <dt className="text-xs text-muted-foreground">{s.label}</dt>
+                <dd className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
+                  {s.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          {/* Filter Row */}
+          <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-4 py-3 sm:px-5">
+            <div className="relative min-w-[200px] max-w-xs flex-1">
+              <Search
+                size={14}
+                aria-hidden
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search assets or events"
+                aria-label="Search verification items"
+                className="h-9! pl-9! text-xs!"
+              />
+            </div>
+
+            {!embedded && (
+              <div className="w-full sm:w-52">
+                <SelectField
+                  label="Filter by event"
+                  value={eventFilter}
+                  onChange={setEventFilter}
+                >
+                  <option value="">All events</option>
+                  {eventOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            )}
+
+            <div className="w-full sm:w-44">
+              <SelectField
+                label="Filter by status"
+                value={statusFilter}
+                onChange={setStatusFilter}
+              >
+                <option value="">All statuses</option>
+                <option value="Awaiting verification">
+                  Waiting for checking
+                </option>
+                <option value="Approved">Approved</option>
+                <option value="Sent back">Sent back</option>
+              </SelectField>
+            </div>
+
+            <div className="w-full sm:w-36">
+              <SelectField
+                label="Sort verification updates"
+                value={sortOrder}
+                onChange={(v) => setSortOrder(v as SortOrder)}
+              >
+                <option value="oldest">Oldest first</option>
+                <option value="newest">Newest first</option>
+              </SelectField>
+            </div>
+
+            <div className="w-full sm:w-44">
+              <SelectField
+                label="Filter by source"
+                value={sourceFilter}
+                onChange={setSourceFilter}
+              >
+                <option value="">All sources</option>
+                <option value="Production update">Production update</option>
+                <option value="Onsite update">Onsite update</option>
+              </SelectField>
+            </div>
+          </div>
+
+          {/* Tab Body */}
+          {tab === "Queue" ? (
+            <div className="divide-y divide-line">
+              {queueGroups.length === 0 ? (
+                <div className="px-6 py-12 text-center">
+                  <CheckCircle2
+                    size={24}
+                    className="mx-auto text-emerald-500/70"
+                    aria-hidden
+                  />
+                  <p className="mt-2 text-sm font-semibold text-foreground">
+                    {hasActiveFilters
+                      ? "No items match these filters"
+                      : "No items waiting"}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {hasActiveFilters
+                      ? "Try changing the search or filters."
+                      : "All submitted items have been reviewed."}
+                  </p>
+                </div>
+              ) : (
+                queueGroups.map((group) => {
+                  const expanded = expandedEventIds.includes(group.eventId)
+                  const tile = formatManilaDateTile(group.eventDate)
+                  return (
+                    <div key={group.eventId}>
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={() => toggleEvent(group.eventId)}
+                        className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors hover:bg-elev/30 sm:px-5"
+                      >
+                        <div className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-center leading-tight">
+                          <span className="text-xs font-bold tabular-nums text-foreground">
+                            {tile.day}
+                          </span>
+                          <span className="text-[9px] font-semibold uppercase text-muted-foreground">
+                            {tile.month}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {group.eventTitle}
+                          </p>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {group.venue}
+                          </p>
+                        </div>
+                        <span
+                          className={cx(
+                            "rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums",
+                            group.waitingCount > 0
+                              ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                              : "border-line bg-elev text-muted-foreground",
+                          )}
+                        >
+                          {group.waitingCount}{" "}
+                          {group.waitingCount === 1 ? "item" : "items"} waiting
+                        </span>
+                        {expanded ? (
+                          <ChevronDown
+                            size={16}
+                            className="shrink-0 text-muted-foreground"
+                          />
+                        ) : (
+                          <ChevronRight
+                            size={16}
+                            className="shrink-0 text-muted-foreground"
+                          />
+                        )}
+                      </button>
+
+                      {expanded && (
+                        <div className="divide-y divide-line border-t border-line bg-elev/10">
+                          {group.items.map((item) => {
+                            const prog = getJobProgressMetrics(item.job)
+                            return (
+                              <article
+                                key={item.job.id}
+                                className="grid grid-cols-1 items-center gap-3 px-4 py-3.5 sm:px-5 lg:grid-cols-[minmax(190px,1.6fr)_128px_minmax(156px,1.1fr)_172px_112px_96px]"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                                    {item.job.spec.name}
+                                  </p>
+                                </div>
+
+                                <div className="text-xs font-semibold tabular-nums text-foreground">
+                                  {prog.verifiedQty} of {prog.requestedQty}{" "}
+                                  approved
+                                </div>
+
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="grid size-6 shrink-0 place-items-center rounded-full border border-line bg-elev text-[10px] font-semibold text-foreground">
+                                      {getInitials(item.reporterName)}
+                                    </span>
+                                    <span className="truncate text-xs font-medium text-foreground">
+                                      {item.reporterName}
+                                    </span>
+                                  </div>
+                                  <time className="block text-[11px] text-muted-foreground">
+                                    {formatShortManilaDateTime(item.latestIso)}
+                                  </time>
+                                </div>
+
+                                <div className="flex items-center lg:justify-start">
+                                  <StatusDotBadge status={item.status} />
+                                </div>
+
+                                <span className="text-xs tabular-nums text-muted-foreground lg:text-right">
+                                  {item.submissionCount}{" "}
+                                  {item.submissionCount === 1
+                                    ? "submission"
+                                    : "submissions"}
+                                </span>
+
+                                <div className="flex items-center lg:justify-end">
+                                  <Button
+                                    className="h-8 px-3.5 text-xs"
+                                    onClick={() => setDetailJobId(item.job.id)}
+                                  >
+                                    <Eye size={13} />
+                                    Review
+                                  </Button>
+                                </div>
+                              </article>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-line">
+              {historyItems.length === 0 ? (
+                <div className="px-6 py-12 text-center">
+                  <FileQuestion
+                    size={24}
+                    className="mx-auto text-muted-foreground/60"
+                    aria-hidden
+                  />
+                  <p className="mt-2 text-sm font-semibold text-foreground">
+                    No history
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Verification decisions appear here.
+                  </p>
+                </div>
+              ) : (
+                historyItems.map((h) => (
+                  <article
+                    key={h.id}
+                    onClick={() => setDetailJobId(h.job.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault()
+                        setDetailJobId(h.job.id)
+                      }
+                    }}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`Inspect verification history for ${h.job.spec.name}`}
+                    className="grid cursor-pointer grid-cols-1 items-center gap-3.5 px-4 py-4 transition-colors hover:bg-elev/25 sm:px-5 lg:grid-cols-[auto_minmax(220px,1.3fr)_minmax(240px,1.7fr)_minmax(180px,1.2fr)]"
+                  >
+                    <span
+                      aria-hidden
+                      className={cx(
+                        "grid size-8 shrink-0 place-items-center rounded-full border",
+                        h.status === "Approved"
+                          ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-400"
+                          : "border-rose-500/30 bg-rose-500/12 text-rose-400",
+                      )}
+                    >
+                      {h.status === "Approved" ? (
+                        <CheckCircle2 size={14} />
+                      ) : (
+                        <AlertTriangle size={14} />
+                      )}
+                    </span>
+
+                    <div className="min-w-0 space-y-1">
+                      <p className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                        {h.job.spec.name}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-xs text-muted-foreground">
+                          {h.eventTitle}
+                        </span>
+                        <StatusDotBadge status={h.status} />
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5 text-xs text-muted-foreground">
+                      <p className="font-medium text-foreground/90">
+                        {h.quantityLabel}
+                      </p>
+                      <time className="block">{h.shortDate}</time>
+                      {h.reviewerLine && <p>{h.reviewerLine}</p>}
+                    </div>
+
+                    <div>
+                      {h.note && (
+                        <blockquote className="border-l-2 border-primary/70 pl-3 text-xs text-foreground/90">
+                          {h.note}
+                        </blockquote>
+                      )}
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Right-Side Review Submissions Drawer (Image 7) */}
+      <Drawer
+        open={detailJob !== null}
+        onClose={() => setDetailJobId(null)}
+        collapseSidebar={false}
+        title={detailJob?.spec.name ?? ""}
+        subtitle={
+          detailJob
+            ? `${getJobProgressMetrics(detailJob).verifiedQty} of ${detailJob.spec.requestedQty} items approved`
+            : undefined
+        }
+        eyebrow={
+          detailJob
+            ? `REVIEW SUBMISSIONS · ${(detailOrder?.eventTitle ?? detailJob.eventTitle).toUpperCase()}`
+            : undefined
+        }
+        headerClassName="pb-3"
+        bodyClassName="pt-0 pb-5"
+        footerClassName="border-t border-line pt-4"
+        footer={
+          detailJob ? (
+            <div className="flex w-full items-center justify-between gap-2">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  const eid = detailJob.eventId
+                  const jid = detailJob.id
+                  setDetailJobId(null)
+                  onNavigate?.("module-production", {
+                    eventId: eid,
+                    jobId: jid,
+                  })
+                }}
+              >
+                <ArrowRight size={14} />
+                Open in Production
+              </Button>
+              <Button variant="ghost" onClick={() => setDetailJobId(null)}>
+                Close
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {detailJob && (
+          <VerificationDetailBody
+            actor={actor}
+            job={detailJob}
+            order={detailOrder}
+            afterShiftPhotos={state.afterShiftPhotos}
+            notify={notify}
+            onHandled={() => {
+              collapseIfClear(detailJob.eventId, detailJob.id)
+              setDetailJobId(null)
+            }}
+          />
+        )}
+      </Drawer>
+    </div>
+  )
+}
+
+function getEligibleSubmissionQty(
+  job: FabricationJob,
+  sub?: VerificationSubmission,
+): number {
+  const verifiedQty = getJobProgressMetrics(job).verifiedQty
+  const remainingNeeded = Math.max(0, job.spec.requestedQty - verifiedQty)
+  const fallback = remainingNeeded > 0 ? remainingNeeded : job.spec.requestedQty
+  if (!sub) return fallback
+  return Math.max(1, Math.min(sub.completedQty, fallback))
+}
+
+function VerificationDetailBody({
+  actor,
+  job,
+  order,
+  afterShiftPhotos,
+  notify,
+  onHandled,
+}: {
+  actor: OpsActor
+  job: FabricationJob
+  order: WarehouseOrderRequest | undefined
+  afterShiftPhotos: ReturnType<typeof useOperationsStore>["afterShiftPhotos"]
+  notify: (text: string) => void
+  onHandled: () => void
+}) {
+  const [zoomSrc, setZoomSrc] = useState<string | null>(null)
+  const [copiedHashId, setCopiedHashId] = useState<string | null>(null)
+
+  const orderedAsc = useMemo(
+    () =>
+      [...(job.submissions ?? [])].sort(
+        (a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt),
+      ),
+    [job.submissions],
+  )
+
+  const submissions = useMemo(
+    () => [...orderedAsc].reverse(),
+    [orderedAsc],
+  )
+
+  const latestSub = submissions[0]
+  const [countedQuantity, setCountedQuantity] = useState<string>(() =>
+    String(getEligibleSubmissionQty(job, latestSub)),
+  )
+
+  const candidateResponsible = useMemo(() => {
+    const map = new Map<string, { email: string; name: string }>()
+    for (const r of (order?.eventRoster ?? []).filter((m) => !m.removedAt)) {
+      map.set(r.crewEmail.toLowerCase(), {
+        email: r.crewEmail.toLowerCase(),
+        name: r.crewName,
+      })
+    }
+    for (const e of job.participantEmails ?? job.assignedCrewEmails) {
+      const lower = e.toLowerCase()
+      if (!map.has(lower)) map.set(lower, { email: lower, name: e })
+    }
+    return [...map.values()]
+  }, [job.assignedCrewEmails, job.participantEmails, order?.eventRoster])
+
+  const defaultWorkers = useMemo(() => {
+    const assigned = (
       job.participantEmails && job.participantEmails.length > 0
         ? job.participantEmails
         : job.assignedCrewEmails
-    const defaultWorker = participants[0] || job.productionLeadEmail || ""
-    return {
-      open: false,
-      explanation: "",
-      referencePhotoUrl: "",
-      responsibleWorkers: defaultWorker ? [defaultWorker.toLowerCase()] : [],
-      includeAdditionalShift: false,
-      shiftCrewEmail: defaultWorker.toLowerCase(),
-      shiftStartDateTime: "2026-04-20T08:00",
-      shiftEndDateTime: "2026-04-20T12:00",
-      shiftBreakMinutes: "0",
-      shiftBreakStart: "",
-      shiftBreakEnd: "",
-    }
-  }
+    ).map((e) => e.toLowerCase())
+    if (assigned.length > 0) return assigned
+    if (job.productionLeadEmail) return [job.productionLeadEmail.toLowerCase()]
+    return candidateResponsible[0] ? [candidateResponsible[0].email] : []
+  }, [
+    candidateResponsible,
+    job.assignedCrewEmails,
+    job.participantEmails,
+    job.productionLeadEmail,
+  ])
 
-  const updateCorrectionDraft = (
-    job: (typeof state.fabricationJobs)[number],
-    patch: Partial<CorrectionDraft>,
-  ) => {
-    setCorrectionByJob((prev) => ({
-      ...prev,
-      [job.id]: { ...getCorrectionDraft(job), ...patch },
-    }))
-  }
-
-  const q = search.trim().toLowerCase()
-  const eventScopedJobs = embedded
-    ? state.fabricationJobs.filter((job) => Boolean(initialEventId) && job.eventId === initialEventId)
-    : state.fabricationJobs
-  const searchFilteredJobs = eventScopedJobs.filter((job) => {
-    if (!q) return true
-    const order = state.orderRequests.find((o) => o.eventId === job.eventId)
-    return `${job.eventTitle} ${order?.id ?? ""} ${job.id} ${job.spec.name}`
-      .toLowerCase()
-      .includes(q)
+  const [sendBack, setSendBack] = useState<SendBackDraft>({
+    open: false,
+    reason: "",
+    responsibleWorkers: defaultWorkers,
   })
 
-  const visibleJobs = searchFilteredJobs
-    .filter((job) => {
-      if (statusFilter === "awaiting") return job.status === "Awaiting Verification"
-      if (statusFilter === "ready") return job.status === "Ready to Load"
-      return true
+  useEffect(() => {
+    setCountedQuantity(String(getEligibleSubmissionQty(job, latestSub)))
+    setSendBack({
+      open: false,
+      reason: "",
+      responsibleWorkers: defaultWorkers,
     })
-    .slice()
-    .sort((a, b) => {
-      if (focusedJobId) {
-        if (a.id === focusedJobId && b.id !== focusedJobId) return -1
-        if (b.id === focusedJobId && a.id !== focusedJobId) return 1
-      }
-      const rank = (s: string) =>
-        s === "Awaiting Verification" ? 0 : s === "In Production" ? 1 : 2
-      return rank(a.status) - rank(b.status)
-    })
+  }, [defaultWorkers, job, latestSub])
 
-  const awaitingCount = searchFilteredJobs.filter(
-    (j) => j.status === "Awaiting Verification",
-  ).length
-  const readyCount = searchFilteredJobs.filter(
-    (j) => j.status === "Ready to Load",
-  ).length
+  const linkedPhotos = useMemo(
+    () =>
+      afterShiftPhotos.filter(
+        (p) =>
+          p.fabricationJobId === job.id ||
+          job.linkedShiftPhotoIds.includes(p.id),
+      ),
+    [afterShiftPhotos, job.id, job.linkedShiftPhotoIds],
+  )
+
+  const unresolvedFlags = (job.migrationReviewFlags ?? []).filter(
+    (f) => !f.resolvedAt,
+  )
+  const blockingApproveFlags = unresolvedFlags.filter(
+    (f) =>
+      f.blockingActions.includes("approve") ||
+      f.blockingActions.includes("loading-signoff"),
+  )
+  const hasOpenCorrection = (job.correctionRequests ?? []).some(
+    (c) => !c.resolvedAt,
+  )
+
+  const handleApprove = () => {
+    const res = approveProductionJobFinishedWork(actor, job.id, {
+      checklist: {
+        fullQuantityFinished: true,
+        matchesClientApprovedSpec: true,
+        correctionsResolved: !hasOpenCorrection,
+      },
+      notes: "",
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      `Items approved · ${job.spec.name} (${job.spec.requestedQty}) Ready to Load.`,
+    )
+    if (res.ok) onHandled()
+  }
+
+  const handleSendBack = () => {
+    const res = requestProductionJobCorrections(actor, {
+      jobId: job.id,
+      explanation: sendBack.reason,
+      responsibleCrewEmails: sendBack.responsibleWorkers,
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      `Sent back · ${job.spec.name} returned for rework.`,
+    )
+    if (res.ok) onHandled()
+  }
 
   return (
-    <div className="space-y-6">
-      {!embedded && (
-        <PageHeader
-          crumbs={["Dashboard", "Verification"]}
-          title="Verification"
-          subtitle="Inspect submitted custom builds against client-approved specifications and full required quantities, enforce the 3-point Warehouse verification checklist, or request targeted corrections."
-        />
+    <div className="space-y-4 border-t border-line pt-4">
+      {blockingApproveFlags.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-200"
+        >
+          <p className="font-semibold">
+            Migration review required before approval
+          </p>
+          {blockingApproveFlags.map((f) => (
+            <p key={f.id} className="mt-1 text-muted-foreground">
+              {f.message}
+            </p>
+          ))}
+        </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={statusFilter === "awaiting" ? "solid" : "outline"}
-            onClick={() => setStatusFilter("awaiting")}
-          >
-            Awaiting Verification ({awaitingCount})
-          </Button>
-          <Button
-            type="button"
-            variant={statusFilter === "ready" ? "solid" : "outline"}
-            onClick={() => setStatusFilter("ready")}
-          >
-            Ready to Load ({readyCount})
-          </Button>
-          <Button
-            type="button"
-            variant={statusFilter === "all" ? "solid" : "outline"}
-            onClick={() => setStatusFilter("all")}
-          >
-            All Production Jobs ({searchFilteredJobs.length})
-          </Button>
-        </div>
-
-        <div className="relative w-full lg:max-w-sm">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search event title, order ID, or job name..."
-            aria-label="Search verification jobs"
-            className="pl-9"
-          />
-        </div>
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-semibold text-foreground">
+          Submission history
+        </h3>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {submissions.length}{" "}
+          {submissions.length === 1 ? "submission" : "submissions"}
+        </span>
       </div>
 
-      {visibleJobs.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">
-          {statusFilter === "awaiting"
-            ? "No production jobs are currently Awaiting Verification."
-            : "No production jobs match the current filter."}
-        </Card>
+      {submissions.length === 0 ? (
+        <div className="space-y-3 rounded-xl border border-line bg-elev/25 p-4 text-xs">
+          <p className="text-muted-foreground">
+            No structured finished-work submission has been filed for this item
+            yet.
+          </p>
+          {linkedPhotos.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-semibold text-foreground">
+                Linked after-shift photos ({linkedPhotos.length})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {linkedPhotos.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setZoomSrc(p.photoUrl)}
+                    className="overflow-hidden rounded-lg border border-line"
+                  >
+                    <Visual
+                      src={p.photoUrl}
+                      label={p.caption || job.spec.name}
+                      className="size-20 object-cover"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
-        <div className="space-y-6">
-          {visibleJobs.map((job) => {
-            const order = state.orderRequests.find((o) => o.eventId === job.eventId)
-            const activeRoster = (order?.eventRoster ?? []).filter((r) => !r.removedAt)
-            const submissions = job.submissions ?? []
-            const latestSubmission = submissions[submissions.length - 1]
-            const corrections = job.correctionRequests ?? []
-            const linkedPhotos = state.afterShiftPhotos.filter((p) =>
-              job.linkedShiftPhotoIds.includes(p.id),
+        <div className="space-y-4">
+          {submissions.map((sub, idx) => {
+            const ascIdx = orderedAsc.findIndex((s) => s.id === sub.id)
+            const nextSub = ascIdx >= 0 ? orderedAsc[ascIdx + 1] : undefined
+            const outcome = getSubmissionOutcome(
+              job,
+              sub,
+              nextSub?.submittedAt,
             )
-            const unresolvedFlags = (job.migrationReviewFlags ?? []).filter((f) => !f.resolvedAt)
-            const blockingApproveFlags = unresolvedFlags.filter(
-              (f) => f.blockingActions.includes("approve") || f.blockingActions.includes("loading-signoff"),
+            const matchedCorr = findMatchingCorrection(
+              job,
+              sub,
+              nextSub?.submittedAt,
             )
+            const isPending =
+              idx === 0 && job.status === "Awaiting Verification"
+            const rawPhotos =
+              sub.photoUrls.length > 0
+                ? sub.photoUrls
+                : linkedPhotos.map((p) => p.photoUrl)
+            const photos = [...new Set(rawPhotos)].slice(0, 5)
 
-            const checklist = getChecklist(job.id)
-            const corrDraft = getCorrectionDraft(job)
-            const isFocused = focusedJobId === job.id
+            const submittedQty = sub.completedQty
+            const countedVal = Number(countedQuantity)
+            const countError = !isPending
+              ? ""
+              : !countedQuantity.trim()
+                ? "Enter the counted quantity."
+                : !Number.isInteger(countedVal)
+                  ? "Enter a whole number."
+                  : countedVal < 1
+                    ? "Count must be at least 1."
+                    : countedVal > submittedQty
+                      ? "Count cannot exceed the submitted quantity."
+                      : countedVal < job.spec.requestedQty
+                        ? `Full required quantity (${job.spec.requestedQty}) must pass verification together in Lumière. Send back if count is short.`
+                        : ""
 
-            const ownershipRuleText =
-              (job.assignmentMode ?? "group") === "group"
-                ? "Group work: Designated or inherited Production Lead submits finished work."
-                : (job.participantEmails?.length ?? 0) > 1
-                  ? "Multi-worker Individual work: Designated or inherited Production Lead submits complete job."
-                  : "Single-worker Individual work: Single assigned worker submits (Warehouse verifies and never submits)."
-
-            const candidateResponsible: { email: string; name: string }[] = Array.from(
-              new Map<string, { email: string; name: string }>([
-                ...activeRoster.map(
-                  (r) =>
-                    [
-                      r.crewEmail.toLowerCase(),
-                      { email: r.crewEmail.toLowerCase(), name: r.crewName },
-                    ] as const,
-                ),
-                ...(job.participantEmails ?? []).map(
-                  (e) =>
-                    [
-                      e.toLowerCase(),
-                      { email: e.toLowerCase(), name: e },
-                    ] as const,
-                ),
-              ]).values(),
-            )
+            const canApprove =
+              isPending &&
+              !countError &&
+              countedVal === job.spec.requestedQty &&
+              blockingApproveFlags.length === 0 &&
+              !hasOpenCorrection &&
+              !order?.warehouseClosed
 
             return (
-              <Card
-                key={job.id}
-                className={`p-6 space-y-5 ${isFocused ? "ring-2 ring-fg/30" : ""}`}
+              <article
+                key={sub.id}
+                className={cx(
+                  "space-y-3.5 rounded-xl border p-4 text-xs",
+                  isPending
+                    ? "border-primary/45 bg-elev/30"
+                    : "border-line bg-elev/20",
+                )}
               >
-                {/* Job Header */}
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs text-muted-foreground">{job.id}</span>
-                      <Badge tone="neutral">Event: {job.eventTitle}</Badge>
-                      <Badge
-                        tone={
-                          job.status === "Ready to Load"
-                            ? "success"
-                            : job.status === "Awaiting Verification"
-                              ? "info"
-                              : "warning"
-                        }
-                      >
-                        {job.status}
-                      </Badge>
-                      {job.releasedForLoading && (
-                        <Badge tone="info">Released on Dispatch Manifest</Badge>
-                      )}
-                      {latestSubmission?.isCorrectionResubmission && (
-                        <Badge tone="info">Correction Resubmission (Round {latestSubmission.round})</Badge>
-                      )}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <time className="block font-semibold text-foreground">
+                      {fmtStamp(sub.submittedAt)}
+                    </time>
+                    <div className="flex items-center gap-2">
+                      <span className="grid size-6 shrink-0 place-items-center rounded-full border border-line bg-card text-[10px] font-semibold text-foreground">
+                        {getInitials(sub.submittedByName)}
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {sub.submittedByName}
+                      </span>
                     </div>
-                    <h3 className="mt-1.5 text-lg font-bold text-foreground">{job.spec.name}</h3>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{ownershipRuleText}</p>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {sub.completedQty} submitted
+                    </span>
                   </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    {onNavigate && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        icon={ArrowRight}
-                        onClick={() =>
-                          onNavigate("module-dispatch-returns", {
-                            eventId: job.eventId,
-                            subView: "dispatch",
-                          })
-                        }
-                      >
-                        Open Dispatch Manifest
-                      </Button>
-                    )}
-                  </div>
+                  <StatusDotBadge status={outcome} />
                 </div>
 
-                {/* Migration Review Blocker Notice */}
-                {unresolvedFlags.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-300">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 font-semibold">
-                        <ShieldAlert className="size-4 shrink-0" />
-                        <span>
-                          Migration Review Safeguards Active ({unresolvedFlags.length} unresolved)
-                        </span>
-                      </div>
-                      {unresolvedFlags.map((f) => (
-                        <div key={f.id}>
-                          • <strong>{f.code.replace(/_/g, " ")}:</strong> {f.message}
-                        </div>
-                      ))}
-                    </div>
-                    {onNavigate && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() =>
-                          onNavigate("module-crew-scheduling", {
-                            eventId: job.eventId,
-                            jobId: job.id,
-                            subView: "crew",
-                          })
-                        }
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        Resolve in Crew &amp; Scheduling
-                      </Button>
-                    )}
-                  </div>
+                {sub.summary && (
+                  <p className="rounded border-l-2 border-line pl-2.5 text-foreground/90">
+                    {sub.summary}
+                  </p>
                 )}
 
-                <div className="grid gap-6 lg:grid-cols-2">
-                  {/* Left: Client-Approved Spec + Contributions + Photos + Corrections History */}
-                  <div className="space-y-4 text-xs">
-                    <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-foreground">
-                          1. Client-Approved Specifications &amp; Full Quantity
-                        </span>
-                        <Badge tone="neutral">Required Qty: {job.spec.requestedQty}</Badge>
-                      </div>
-                      <div className="flex items-start gap-3">
+                {photos.length > 0 ? (
+                  <div
+                    className="flex flex-wrap gap-2"
+                    aria-label="Submission photos"
+                  >
+                    {photos.map((src, pIdx) => (
+                      <button
+                        key={`${src}-${pIdx}`}
+                        type="button"
+                        aria-label={`Zoom evidence photo ${pIdx + 1}`}
+                        onClick={() => setZoomSrc(src)}
+                        className="overflow-hidden rounded-lg border border-line transition-opacity hover:opacity-90"
+                      >
                         <Visual
-                          src={job.spec.referenceImages[0] || "/event-manager-images/garden.jpg"}
-                          label={job.spec.name}
-                          className="size-20 shrink-0 rounded-lg"
+                          src={src}
+                          label={`${job.spec.name} evidence ${pIdx + 1}`}
+                          className="size-20 object-cover"
                         />
-                        <div className="grid gap-1.5 sm:grid-cols-2 flex-1">
-                          <div>
-                            <span className="text-muted-foreground">Required Qty:</span>{" "}
-                            <strong className="text-foreground">{job.spec.requestedQty}</strong>
-                          </div>
-                          <div>
-                            <span className="text-muted-foreground">Dimensions:</span>{" "}
-                            <strong className="text-foreground">{job.spec.dimensions}</strong>
-                          </div>
-                          <div>
-                            <span className="text-muted-foreground">Materials:</span>{" "}
-                            <strong className="text-foreground">{job.spec.materials}</strong>
-                          </div>
-                          <div>
-                            <span className="text-muted-foreground">Colors:</span>{" "}
-                            <strong className="text-foreground">{job.spec.colors}</strong>
-                          </div>
-                          <div className="sm:col-span-2">
-                            <span className="text-muted-foreground">Finish:</span>{" "}
-                            <strong className="text-foreground">{job.spec.finish}</strong>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="border-t border-line pt-2">
-                        <span className="font-semibold text-foreground">Build Instructions:</span>
-                        <p className="mt-1 text-muted-foreground">{job.spec.buildInstructions}</p>
-                      </div>
-                    </div>
-
-                    {/* Contributions & Daily Shift Photos */}
-                    <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-2.5">
-                      <div className="font-bold text-sm text-foreground">
-                        2. Worker Contributions ({(job.contributions ?? []).length}) &amp; Shift Photos ({linkedPhotos.length})
-                      </div>
-                      {(job.contributions ?? []).length === 0 ? (
-                        <p className="text-muted-foreground">No worker contribution hour logs recorded.</p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {(job.contributions ?? []).map((c) => (
-                            <div key={c.id} className="rounded border border-line bg-card p-2">
-                              <span className="font-semibold text-foreground">{c.crewName}</span> ·{" "}
-                              {c.manilaDate} · {c.attendance} ({c.actualProductiveHours}h) — “
-                              {c.contributionSummary}”
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {linkedPhotos.length > 0 && (
-                        <div className="grid gap-2 sm:grid-cols-2 pt-1">
-                          {linkedPhotos.map((p) => (
-                            <div
-                              key={p.id}
-                              className="flex items-start gap-2 rounded border border-line bg-card p-2"
-                            >
-                              <Visual
-                                src={p.photoUrl}
-                                label={p.caption}
-                                className="size-12 shrink-0 rounded"
-                              />
-                              <div className="min-w-0">
-                                <div className="font-semibold text-foreground">{p.shiftLabel}</div>
-                                {p.isLegacyImportedEvidence && (
-                                  <Badge tone="warning">Legacy Shift Photo</Badge>
-                                )}
-                                <div className="text-muted-foreground line-clamp-2">
-                                  “{p.caption}”
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Correction Requests & Previous Submissions */}
-                    {(corrections.length > 0 || submissions.length > 1) && (
-                      <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-2">
-                        <div className="font-bold text-sm text-foreground">
-                          Submission &amp; Correction Audit Trail
-                        </div>
-                        {submissions.map((sub) => (
-                          <div key={sub.id} className="rounded border border-line bg-card p-2">
-                            <div className="font-semibold text-foreground">
-                              Submission Round {sub.round} · Qty {sub.completedQty}/
-                              {job.spec.requestedQty}
-                              {sub.isCorrectionResubmission ? " (Resubmission)" : ""}
-                            </div>
-                            <div className="text-muted-foreground">
-                              By {sub.submittedByName} ({sub.submittedByEmail}) at{" "}
-                              {fmtStamp(sub.submittedAt)}: “{sub.summary}”
-                            </div>
-                          </div>
-                        ))}
-                        {corrections.map((corr) => (
-                          <div
-                            key={corr.id}
-                            className="rounded border border-danger/30 bg-danger/10 p-2"
-                          >
-                            <div className="font-semibold text-danger">
-                              Correction Round {corr.round} (
-                              {corr.resolvedAt ? "Resubmitted" : "Open"}) — By{" "}
-                              {corr.requestedByName} at {fmtStamp(corr.requestedAt)}
-                            </div>
-                            <div className="text-foreground">“{corr.explanation}”</div>
-                            <div className="text-muted-foreground">
-                              Responsible Crew: {corr.responsibleCrewEmails.join(", ")} ·{" "}
-                              {corr.createdAssignmentIds.length} correction assignment(s)
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                      </button>
+                    ))}
                   </div>
+                ) : (
+                  <p className="text-muted-foreground">
+                    No progress photos were submitted.
+                  </p>
+                )}
 
-                  {/* Right: Latest Finished-Work Submission + 3-Point Checklist + Request Corrections */}
-                  <div className="space-y-4 text-xs">
-                    <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-foreground">
-                          3. Latest Finished-Work Submission
-                        </span>
-                        {latestSubmission ? (
-                          <Badge tone="info">Round {latestSubmission.round}</Badge>
-                        ) : job.approval?.isHistoricalException ? (
-                          <Badge tone="warning">Audited Historical Exception</Badge>
-                        ) : (
-                          <Badge tone="danger">No Explicit Submission</Badge>
-                        )}
-                      </div>
-
-                      {latestSubmission ? (
-                        <div className="rounded-lg border border-line bg-card p-3 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span>
-                              Submitted by{" "}
-                              <strong className="text-foreground">
-                                {latestSubmission.submittedByName}
-                              </strong>{" "}
-                              ({latestSubmission.submittedByEmail})
-                            </span>
-                            <span className="text-muted-foreground">
-                              {fmtStamp(latestSubmission.submittedAt)}
-                            </span>
-                          </div>
-                          <div>
-                            Submitted Quantity:{" "}
-                            <strong
-                              className={
-                                latestSubmission.completedQty === job.spec.requestedQty
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-danger"
-                              }
-                            >
-                              {latestSubmission.completedQty} / {job.spec.requestedQty} required
-                            </strong>
-                          </div>
-                          <p className="text-muted-foreground">“{latestSubmission.summary}”</p>
-                          <div className="flex flex-wrap gap-2">
-                            {latestSubmission.photoUrls.map((url, idx) => (
-                              <Visual
-                                key={`${latestSubmission.id}-p-${idx}`}
-                                src={url}
-                                label={`Submission photo ${idx + 1}`}
-                                className="size-16 rounded-md"
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      ) : job.approval?.isHistoricalException ? (
-                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-foreground">
-                          <strong>Documented Historical Exception:</strong> “
-                          {job.approval.historicalExceptionReason}”
-                        </div>
-                      ) : (
-                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-muted-foreground">
-                          Awaiting explicit finished-work submission for full required quantity (
-                          {job.spec.requestedQty}). Uploaded progress photos or partial counts
-                          cannot approve this job Ready to Load.
-                        </div>
-                      )}
-
-                      {/* Status = Ready to Load OR Verification Action Workbench */}
-                      {job.status === "Ready to Load" ? (
-                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-1 text-foreground">
-                          <div className="font-bold text-emerald-700 dark:text-[#4ade80]">
-                            Approved Ready to Load (Released to Dispatch Manifest)
-                          </div>
-                          <div>
-                            Verified by{" "}
-                            <strong>{job.verifiedByName || job.approval?.verifiedByName}</strong> at{" "}
-                            {(job.verifiedAt || job.approval?.verifiedAt) &&
-                              fmtStamp(job.verifiedAt || job.approval!.verifiedAt)}
-                          </div>
-                          <div>Notes: “{job.verificationNotes || job.approval?.notes}”</div>
-                          {job.approval?.checklist && (
-                            <div className="text-[11px] text-muted-foreground">
-                              Checklist Confirmed: Full Qty ✓ · Client Spec ✓ · Corrections Resolved ✓
+                {/* Available Media Signature details */}
+                <details className="group border-t border-line pt-3.5" open={isPending}>
+                  <summary className="cursor-pointer select-none text-xs font-semibold text-foreground">
+                    Media signature
+                  </summary>
+                  {(() => {
+                    const integrity = sub.mediaIntegrity
+                    const showIntegrity =
+                      integrity && !integrity.simulated
+                        ? integrity
+                        : undefined
+                    const hash = showIntegrity?.sha256
+                    return (
+                      <div className="mt-2 space-y-2 rounded-lg border border-line bg-card/60 p-3 text-[11px]">
+                        {hash && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">SHA-256</span>
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <code className="truncate font-mono text-[11px] text-foreground">
+                                {hash.length > 24
+                                  ? `${hash.slice(0, 12)}…${hash.slice(-10)}`
+                                  : hash}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(hash)
+                                  setCopiedHashId(sub.id)
+                                  notify("SHA-256 copied.")
+                                }}
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-elev hover:text-foreground"
+                              >
+                                {copiedHashId === sub.id ? (
+                                  <Check size={11} />
+                                ) : (
+                                  <Copy size={11} />
+                                )}
+                                {copiedHashId === sub.id ? "Copied" : "Copy"}
+                              </button>
                             </div>
+                          </div>
+                        )}
+                        {showIntegrity?.capturedAt && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-muted-foreground">
+                              Captured
+                            </span>
+                            <span className="font-medium tabular-nums text-foreground">
+                              {fmtStamp(showIntegrity.capturedAt)}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-muted-foreground">Submitted</span>
+                          <span className="font-medium tabular-nums text-foreground">
+                            {fmtStamp(sub.submittedAt)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-muted-foreground">
+                            Evidence attached
+                          </span>
+                          <span className="font-medium tabular-nums text-foreground">
+                            {photos.length}{" "}
+                            {photos.length === 1 ? "photo" : "photos"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-muted-foreground">
+                            Media signature
+                          </span>
+                          {showIntegrity?.signatureStatus === "match" ? (
+                            <span className="font-semibold text-emerald-500 dark:text-emerald-400">
+                              Signature matches
+                            </span>
+                          ) : showIntegrity?.signatureStatus === "mismatch" ? (
+                            <span className="font-semibold text-rose-500 dark:text-rose-400">
+                              Signature mismatch
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              Signature metadata unavailable
+                            </span>
                           )}
                         </div>
-                      ) : (
-                        <div className="space-y-3 border-t border-line pt-3">
-                          <div className="font-bold text-foreground">
-                            Warehouse 3-Point Verification Checklist (Required)
-                          </div>
-                          <label className="flex items-start gap-2 rounded-lg border border-line bg-card p-2.5">
-                            <input
-                              type="checkbox"
-                              checked={checklist.fullQuantityFinished}
-                              onChange={(e) =>
-                                updateChecklist(job.id, {
-                                  fullQuantityFinished: e.target.checked,
-                                })
-                              }
-                            />
-                            <span>
-                              1. Full required quantity (
-                              <strong className="text-foreground">{job.spec.requestedQty}</strong>) is
-                              finished and passes inspection together.
-                            </span>
-                          </label>
-                          <label className="flex items-start gap-2 rounded-lg border border-line bg-card p-2.5">
-                            <input
-                              type="checkbox"
-                              checked={checklist.matchesClientApprovedSpec}
-                              onChange={(e) =>
-                                updateChecklist(job.id, {
-                                  matchesClientApprovedSpec: e.target.checked,
-                                })
-                              }
-                            />
-                            <span>
-                              2. Physical build, materials, colors, finish, and dimensions match
-                              client-approved specifications.
-                            </span>
-                          </label>
-                          <label className="flex items-start gap-2 rounded-lg border border-line bg-card p-2.5">
-                            <input
-                              type="checkbox"
-                              checked={checklist.correctionsResolved}
-                              onChange={(e) =>
-                                updateChecklist(job.id, {
-                                  correctionsResolved: e.target.checked,
-                                })
-                              }
-                            />
-                            <span>
-                              3. All requested corrections are resolved (if any were requested).
-                            </span>
-                          </label>
+                      </div>
+                    )
+                  })()}
+                </details>
 
-                          <Field label="Warehouse Inspection Notes">
-                            <Input
-                              value={checklist.notes}
-                              onChange={(e) =>
-                                updateChecklist(job.id, { notes: e.target.value })
-                              }
-                              placeholder="Inspection findings, finish confirmation, or notes…"
-                            />
-                          </Field>
+                {isPending && (
+                  <div className="space-y-3 border-t border-line pt-3.5">
+                    <p className="font-semibold text-foreground">
+                      Submitted by reporter: {submittedQty}
+                    </p>
 
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              type="button"
-                              icon={CheckCircle2}
-                              disabled={
-                                job.status !== "Awaiting Verification" ||
-                                blockingApproveFlags.length > 0
-                              }
-                              onClick={() => {
-                                const res = approveProductionJobFinishedWork(actor, job.id, {
-                                  checklist: {
-                                    fullQuantityFinished: checklist.fullQuantityFinished,
-                                    matchesClientApprovedSpec: checklist.matchesClientApprovedSpec,
-                                    correctionsResolved: checklist.correctionsResolved,
-                                  },
-                                  notes: checklist.notes,
-                                })
-                                notifyMutationResult(
-                                  notify,
-                                  res,
-                                  `Approved ${job.spec.name} (${job.spec.requestedQty} required) Ready to Load and updated event dispatch manifest.`,
-                                )
-                              }}
-                            >
-                              Approve Finished Work (Ready to Load)
-                            </Button>
-
-                            <Button
-                              type="button"
-                              variant="outline"
-                              icon={RotateCcw}
-                              disabled={
-                                job.status !== "Awaiting Verification" ||
-                                Boolean(order?.warehouseClosed)
-                              }
-                              onClick={() =>
-                                updateCorrectionDraft(job, { open: !corrDraft.open })
-                              }
-                            >
-                              {corrDraft.open
-                                ? "Close Correction Form"
-                                : "Request Corrections"}
-                            </Button>
-                          </div>
-                        </div>
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor={`counted-qty-${sub.id}`}
+                        className="block text-xs font-semibold text-foreground"
+                      >
+                        Counted quantity
+                      </label>
+                      <Input
+                        id={`counted-qty-${sub.id}`}
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={Math.max(1, submittedQty)}
+                        step={1}
+                        value={countedQuantity}
+                        aria-invalid={Boolean(countError)}
+                        aria-describedby={
+                          countError ? `count-error-${sub.id}` : undefined
+                        }
+                        onChange={(e) => setCountedQuantity(e.target.value)}
+                        className="h-9! w-28! text-xs! tabular-nums"
+                      />
+                      {countError && (
+                        <p
+                          id={`count-error-${sub.id}`}
+                          role="alert"
+                          className="text-[11px] text-amber-300"
+                        >
+                          {countError}
+                        </p>
+                      )}
+                      {hasOpenCorrection && (
+                        <p role="alert" className="text-[11px] text-rose-300">
+                          An open correction request must be resolved by a
+                          fresh submission before approval.
+                        </p>
                       )}
                     </div>
 
-                    {/* Request Corrections Panel */}
-                    {corrDraft.open &&
-                      job.status === "Awaiting Verification" &&
-                      !order?.warehouseClosed && (
-                      <div className="rounded-xl border border-danger/40 bg-danger/[0.05] p-4 space-y-3">
-                        <div className="flex items-center gap-2 text-sm font-bold text-danger">
-                          <AlertTriangle className="size-4 shrink-0" />
-                          <span>Request Targeted Corrections (Returns Job to In Production)</span>
-                        </div>
-                        <p className="text-muted-foreground">
-                          Keeps corrections inside this same job, creates rework assignments only
-                          for selected workers (in <strong>Assigned</strong> state until started),
-                          and preserves unaffected completed contributions &amp; earlier submissions.
-                        </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        aria-label="Approve Finished Work"
+                        title="Approve finished work when counted items match client-approved specifications."
+                        disabled={!canApprove}
+                        className="bg-success! text-white! hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-success/30 disabled:bg-success/15! disabled:text-foreground/45! disabled:opacity-100"
+                        onClick={handleApprove}
+                      >
+                        <CheckCircle2 size={14} />
+                        Approve
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        disabled={Boolean(order?.warehouseClosed)}
+                        className="disabled:cursor-not-allowed disabled:border disabled:border-danger/30 disabled:bg-danger/15 disabled:text-foreground/45 disabled:opacity-100"
+                        onClick={() =>
+                          setSendBack((prev) => ({
+                            ...prev,
+                            open: !prev.open,
+                          }))
+                        }
+                      >
+                        <AlertTriangle size={14} />
+                        Send back
+                      </Button>
+                    </div>
 
-                        <Field label="Required Correction Explanation">
+                    <p className="text-[11px] text-muted-foreground">
+                      If the count or evidence looks wrong, send it back with a
+                      reason.
+                    </p>
+
+                    {sendBack.open && (
+                      <div className="space-y-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5">
+                        <Field label="Reason">
                           <textarea
                             className={textareaCls}
                             rows={2}
-                            value={corrDraft.explanation}
+                            value={sendBack.reason}
                             onChange={(e) =>
-                              updateCorrectionDraft(job, { explanation: e.target.value })
+                              setSendBack((prev) => ({
+                                ...prev,
+                                reason: e.target.value,
+                              }))
                             }
-                            placeholder="Describe exactly what must be reworked or fixed against the client spec…"
+                            placeholder="Explain what needs to be reviewed again..."
                           />
-                        </Field>
-
-                        <Field label="Optional Reference Photo URL">
-                          <Input
-                            value={corrDraft.referencePhotoUrl}
-                            onChange={(e) =>
-                              updateCorrectionDraft(job, { referencePhotoUrl: e.target.value })
-                            }
-                            placeholder="/event-manager-images/planning.jpg"
-                          />
+                          {!sendBack.reason.trim() && (
+                            <span className="mt-1 block text-[11px] text-muted-foreground">
+                              A reason is required before sending back.
+                            </span>
+                          )}
                         </Field>
 
                         <div className="space-y-1.5">
-                          <div className="font-semibold text-foreground">
-                            Select Responsible Worker(s) from Roster / Participants
-                          </div>
+                          <p className="text-[11px] font-semibold text-foreground">
+                            Responsible crew
+                          </p>
                           {candidateResponsible.length === 0 ? (
-                            <p className="text-danger">
-                              Add Ground Crew members to the event roster in Crew &amp; Scheduling
-                              first.
+                            <p className="text-[11px] text-rose-300">
+                              Assign Ground Crew members to the event roster in
+                              Crew &amp; Scheduling first.
                             </p>
                           ) : (
-                            <div className="flex flex-wrap gap-2">
+                            <div className="flex flex-wrap gap-1.5">
                               {candidateResponsible.map((m) => {
-                                const checked = corrDraft.responsibleWorkers.includes(m.email)
+                                const checked =
+                                  sendBack.responsibleWorkers.includes(m.email)
                                 return (
                                   <label
                                     key={m.email}
-                                    className="flex items-center gap-1.5 rounded border border-line bg-card px-2.5 py-1"
+                                    className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-1 text-[11px]"
                                   >
                                     <input
                                       type="checkbox"
                                       checked={checked}
-                                      onChange={(e) => {
-                                        const next = e.target.checked
-                                          ? [...corrDraft.responsibleWorkers, m.email]
-                                          : corrDraft.responsibleWorkers.filter((x) => x !== m.email)
-                                        updateCorrectionDraft(job, {
-                                          responsibleWorkers: next,
-                                          shiftCrewEmail: next.includes(corrDraft.shiftCrewEmail)
-                                            ? corrDraft.shiftCrewEmail
-                                            : next[0] || "",
-                                        })
-                                      }}
+                                      onChange={(e) =>
+                                        setSendBack((prev) => ({
+                                          ...prev,
+                                          responsibleWorkers: e.target.checked
+                                            ? [
+                                              ...prev.responsibleWorkers,
+                                              m.email,
+                                            ]
+                                            : prev.responsibleWorkers.filter(
+                                              (x) => x !== m.email,
+                                            ),
+                                        }))
+                                      }
                                     />
-                                    <span className="text-foreground">{m.name}</span>
+                                    <span>{m.name}</span>
                                   </label>
                                 )
                               })}
@@ -755,151 +1598,98 @@ export default function VerificationWorkspaceModule({
                           )}
                         </div>
 
-                        <div className="border-t border-line pt-2.5 space-y-2">
-                          <label className="flex items-center gap-2 font-semibold text-foreground">
-                            <input
-                              type="checkbox"
-                              checked={corrDraft.includeAdditionalShift}
-                              onChange={(e) =>
-                                updateCorrectionDraft(job, {
-                                  includeAdditionalShift: e.target.checked,
-                                })
-                              }
-                            />
-                            Also schedule additional Asia/Manila rework shift (checks overlaps &amp; breaks)
-                          </label>
-                          {corrDraft.includeAdditionalShift && (
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              <Field label="Responsible Shift Worker">
-                                <select
-                                  aria-label="Responsible Shift Worker"
-                                  className="h-9 w-full rounded-md border border-line bg-card px-2 text-xs text-foreground"
-                                  value={
-                                    corrDraft.responsibleWorkers.includes(corrDraft.shiftCrewEmail)
-                                      ? corrDraft.shiftCrewEmail
-                                      : corrDraft.responsibleWorkers[0] || ""
-                                  }
-                                  disabled={corrDraft.responsibleWorkers.length === 0}
-                                  onChange={(e) =>
-                                    updateCorrectionDraft(job, {
-                                      shiftCrewEmail: e.target.value,
-                                    })
-                                  }
-                                >
-                                  {corrDraft.responsibleWorkers.length === 0 ? (
-                                    <option value="">
-                                      Select responsible worker(s) above first…
-                                    </option>
-                                  ) : (
-                                    candidateResponsible
-                                      .filter((m) =>
-                                        corrDraft.responsibleWorkers.includes(m.email),
-                                      )
-                                      .map((m) => (
-                                        <option key={m.email} value={m.email}>
-                                          {m.name} ({m.email})
-                                        </option>
-                                      ))
-                                  )}
-                                </select>
-                              </Field>
-                              <Field label="Same-Day Break (Min)">
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  value={corrDraft.shiftBreakMinutes}
-                                  onChange={(e) =>
-                                    updateCorrectionDraft(job, {
-                                      shiftBreakMinutes: e.target.value,
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <Field label="Start (Asia/Manila)">
-                                <Input
-                                  type="datetime-local"
-                                  value={corrDraft.shiftStartDateTime}
-                                  onChange={(e) =>
-                                    updateCorrectionDraft(job, {
-                                      shiftStartDateTime: e.target.value,
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <Field label="End (Asia/Manila)">
-                                <Input
-                                  type="datetime-local"
-                                  value={corrDraft.shiftEndDateTime}
-                                  onChange={(e) =>
-                                    updateCorrectionDraft(job, {
-                                      shiftEndDateTime: e.target.value,
-                                    })
-                                  }
-                                />
-                              </Field>
-                            </div>
-                          )}
-                        </div>
-
                         <div className="flex justify-end gap-2">
                           <Button
                             type="button"
-                            variant="outline"
-                            onClick={() => {
-                              const res = requestProductionJobCorrections(actor, {
-                                jobId: job.id,
-                                explanation: corrDraft.explanation,
-                                referencePhotoUrls: corrDraft.referencePhotoUrl.trim()
-                                  ? [corrDraft.referencePhotoUrl.trim()]
-                                  : [],
-                                responsibleCrewEmails: corrDraft.responsibleWorkers,
-                                additionalShifts: corrDraft.includeAdditionalShift
-                                  ? [
-                                      {
-                                        crewEmail: corrDraft.responsibleWorkers.includes(
-                                          corrDraft.shiftCrewEmail,
-                                        )
-                                          ? corrDraft.shiftCrewEmail
-                                          : corrDraft.responsibleWorkers[0] || "",
-                                        startDateTime: corrDraft.shiftStartDateTime,
-                                        endDateTime: corrDraft.shiftEndDateTime,
-                                        breakMinutes:
-                                          corrDraft.shiftBreakStart && corrDraft.shiftBreakEnd
-                                            ? undefined
-                                            : Number(corrDraft.shiftBreakMinutes) || 0,
-                                        breakStartDateTime:
-                                          corrDraft.shiftBreakStart || undefined,
-                                        breakEndDateTime: corrDraft.shiftBreakEnd || undefined,
-                                        activityType: "fabrication",
-                                      },
-                                    ]
-                                  : undefined,
-                              })
-                              notifyMutationResult(
-                                notify,
-                                res,
-                                `Requested corrections for ${job.spec.name}; job returned to In Production for responsible crew.`,
-                              )
-                              if (res.ok) {
-                                updateCorrectionDraft(job, {
-                                  open: false,
-                                  explanation: "",
-                                })
-                              }
-                            }}
+                            variant="ghost"
+                            onClick={() =>
+                              setSendBack((prev) => ({ ...prev, open: false }))
+                            }
                           >
-                            Send Correction Request (Return to In Production)
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            disabled={
+                              !sendBack.reason.trim() ||
+                              sendBack.responsibleWorkers.length === 0
+                            }
+                            onClick={handleSendBack}
+                          >
+                            <Send size={13} />
+                            Send back
                           </Button>
                         </div>
                       </div>
                     )}
                   </div>
-                </div>
-              </Card>
+                )}
+
+                {!isPending && outcome === "Approved" && (
+                  <div className="border-t border-line pt-2.5 text-muted-foreground">
+                    <p>
+                      Approved by{" "}
+                      {job.approval?.verifiedByName ??
+                        job.verifiedByName ??
+                        "Warehouse manager"}{" "}
+                      ·{" "}
+                      {job.approval?.verifiedAt || job.verifiedAt
+                        ? fmtStamp(
+                          (job.approval?.verifiedAt ?? job.verifiedAt)!,
+                        )
+                        : "Time not recorded"}{" "}
+                      · {job.spec.requestedQty} counted
+                    </p>
+                    {(job.approval?.notes || job.verificationNotes) && (
+                      <p className="mt-1">
+                        Note: {job.approval?.notes ?? job.verificationNotes}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {!isPending && outcome === "Sent back" && (
+                  <div className="border-t border-line pt-2.5 text-muted-foreground">
+                    <p>
+                      Sent back by{" "}
+                      {matchedCorr?.requestedByName ?? "Warehouse manager"} ·{" "}
+                      {matchedCorr?.requestedAt
+                        ? fmtStamp(matchedCorr.requestedAt)
+                        : "decision time not recorded"}{" "}
+                      · no quantity counted
+                    </p>
+                    {(matchedCorr?.explanation || job.correctionNotes) && (
+                      <p className="mt-1">
+                        Reason:{" "}
+                        {matchedCorr?.explanation ?? job.correctionNotes}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </article>
             )
           })}
         </div>
       )}
+
+      {/* Photo Zoom Modal */}
+      <Modal
+        open={zoomSrc !== null}
+        onClose={() => setZoomSrc(null)}
+        title={`${job.spec.name} · Submitted evidence photo`}
+        panelClassName="max-w-3xl"
+      >
+        {zoomSrc && (
+          <div className="overflow-hidden rounded-xl border border-line bg-black/40">
+            <img
+              src={zoomSrc}
+              alt={`Zoomed evidence for ${job.spec.name}`}
+              className="max-h-[70vh] w-full object-contain"
+            />
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

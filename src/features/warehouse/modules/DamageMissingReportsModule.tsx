@@ -1,56 +1,206 @@
 import { useEffect, useMemo, useState } from "react"
-import { ArrowRight, CheckCircle2, ImageOff, Search, TriangleAlert } from "lucide-react"
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardCheck,
+  Copy,
+  ImageOff,
+  Package,
+  Search,
+  ShieldCheck,
+  TriangleAlert,
+} from "lucide-react"
+import { SelectField } from "../../../components/admin/AdminKit"
 import Drawer from "../../../components/overlay/Drawer"
-import { Badge, Button, Card, Field, Input, PageHeader } from "../../../components/ui/ui"
-import { fmtStamp, Visual } from "../../event-manager/shared"
-import { notifyMutationResult, useNotify } from "../../ground-crew/ground-crew-shared"
+import Modal from "../../../components/overlay/Modal"
+import DatePicker from "../../../components/ui/DatePicker"
+import ExportMenu from "../../../components/ui/ExportMenu"
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Input,
+  PageHeader,
+  cx,
+} from "../../../components/ui/ui"
 import {
   allocateIncidentToTrip,
   getTripItemDamageSummary,
   reconcileLegacyIncidentInventory,
   resolveFieldIncidentReport,
   useOperationsStore,
+  type FieldIncidentReport,
+  type LegacyInventoryReconciliationDecision,
   type OperationsNavigationContext,
   type OpsActor,
+  type WarehouseOrderRequest,
 } from "../../../operations/store"
-import type {
-  FieldIncidentReport,
-  IssueResolutionType,
-  LegacyInventoryReconciliationDecision,
-} from "../../../operations/types"
+import { Visual, fmtStamp, textareaCls } from "../../event-manager/shared"
+import { notifyMutationResult, useNotify } from "../warehouse-shared"
+import {
+  extractManilaDateKey,
+  formatManilaMonthDay,
+  formatManilaShortDate,
+  getManilaTodayKey,
+  shiftManilaDateKey,
+} from "./crewSchedulingUtils"
 
-type FilterKey = "all" | "damage" | "missing" | "pending" | "resolved"
+type TabKey = "Reports" | "Summary"
+type RangeKey = "Today" | "Last 7 days" | "This month" | "Custom"
+type DamageDisplayStatus =
+  | "Waiting for validation"
+  | "Reported"
+  | "Validated"
+  | "Rejected"
+type StatusFilterKey = "All statuses" | DamageDisplayStatus
 
-const RESOLUTION_OPTIONS: IssueResolutionType[] = [
-  "Recovered",
-  "Repair Scheduled",
-  "Approved Write-off",
-  "Supplier Settled",
-  "Charged to Client",
-  "Client Invoiced",
-  "Supplier Credited",
+const REPORT_STATUSES: DamageDisplayStatus[] = [
+  "Waiting for validation",
+  "Reported",
+  "Validated",
+  "Rejected",
 ]
 
-function sourceLabel(source?: FieldIncidentReport["reportSource"]): string {
-  if (source === "auto-return-checklist") return "Auto Return Checklist"
-  if (source === "manual-field-report") return "Manual Field Report"
-  return "Legacy Report"
+const REJECT_REASONS = [
+  "Still usable",
+  "Wrong item",
+  "Counted twice",
+  "Other",
+] as const
+
+function displayReportType(type: FieldIncidentReport["reportType"]): "Damaged" | "Missing" {
+  return type === "Damage" ? "Damaged" : "Missing"
 }
 
-function EvidenceThumbnail({ photoUrl, label }: { photoUrl?: string; label: string }) {
-  const clean = photoUrl?.trim()
-  if (clean) {
-    return <Visual src={clean} label={label} className="size-12 shrink-0 rounded-md object-cover" />
+function displayReportSource(
+  report: FieldIncidentReport,
+): "Return check-in" | "Onsite report" {
+  if (
+    report.reportSource === "auto-return-checklist" ||
+    report.checkpoint === "Warehouse Arrival"
+  ) {
+    return "Return check-in"
   }
+  return "Onsite report"
+}
+
+function getReturnedTimestamp(
+  report: FieldIncidentReport,
+  order: WarehouseOrderRequest | undefined,
+): string | undefined {
+  if (order?.returnChecklist?.submittedAt) {
+    return order.returnChecklist.submittedAt
+  }
+  if (order?.warehouseArrival?.submittedAt) {
+    return order.warehouseArrival.submittedAt
+  }
+  if (
+    report.checkpoint === "Warehouse Arrival" ||
+    report.reportSource === "auto-return-checklist" ||
+    report.reportSource === "legacy-unknown" ||
+    !report.reportSource
+  ) {
+    return report.submittedAt
+  }
+  if (order?.warehouseClosed) {
+    return order.closedAt ?? report.submittedAt
+  }
+  return undefined
+}
+
+function getReportDisplayStatus(
+  report: FieldIncidentReport,
+  order: WarehouseOrderRequest | undefined,
+): DamageDisplayStatus {
+  if (report.resolutionStatus === "Resolved") {
+    return report.resolutionType === "Recovered" ? "Rejected" : "Validated"
+  }
+  return getReturnedTimestamp(report, order)
+    ? "Waiting for validation"
+    : "Reported"
+}
+
+function statusBadgeTone(
+  status: DamageDisplayStatus,
+): "warning" | "info" | "success" | "danger" {
+  if (status === "Validated") return "success"
+  if (status === "Rejected") return "danger"
+  if (status === "Waiting for validation") return "warning"
+  return "info"
+}
+
+function statusDotClass(status: DamageDisplayStatus): string {
+  if (status === "Validated") return "bg-emerald-400"
+  if (status === "Rejected") return "bg-rose-400"
+  if (status === "Waiting for validation") return "bg-amber-400"
+  return "bg-sky-400"
+}
+
+function ReportStatusBadge({ status }: { status: DamageDisplayStatus }) {
   return (
-    <div
-      className="flex size-12 shrink-0 flex-col items-center justify-center rounded-md border border-dashed border-line bg-fg/[0.03] text-[10px] text-muted-foreground"
-      title="No field evidence photo submitted"
-    >
-      <ImageOff className="size-3.5 mb-0.5" aria-hidden="true" />
-      <span>No photo</span>
-    </div>
+    <Badge tone={statusBadgeTone(status)}>
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className={cx("size-1.5 rounded-full", statusDotClass(status))}
+        />
+        {status}
+      </span>
+    </Badge>
   )
+}
+
+function formatFullManilaDate(dateKey: string): string {
+  if (!dateKey) return ""
+  const ms = Date.parse(`${dateKey}T12:00:00+08:00`)
+  if (!Number.isFinite(ms)) return dateKey
+  return new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(ms))
+}
+
+function formatFullMonthDay(dateKey: string): string {
+  if (!dateKey) return ""
+  const ms = Date.parse(`${dateKey}T12:00:00+08:00`)
+  if (!Number.isFinite(ms)) return dateKey
+  return new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "long",
+    day: "numeric",
+  }).format(new Date(ms))
+}
+
+function parseSavedRejection(notes?: string): {
+  reason: string
+  note?: string
+} {
+  const raw = (notes ?? "").trim()
+  if (!raw) return { reason: "Recovered" }
+  const dashIdx = raw.indexOf(" — ")
+  if (dashIdx > 0) {
+    return {
+      reason: raw.slice(0, dashIdx).trim(),
+      note: raw.slice(dashIdx + 3).trim() || undefined,
+    }
+  }
+  for (const preset of REJECT_REASONS) {
+    if (raw.startsWith(`${preset}:`)) {
+      return {
+        reason: preset,
+        note: raw.slice(preset.length + 1).trim() || undefined,
+      }
+    }
+  }
+  return { reason: raw }
+}
+
+function getReportDateKey(r: FieldIncidentReport): string {
+  return extractManilaDateKey(r.submittedAt)
 }
 
 export default function DamageMissingReportsModule({
@@ -71,907 +221,1789 @@ export default function DamageMissingReportsModule({
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
+  const todayKey = getManilaTodayKey()
+  const monthStartKey = `${todayKey.slice(0, 8)}01`
 
-  const [search, setSearch] = useState("")
-  const [filter, setFilter] = useState<FilterKey>("all")
-  const [eventFilterId, setEventFilterId] = useState<string>(initialEventId ?? "")
-  const [selectedReportId, setSelectedReportId] = useState<string | null>(initialReportId ?? null)
-
-  const [resDrafts, setResDrafts] = useState<
-    Record<string, { type: IssueResolutionType; notes: string }>
-  >({})
-  const [reconDrafts, setReconDrafts] = useState<
-    Record<
-      string,
-      {
-        open: boolean
-        decision: LegacyInventoryReconciliationDecision
-        qty: string
-        reason: string
-      }
-    >
-  >({})
-  const [allocDrafts, setAllocDrafts] = useState<Record<string, { batchId: string; qty: string }>>({})
+  const [tab, setTab] = useState<TabKey>("Reports")
+  const [detailId, setDetailId] = useState<string | null>(
+    () => initialReportId ?? null,
+  )
+  const [query, setQuery] = useState("")
+  const [statusFilter, setStatusFilter] =
+    useState<StatusFilterKey>("All statuses")
+  const [typeFilter, setTypeFilter] = useState<
+    "All types" | "Damaged" | "Missing"
+  >("All types")
+  const [eventFilter, setEventFilter] = useState(initialEventId ?? "")
+  const [sourceFilter, setSourceFilter] = useState<
+    "All sources" | "Onsite report" | "Return check-in"
+  >("All sources")
+  const [range, setRange] = useState<RangeKey>("This month")
+  const [customFrom, setCustomFrom] = useState(monthStartKey)
+  const [customTo, setCustomTo] = useState(todayKey)
+  const [validatedOnly, setValidatedOnly] = useState(false)
 
   useEffect(() => {
-    if (initialEventId !== undefined) {
-      setEventFilterId(initialEventId)
-    }
+    if (initialEventId !== undefined) setEventFilter(initialEventId)
   }, [initialEventId])
 
   useEffect(() => {
     if (initialReportId) {
-      setSelectedReportId(initialReportId)
+      setTab("Reports")
+      setDetailId(initialReportId)
+      const target = state.incidentReports.find((r) => r.id === initialReportId)
+      if (target) {
+        const d = getReportDateKey(target)
+        if (d && d < monthStartKey) {
+          setRange("Custom")
+          setCustomFrom(d)
+          setCustomTo(todayKey)
+        }
+      }
     }
-  }, [initialReportId])
+  }, [initialReportId, monthStartKey, state.incidentReports, todayKey])
 
-  const effectiveEventFilterId = embedded ? (initialEventId ?? "") : eventFilterId
+  const effectiveEventId = embedded ? (initialEventId ?? "") : eventFilter
 
-  const baseReports = useMemo(() => {
+  const chooseRange = (nextRange: RangeKey) => {
+    setRange(nextRange)
+    if (nextRange === "Custom") {
+      setCustomFrom(monthStartKey)
+      setCustomTo(todayKey)
+    }
+  }
+
+  const rangeBounds = useMemo(() => {
+    if (range === "Today") return { start: todayKey, end: todayKey }
+    if (range === "Last 7 days") {
+      return { start: shiftManilaDateKey(todayKey, -6), end: todayKey }
+    }
+    if (range === "This month") {
+      return { start: monthStartKey, end: todayKey }
+    }
+    return {
+      start: customFrom <= customTo ? customFrom : customTo,
+      end: customFrom <= customTo ? customTo : customFrom,
+    }
+  }, [customFrom, customTo, monthStartKey, range, todayKey])
+
+  const eventMap = useMemo(
+    () => new Map(state.orderRequests.map((o) => [o.eventId, o])),
+    [state.orderRequests],
+  )
+
+  const scopedReports = useMemo(() => {
     if (embedded) {
-      return effectiveEventFilterId
-        ? state.incidentReports.filter((r) => r.eventId === effectiveEventFilterId)
+      return effectiveEventId
+        ? state.incidentReports.filter((r) => r.eventId === effectiveEventId)
         : []
     }
-    if (!effectiveEventFilterId) return state.incidentReports
-    return state.incidentReports.filter((r) => r.eventId === effectiveEventFilterId)
-  }, [state.incidentReports, effectiveEventFilterId, embedded])
+    if (!effectiveEventId) return state.incidentReports
+    return state.incidentReports.filter((r) => r.eventId === effectiveEventId)
+  }, [effectiveEventId, embedded, state.incidentReports])
 
-  const counts = useMemo(() => {
-    const damage = baseReports.filter((r) => r.reportType === "Damage").length
-    const missing = baseReports.filter((r) => r.reportType === "Missing").length
-    const pending = baseReports.filter((r) => r.resolutionStatus !== "Resolved").length
-    const resolved = baseReports.filter((r) => r.resolutionStatus === "Resolved").length
-    const pendingDamage = baseReports.filter(
-      (r) => r.reportType === "Damage" && r.resolutionStatus !== "Resolved",
-    ).length
-    const pendingMissing = baseReports.filter(
-      (r) => r.reportType === "Missing" && r.resolutionStatus !== "Resolved",
-    ).length
-    return {
-      all: baseReports.length,
-      damage,
-      missing,
-      pending,
-      resolved,
-      pendingDamage,
-      pendingMissing,
+  const allScopedCounts = useMemo(() => {
+    const counts: Record<DamageDisplayStatus, number> = {
+      "Waiting for validation": 0,
+      Reported: 0,
+      Validated: 0,
+      Rejected: 0,
     }
-  }, [baseReports])
+    const base = embedded ? scopedReports : state.incidentReports
+    for (const r of base) {
+      const st = getReportDisplayStatus(r, eventMap.get(r.eventId))
+      counts[st] += 1
+    }
+    return {
+      all: base.length,
+      counts,
+      waiting: counts["Waiting for validation"],
+    }
+  }, [embedded, eventMap, scopedReports, state.incidentReports])
 
   const filteredReports = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return baseReports.filter((r) => {
-      if (filter === "damage" && r.reportType !== "Damage") return false
-      if (filter === "missing" && r.reportType !== "Missing") return false
-      if (filter === "pending" && r.resolutionStatus === "Resolved") return false
-      if (filter === "resolved" && r.resolutionStatus !== "Resolved") return false
-      if (!q) return true
-      return (
-        r.id.toLowerCase().includes(q) ||
-        r.eventTitle.toLowerCase().includes(q) ||
-        r.itemName.toLowerCase().includes(q) ||
-        r.itemCode.toLowerCase().includes(q) ||
-        r.submittedByName.toLowerCase().includes(q) ||
-        r.submittedByEmail.toLowerCase().includes(q) ||
-        r.checkpoint.toLowerCase().includes(q)
-      )
+    const q = query.trim().toLowerCase()
+    return scopedReports.filter((r) => {
+      const order = eventMap.get(r.eventId)
+      const st = getReportDisplayStatus(r, order)
+      if (statusFilter !== "All statuses" && st !== statusFilter) return false
+      if (
+        typeFilter !== "All types" &&
+        displayReportType(r.reportType) !== typeFilter
+      ) {
+        return false
+      }
+      if (
+        sourceFilter !== "All sources" &&
+        displayReportSource(r) !== sourceFilter
+      ) {
+        return false
+      }
+      const d = getReportDateKey(r)
+      if (rangeBounds.start && d && d < rangeBounds.start) return false
+      if (rangeBounds.end && d && d > rangeBounds.end) return false
+      if (
+        q &&
+        !`${r.id} ${r.itemName} ${r.itemCode} ${r.eventTitle} ${r.submittedByName} ${r.description}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
     })
-  }, [baseReports, filter, search])
+  }, [
+    eventMap,
+    query,
+    rangeBounds.end,
+    rangeBounds.start,
+    scopedReports,
+    sourceFilter,
+    statusFilter,
+    typeFilter,
+  ])
 
-  const selectedReport =
-    state.incidentReports.find((r) => r.id === selectedReportId) ?? null
+  const summaryReports = useMemo(() => {
+    return scopedReports.filter((r) => {
+      const d = getReportDateKey(r)
+      if (rangeBounds.start && d && d < rangeBounds.start) return false
+      if (rangeBounds.end && d && d > rangeBounds.end) return false
+      const st = getReportDisplayStatus(r, eventMap.get(r.eventId))
+      if (validatedOnly && st !== "Validated") return false
+      return true
+    })
+  }, [
+    eventMap,
+    rangeBounds.end,
+    rangeBounds.start,
+    scopedReports,
+    validatedOnly,
+  ])
 
-  const activeEventOrder = eventFilterId
-    ? state.orderRequests.find((o) => o.eventId === eventFilterId)
+  const summaryData = useMemo(() => {
+    const summarize = (reports: FieldIncidentReport[]) => {
+      let damaged = 0
+      let missing = 0
+      let totalUnits = 0
+      let validated = 0
+      let rejected = 0
+      let waiting = 0
+      for (const r of reports) {
+        const st = getReportDisplayStatus(r, eventMap.get(r.eventId))
+        if (r.reportType === "Damage") damaged += r.quantity
+        else missing += r.quantity
+        totalUnits += r.quantity
+        if (st === "Validated") validated += r.quantity
+        else if (st === "Rejected") rejected += r.quantity
+        else waiting += r.quantity
+      }
+      return { damaged, missing, totalUnits, validated, rejected, waiting }
+    }
+
+    const totals = summarize(summaryReports)
+
+    const itemGroupsMap = new Map<string, FieldIncidentReport[]>()
+    const eventGroupsMap = new Map<string, FieldIncidentReport[]>()
+    for (const r of summaryReports) {
+      itemGroupsMap.set(r.itemName, [
+        ...(itemGroupsMap.get(r.itemName) ?? []),
+        r,
+      ])
+      eventGroupsMap.set(r.eventTitle, [
+        ...(eventGroupsMap.get(r.eventTitle) ?? []),
+        r,
+      ])
+    }
+
+    const byItem = [...itemGroupsMap.entries()].map(([name, list]) => ({
+      name,
+      ...summarize(list),
+    }))
+    const byEvent = [...eventGroupsMap.entries()].map(([name, list]) => ({
+      name,
+      ...summarize(list),
+    }))
+    const topItems = byItem
+      .map((g) => ({ name: g.name, value: g.totalUnits }))
+      .filter((x) => x.value > 0)
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 5)
+
+    return { totals, byItem, byEvent, topItems }
+  }, [eventMap, summaryReports])
+
+  const eventFilterOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const o of state.orderRequests) map.set(o.eventId, o.eventTitle)
+    for (const r of state.incidentReports) {
+      if (!map.has(r.eventId)) map.set(r.eventId, r.eventTitle)
+    }
+    return [...map.entries()].map(([value, label]) => ({ value, label }))
+  }, [state.incidentReports, state.orderRequests])
+
+  const hasActiveFilters =
+    query.length > 0 ||
+    statusFilter !== "All statuses" ||
+    typeFilter !== "All types" ||
+    (!embedded && Boolean(eventFilter)) ||
+    sourceFilter !== "All sources" ||
+    range !== "This month"
+
+  const clearFilters = () => {
+    setQuery("")
+    setStatusFilter("All statuses")
+    setTypeFilter("All types")
+    if (!embedded) setEventFilter("")
+    setSourceFilter("All sources")
+    setRange("This month")
+    setCustomFrom(monthStartKey)
+    setCustomTo(todayKey)
+  }
+
+  const exportReports = tab === "Summary" ? summaryReports : filteredReports
+
+  const downloadReportsCsv = () => {
+    const rows = [
+      [
+        "Submitted",
+        "Item",
+        "Quantity",
+        "Type",
+        "Event",
+        "Source",
+        "Reporter",
+        "Status",
+        "Rejection reason",
+        "Crew note",
+      ],
+      ...exportReports.map((r) => {
+        const st = getReportDisplayStatus(r, eventMap.get(r.eventId))
+        return [
+          r.submittedAt,
+          r.itemName,
+          String(r.quantity),
+          displayReportType(r.reportType),
+          r.eventTitle,
+          displayReportSource(r),
+          r.submittedByName,
+          st,
+          st === "Rejected" ? (r.resolutionNotes ?? "") : "",
+          r.description,
+        ]
+      }),
+    ]
+    const csv = rows
+      .map((row) =>
+        row
+          .map((val) => `"${String(val ?? "").replace(/"/g, '""')}"`)
+          .join(","),
+      )
+      .join("\r\n")
+    const link = document.createElement("a")
+    const url = URL.createObjectURL(
+      new Blob([csv], { type: "text/csv;charset=utf-8" }),
+    )
+    link.href = url
+    link.download = `lumiere-damage-and-missing-${todayKey}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    notify("Report CSV downloaded.")
+  }
+
+  const printReportsPdf = () => {
+    const win = window.open("", "_blank")
+    if (!win) {
+      notify("Allow pop-ups to open the print view.")
+      return
+    }
+    const isValidatedSummary = tab === "Summary" && validatedOnly
+    const body = exportReports
+      .map((r) => {
+        const st = getReportDisplayStatus(r, eventMap.get(r.eventId))
+        return `<tr><td>${fmtStamp(r.submittedAt)}</td><td>${r.itemName}</td><td>${r.quantity}</td><td>${displayReportType(r.reportType)}</td><td>${r.eventTitle}</td><td>${displayReportSource(r)}</td><td>${r.submittedByName}</td><td>${st}</td></tr>`
+      })
+      .join("")
+    win.document.write(
+      `<html><head><title>LUMIÈRE damage and missing report</title><style>body{font:12px Arial,sans-serif;padding:28px;color:#222}h1{font:22px Arial,sans-serif;margin:0 0 8px}table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#f3f4f6}</style></head><body><h1>LUMIÈRE · Damage and Missing</h1><p>Submitted ${rangeBounds.start} – ${rangeBounds.end} · ${exportReports.length} reports${isValidatedSummary ? " · Validated only" : ""}</p><table><thead><tr><th>Submitted</th><th>Item</th><th>Quantity</th><th>Type</th><th>Event</th><th>Source</th><th>Reporter</th><th>Status</th></tr></thead><tbody>${body}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`,
+    )
+    win.document.close()
+  }
+
+  const detailReport = detailId
+    ? state.incidentReports.find((r) => r.id === detailId) ?? null
+    : null
+  const detailOrder = detailReport
+    ? eventMap.get(detailReport.eventId)
     : undefined
+  const detailStatus = detailReport
+    ? getReportDisplayStatus(detailReport, detailOrder)
+    : null
+  const detailEventDateKey = detailOrder?.startDateTime
+    ? extractManilaDateKey(detailOrder.startDateTime)
+    : ""
 
-  const filterPills: { key: FilterKey; label: string; count: number }[] = [
-    { key: "all", label: "All", count: counts.all },
-    { key: "damage", label: "Damage", count: counts.damage },
-    { key: "missing", label: "Missing", count: counts.missing },
-    { key: "pending", label: "Pending", count: counts.pending },
-    { key: "resolved", label: "Resolved", count: counts.resolved },
-  ]
+  const [rejectModalOpen, setRejectModalOpen] = useState(false)
+
+  useEffect(() => {
+    setRejectModalOpen(false)
+  }, [detailId])
+
+  const canValidateDetail =
+    Boolean(detailReport) &&
+    detailStatus === "Waiting for validation" &&
+    !detailOrder?.warehouseClosed
+  const canRejectDetail =
+    Boolean(detailReport) &&
+    (detailStatus === "Waiting for validation" ||
+      detailStatus === "Reported") &&
+    !detailOrder?.warehouseClosed
+
+  const handleValidateDetail = () => {
+    if (!detailReport || !canValidateDetail) return
+    const res = resolveFieldIncidentReport(actor, detailReport.id, {
+      resolutionType: "Approved Write-off",
+      resolutionNotes: `Validated ${displayReportType(detailReport.reportType).toLowerCase()} report.`,
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      res.ok && res.alreadyResolved
+        ? `${detailReport.itemName} was already validated.`
+        : `${detailReport.itemName} validated.`,
+    )
+    if (res.ok) {
+      setDetailId(null)
+    }
+  }
 
   return (
     <div className="space-y-5">
-      {!embedded && (
+      {!embedded ? (
         <PageHeader
-          crumbs={["Dashboard", "Damage & Missing Reports"]}
-          title="Damage & Missing Reports"
-          subtitle="Review field damage and missing-item reports, photographic evidence, inventory impact, and resolutions."
+          crumbs={["Warehouse Operations", "Condition Review"]}
+          title="Damage & Missing"
+          subtitle="Review reports from the onsite crew and validate them."
+          actions={
+            <ExportMenu
+              label="Export Report"
+              onExportPdf={printReportsPdf}
+              onExportCsv={downloadReportsCsv}
+            />
+          }
         />
-      )}
-
-      {/* Filter Pills (left) + Search (right) */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter reports">
-          {filterPills.map((pill) => {
-            const active = filter === pill.key
-            return (
-              <button
-                key={pill.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(pill.key)}
-                className={
-                  active
-                    ? "inline-flex items-center gap-1.5 rounded-full bg-invert px-3.5 py-1.5 text-xs font-semibold text-invert-fg transition-colors"
-                    : "inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
-                }
-              >
-                <span>{pill.label}</span>
-                <span className="tabular-nums opacity-80">{pill.count}</span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="relative w-full lg:max-w-sm">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Search damage and missing reports"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search report ID, event, asset, submitter…"
-            className="pl-9"
-          />
-        </div>
-      </div>
-
-      {/* Summary Strip */}
-      <div className="dashboard-surfaces">
-        <Card className="relative overflow-hidden">
-          <dl className="grid grid-cols-2 divide-y divide-line sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-            {[
-              { label: "Total Reports", value: counts.all },
-              { label: "Pending Damage", value: counts.pendingDamage },
-              { label: "Pending Missing", value: counts.pendingMissing },
-              { label: "Resolved", value: counts.resolved },
-            ].map((stat) => (
-              <div key={stat.label} className="px-4 py-3.5 sm:px-5">
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {stat.label}
-                </dt>
-                <dd className="mt-1 text-xl font-bold tabular-nums text-foreground">{stat.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </Card>
-      </div>
-
-      {/* Reports Table / Mobile List */}
-      {(embedded ? baseReports.length === 0 : state.incidentReports.length === 0) ? (
-        <Card className="p-8 text-center space-y-2">
-          <p className="text-base font-semibold text-foreground">
-            {embedded ? "No damage or missing reports for this event" : "No damage or missing reports yet"}
-          </p>
-          <p className="text-sm text-muted-foreground max-w-lg mx-auto">
-            Manual Ground Crew field reports and automatic return-shortage reports from Dispatch
-            &amp; Returns will appear here for Warehouse assessment and inventory reconciliation.
-          </p>
-        </Card>
-      ) : filteredReports.length === 0 ? (
-        <Card className="p-8 text-center space-y-3">
-          <p className="text-sm font-semibold text-foreground">
-            No reports match the current filter or search.
-          </p>
-          <div className="flex justify-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setFilter("all")
-                setSearch("")
-                if (!embedded) setEventFilterId("")
-              }}
-            >
-              Reset Filters
-            </Button>
-          </div>
-        </Card>
       ) : (
-        <>
-          {/* Desktop Table */}
-          <Card className="hidden md:block overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-line bg-fg/[0.02] text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="py-3 pl-4 pr-3">Preview</th>
-                    <th className="py-3 px-3">Report ID</th>
-                    <th className="py-3 px-3">Event</th>
-                    <th className="py-3 px-3">Submitter</th>
-                    <th className="py-3 px-3">Type</th>
-                    <th className="py-3 px-3">Asset</th>
-                    <th className="py-3 px-3">Details</th>
-                    <th className="py-3 px-3">Status</th>
-                    <th className="py-3 pl-3 pr-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {filteredReports.map((rep) => (
-                    <tr
-                      key={rep.id}
-                      onClick={() => setSelectedReportId(rep.id)}
-                      className="cursor-pointer transition-colors hover:bg-fg/[0.03]"
-                    >
-                      <td className="py-3 pl-4 pr-3">
-                        <EvidenceThumbnail photoUrl={rep.photoUrl} label={rep.itemName} />
-                      </td>
-                      <td className="py-3 px-3 font-mono font-semibold text-foreground whitespace-nowrap">
-                        {rep.id}
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="font-medium text-foreground">{rep.eventTitle}</div>
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="font-medium text-foreground">{rep.submittedByName}</div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {rep.submittedByEmail}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <Badge tone={rep.reportType === "Damage" ? "danger" : "warning"}>
-                          {rep.reportType}
-                        </Badge>
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="font-semibold text-foreground">{rep.itemName}</div>
-                        <div className="text-[11px] font-mono text-muted-foreground">
-                          {rep.itemCode}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="font-semibold tabular-nums text-foreground">
-                          Qty: {rep.quantity}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">{rep.checkpoint}</div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {fmtStamp(rep.submittedAt)}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="flex flex-col items-start gap-1">
-                          <Badge
-                            tone={rep.resolutionStatus === "Resolved" ? "success" : "danger"}
-                          >
-                            {rep.resolutionStatus}
-                          </Badge>
-                          {rep.needsWarehouseInventoryReconciliation && (
-                            <Badge tone="warning">Needs Inventory Reconciliation</Badge>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
-                        <Button
-                          type="button"
-                          variant={rep.resolutionStatus === "Resolved" ? "ghost" : "outline"}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setSelectedReportId(rep.id)
-                          }}
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          {rep.resolutionStatus === "Resolved" &&
-                          !rep.needsWarehouseInventoryReconciliation
-                            ? "View Report"
-                            : "Review & Resolve"}
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-
-          {/* Mobile Cards */}
-          <div className="space-y-3 md:hidden">
-            {filteredReports.map((rep) => (
-              <Card key={rep.id} className="overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setSelectedReportId(rep.id)}
-                  className="w-full cursor-pointer p-4 space-y-2.5 text-left text-xs hover:bg-fg/[0.02]"
-                >
-                  <div className="flex items-start gap-3">
-                    <EvidenceThumbnail photoUrl={rep.photoUrl} label={rep.itemName} />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-semibold text-foreground">{rep.id}</span>
-                        <Badge tone={rep.reportType === "Damage" ? "danger" : "warning"}>
-                          {rep.reportType}
-                        </Badge>
-                        <Badge tone={rep.resolutionStatus === "Resolved" ? "success" : "danger"}>
-                          {rep.resolutionStatus}
-                        </Badge>
-                        {rep.needsWarehouseInventoryReconciliation && (
-                          <Badge tone="warning">Needs Inventory Reconciliation</Badge>
-                        )}
-                      </div>
-                      <div className="font-semibold text-foreground">
-                        {rep.itemName} ({rep.itemCode}) · Qty {rep.quantity}
-                      </div>
-                      <div className="text-muted-foreground">
-                        {rep.eventTitle} · {rep.checkpoint} · {fmtStamp(rep.submittedAt)}
-                      </div>
-                      <div className="text-muted-foreground">
-                        Submitted by {rep.submittedByName}
-                      </div>
-                    </div>
-                  </div>
-                </button>
-              </Card>
-            ))}
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-semibold text-foreground">
+              Damage &amp; Missing
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Review reports from the onsite crew and validate them.
+            </p>
           </div>
-        </>
+          <ExportMenu
+            compact
+            label="Export Report"
+            onExportPdf={printReportsPdf}
+            onExportCsv={downloadReportsCsv}
+          />
+        </div>
       )}
 
-      {/* Report Detail Drawer */}
-      <Drawer
-        open={Boolean(selectedReport)}
-        onClose={() => setSelectedReportId(null)}
-        title={selectedReport ? `${selectedReport.reportType} Report · ${selectedReport.id}` : "Report Details"}
-        subtitle={
-          selectedReport
-            ? `${selectedReport.eventTitle} · ${selectedReport.checkpoint}`
-            : undefined
-        }
-      >
-        {selectedReport && (() => {
-          const inc = selectedReport
-          const invAsset = state.inventory.find(
-            (i) =>
-              (inc.lineId && i.assetId === inc.lineId) ||
-              i.assetCode === inc.itemCode ||
-              i.name === inc.itemName,
-          )
-          const incOrder = state.orderRequests.find((o) => o.eventId === inc.eventId)
-          const draftRes = resDrafts[inc.id] ?? {
-            type: "Repair Scheduled" as IssueResolutionType,
-            notes: "",
-          }
-
-          const rDraft = reconDrafts[inc.id] ?? {
-            open: Boolean(inc.needsWarehouseInventoryReconciliation),
-            decision: "no-adjustment-required" as LegacyInventoryReconciliationDecision,
-            qty: "1",
-            reason: "",
-          }
-          const bucketName = inc.reportType === "Missing" ? "missingCount" : "damagedCount"
-          const currentBucket = invAsset
-            ? inc.reportType === "Missing"
-              ? invAsset.missingCount
-              : invAsset.damagedCount
-            : 0
-          const parsedQty = Number(rDraft.qty)
-          const previewValid =
-            rDraft.decision === "no-adjustment-required" ||
-            (rDraft.decision === "reverse-attributable-loss" &&
-              Number.isInteger(parsedQty) &&
-              parsedQty >= 1 &&
-              parsedQty <= inc.quantity &&
-              parsedQty <= currentBucket)
-          const previewDelta =
-            rDraft.decision === "reverse-attributable-loss" && previewValid ? parsedQty : 0
-          const previewTrans =
-            previewDelta > 0 && incOrder && !incOrder.warehouseClosed
-              ? Math.min(inc.transferredFromDispatchedQty ?? 0, previewDelta)
-              : 0
-          const previewAfterBucket = Math.max(0, currentBucket - previewDelta)
-          const previewAfterDisp = invAsset ? invAsset.dispatchedStock + previewTrans : 0
-          const previewAfterAvail = invAsset
-            ? Math.max(
-                0,
-                invAsset.totalStock -
-                  invAsset.allocatedStock -
-                  previewAfterDisp -
-                  (inc.reportType === "Damage" ? previewAfterBucket : invAsset.damagedCount) -
-                  (inc.reportType === "Missing" ? previewAfterBucket : invAsset.missingCount),
-              )
-            : 0
-
-          const hasEvidencePhoto = Boolean(inc.photoUrl?.trim())
-
-          return (
-            <div className="space-y-5 text-xs">
-              {/* Status & Provenance */}
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={inc.reportType === "Damage" ? "danger" : "warning"}>
-                  {inc.reportType} Report
-                </Badge>
-                <Badge tone={inc.resolutionStatus === "Resolved" ? "success" : "danger"}>
-                  {inc.resolutionStatus}
-                </Badge>
-                <Badge tone="neutral">{sourceLabel(inc.reportSource)}</Badge>
-                {inc.needsWarehouseInventoryReconciliation && (
-                  <Badge tone="warning">Needs Inventory Reconciliation</Badge>
-                )}
-              </div>
-
-              {/* Description & Submission Metadata */}
-              <div className="rounded-lg border border-line bg-fg/[0.02] p-3.5 space-y-2">
-                <div className="font-semibold text-foreground">
-                  {inc.itemName} ({inc.itemCode}) · Affected Qty: {inc.quantity}
-                  {inc.originalQuantity !== undefined && inc.originalQuantity !== inc.quantity
-                    ? ` (originally ${inc.originalQuantity})`
-                    : ""}
-                </div>
-                <p className="text-foreground">“{inc.description}”</p>
-                <div className="text-muted-foreground">
-                  Submitted by <strong className="text-foreground">{inc.submittedByName}</strong> (
-                  {inc.submittedByEmail}) at {fmtStamp(inc.submittedAt)} · Checkpoint:{" "}
-                  <strong className="text-foreground">{inc.checkpoint}</strong>
-                </div>
-                {(inc.quantityAdjustmentHistory?.length ?? 0) > 0 && (
-                  <div className="border-t border-line pt-2 space-y-1 text-[11px] text-muted-foreground">
-                    <div className="font-semibold text-foreground">Quantity Adjustment History</div>
-                    {inc.quantityAdjustmentHistory!.map((adj, idx) => (
-                      <div key={idx}>
-                        • {adj.previousQty} → {adj.newQty} ({fmtStamp(adj.adjustedAt)} by{" "}
-                        {adj.adjustedByName}): {adj.reason}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Evidence Section (strictly distinguishes actual field evidence from reference photo) */}
-              <div className="rounded-lg border border-line bg-fg/[0.02] p-3.5 space-y-2.5">
-                <div className="font-semibold text-foreground">Submitted Field Evidence</div>
-                {hasEvidencePhoto ? (
-                  <div className="space-y-1.5">
-                    <Visual
-                      src={inc.photoUrl}
-                      label={`Evidence for ${inc.itemName}`}
-                      className="h-44 w-full rounded-md object-cover"
-                    />
-                    <div className="text-[11px] text-muted-foreground break-all">{inc.photoUrl}</div>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 rounded-md border border-dashed border-line bg-card px-3 py-3 text-muted-foreground">
-                    <ImageOff className="size-4 shrink-0" aria-hidden="true" />
-                    <span>No field evidence photo was submitted with this report.</span>
-                  </div>
-                )}
-                {!hasEvidencePhoto && invAsset?.image && (
-                  <div className="border-t border-line pt-2.5 space-y-1.5">
-                    <div className="text-[11px] font-medium text-muted-foreground">
-                      Asset Reference Image (Not Field Evidence)
-                    </div>
-                    <Visual
-                      src={invAsset.image}
-                      label={`Reference image for ${invAsset.name}`}
-                      className="size-16 rounded-md object-cover opacity-80"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Inventory Impact */}
-              <div className="rounded-lg border border-line bg-fg/[0.02] p-3.5 space-y-2">
-                <div className="font-semibold text-foreground">Inventory Impact</div>
-                <div className="grid grid-cols-2 gap-2 text-muted-foreground">
-                  <div>
-                    Tracked Adjustment:{" "}
-                    <strong className="text-foreground">
-                      {typeof inc.inventoryAdjustedQty === "number"
-                        ? `${inc.inventoryAdjustedQty} unit(s)`
-                        : "Untracked legacy"}
-                    </strong>
-                  </div>
-                  <div>
-                    Transferred from Dispatched:{" "}
-                    <strong className="text-foreground">
-                      {inc.transferredFromDispatchedQty ?? 0} unit(s)
-                    </strong>
-                  </div>
-                  <div>
-                    Recovery Reversal Applied:{" "}
-                    <strong className="text-foreground">
-                      {inc.inventoryRecoveryApplied ? "Yes" : "No"}
-                    </strong>
-                  </div>
-                </div>
-                {invAsset && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded border border-line bg-card p-2 text-[11px] tabular-nums">
-                    <div>
-                      Available: <strong className="text-foreground">{invAsset.availableStock}</strong>
-                    </div>
-                    <div>
-                      Dispatched: <strong className="text-foreground">{invAsset.dispatchedStock}</strong>
-                    </div>
-                    <div>
-                      Missing: <strong className="text-foreground">{invAsset.missingCount}</strong>
-                    </div>
-                    <div>
-                      Damaged: <strong className="text-foreground">{invAsset.damagedCount}</strong>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Resolution Information */}
-              {inc.resolutionStatus === "Resolved" && (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-[#4ade80]">
-                    <CheckCircle2 className="size-4 shrink-0" />
-                    Resolution Recorded: {inc.resolutionType}
-                  </div>
-                  <div className="text-foreground">“{inc.resolutionNotes}”</div>
-                  <div className="text-muted-foreground">
-                    Signed off by <strong className="text-foreground">{inc.resolvedByName}</strong>
-                    {inc.resolvedAt ? ` at ${fmtStamp(inc.resolvedAt)}` : ""}
-                  </div>
-                </div>
+      <div className="dashboard-surfaces space-y-4">
+        <Card className="overflow-hidden">
+          {/* Underline Tabs Header (Images 9 & 11) */}
+          <div
+            role="tablist"
+            aria-label="Damage and missing views"
+            className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "Reports"}
+              onClick={() => setTab("Reports")}
+              className={cx(
+                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                tab === "Reports"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
               )}
-
-              {/* Legacy Reconciliation Audit */}
-              {inc.legacyInventoryReconciliation && (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 space-y-1 text-foreground">
-                  <div className="font-semibold text-emerald-700 dark:text-[#4ade80]">
-                    Inventory Reconciliation Completed (
-                    {inc.legacyInventoryReconciliation.decision === "no-adjustment-required"
-                      ? "No Stock Adjustment Required"
-                      : `Reversed ${inc.legacyInventoryReconciliation.adjustedQty} Attributable Unit(s)`}
-                    )
-                  </div>
-                  <div className="text-muted-foreground">
-                    Asset: {inc.legacyInventoryReconciliation.assetName} (
-                    {inc.legacyInventoryReconciliation.assetCode}) · Reviewed by{" "}
-                    <strong className="text-foreground">
-                      {inc.legacyInventoryReconciliation.reviewedByName}
-                    </strong>{" "}
-                    at {fmtStamp(inc.legacyInventoryReconciliation.reviewedAt)}
-                  </div>
-                  <div className="text-muted-foreground">
-                    Reason: “{inc.legacyInventoryReconciliation.reason}”
-                  </div>
-                </div>
+            >
+              <span>Reports</span>
+              {allScopedCounts.waiting > 0 && (
+                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                  {allScopedCounts.waiting}
+                </span>
               )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "Summary"}
+              onClick={() => setTab("Summary")}
+              className={cx(
+                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                tab === "Summary"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>Summary</span>
+            </button>
+          </div>
 
-              {/* Legacy Reconciliation Controls */}
-              {inc.needsWarehouseInventoryReconciliation && (
-                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
-                      <TriangleAlert className="size-4 shrink-0" />
-                      Legacy Inventory Reconciliation Required
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        setReconDrafts({
-                          ...reconDrafts,
-                          [inc.id]: { ...rDraft, open: !rDraft.open },
-                        })
-                      }
-                      className="h-7 px-2.5 text-xs"
+          {tab === "Reports" ? (
+            <div className="space-y-4 p-4 sm:p-5">
+              {/* Row 1: Search + Type + Event + Source */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search
+                    size={14}
+                    aria-hidden
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search item, event or reporter"
+                    aria-label="Search reports"
+                    className="h-9! pl-9! text-xs!"
+                  />
+                </div>
+
+                <div className="w-full sm:w-36">
+                  <SelectField
+                    label="Filter report type"
+                    value={typeFilter}
+                    onChange={(v) =>
+                      setTypeFilter(v as "All types" | "Damaged" | "Missing")
+                    }
+                  >
+                    <option value="All types">All types</option>
+                    <option value="Damaged">Damaged</option>
+                    <option value="Missing">Missing</option>
+                  </SelectField>
+                </div>
+
+                {!embedded && (
+                  <div className="w-full sm:w-52">
+                    <SelectField
+                      label="Filter event"
+                      value={eventFilter}
+                      onChange={setEventFilter}
                     >
-                      {rDraft.open ? "Hide review" : "Review inventory reconciliation"}
-                    </Button>
-                  </div>
-
-                  {rDraft.open && (
-                    <div className="space-y-3">
-                      <Field label="Attribution Decision">
-                        <select
-                          aria-label="Legacy inventory reconciliation decision"
-                          className="h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                          value={rDraft.decision}
-                          onChange={(e) =>
-                            setReconDrafts({
-                              ...reconDrafts,
-                              [inc.id]: {
-                                ...rDraft,
-                                decision: e.target
-                                  .value as LegacyInventoryReconciliationDecision,
-                              },
-                            })
-                          }
-                        >
-                          <option value="no-adjustment-required">
-                            No adjustment required (other incident / never adjusted)
-                          </option>
-                          <option value="reverse-attributable-loss">
-                            Reverse verified attributable loss
-                          </option>
-                          <option value="attribution-still-uncertain">
-                            Attribution still uncertain (keep pending)
-                          </option>
-                        </select>
-                      </Field>
-
-                      {rDraft.decision === "reverse-attributable-loss" && (
-                        <Field
-                          label={`Attributable Qty (1–${Math.min(inc.quantity, currentBucket)})`}
-                        >
-                          <Input
-                            type="number"
-                            min={1}
-                            max={Math.min(inc.quantity, currentBucket)}
-                            step={1}
-                            value={rDraft.qty}
-                            onChange={(e) =>
-                              setReconDrafts({
-                                ...reconDrafts,
-                                [inc.id]: { ...rDraft, qty: e.target.value },
-                              })
-                            }
-                          />
-                        </Field>
-                      )}
-
-                      <Field label="Documented Reconciliation Reason">
-                        <Input
-                          value={rDraft.reason}
-                          onChange={(e) =>
-                            setReconDrafts({
-                              ...reconDrafts,
-                              [inc.id]: { ...rDraft, reason: e.target.value },
-                            })
-                          }
-                          placeholder="Explain physical count / event attribution evidence…"
-                        />
-                      </Field>
-
-                      {invAsset && rDraft.decision !== "attribution-still-uncertain" && (
-                        <div className="rounded border border-line bg-card px-3 py-2 text-[11px] text-muted-foreground">
-                          <strong className="text-foreground">Resulting Inventory Preview:</strong>{" "}
-                          {previewValid ? (
-                            <span>
-                              {bucketName}: {currentBucket} →{" "}
-                              <strong className="text-foreground">{previewAfterBucket}</strong> ·{" "}
-                              availableStock: {invAsset.availableStock} →{" "}
-                              <strong className="text-foreground">{previewAfterAvail}</strong>
-                              {previewTrans > 0
-                                ? ` · dispatchedStock: ${invAsset.dispatchedStock} → ${previewAfterDisp}`
-                                : ""}
-                            </span>
-                          ) : (
-                            <span className="text-danger">
-                              Enter a whole number between 1 and{" "}
-                              {Math.min(inc.quantity, currentBucket)}.
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex justify-end">
-                        <Button
-                          type="button"
-                          onClick={() => {
-                            const res = reconcileLegacyIncidentInventory(actor, inc.id, {
-                              decision: rDraft.decision,
-                              attributableQty:
-                                rDraft.decision === "reverse-attributable-loss"
-                                  ? Number(rDraft.qty)
-                                  : undefined,
-                              reason: rDraft.reason,
-                            })
-                            notifyMutationResult(
-                              notify,
-                              res,
-                              res.ok && res.alreadyReconciled
-                                ? `Inventory reconciliation for ${inc.itemName} was already completed.`
-                                : `Completed Warehouse inventory reconciliation for ${inc.itemName}.`,
-                            )
-                            if (res.ok) {
-                              setReconDrafts({
-                                ...reconDrafts,
-                                [inc.id]: { ...rDraft, open: false },
-                              })
-                            }
-                          }}
-                        >
-                          Confirm Inventory Reconciliation
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Trip Damage Allocation */}
-              {inc.reportType === "Damage" && (() => {
-                const incOrder = state.orderRequests.find((o) => o.eventId === inc.eventId)
-                const eligibleTrips = (incOrder?.dispatchBatches ?? []).filter(
-                  (b) =>
-                    !b.deletedAt &&
-                    b.stage !== "Cancelled" &&
-                    b.items.some(
-                      (i) =>
-                        (inc.lineId && (i.assetId === inc.lineId || i.manifestLineId === inc.lineId)) ||
-                        i.itemCode === inc.itemCode ||
-                        i.name === inc.itemName,
-                    ),
-                )
-                if (eligibleTrips.length === 0) return null
-                const existingAllocations = inc.tripAllocations ?? []
-                const allocatedQty = inc.batchId && existingAllocations.length === 0
-                  ? inc.quantity
-                  : existingAllocations.reduce((s, a) => s + a.quantity, 0)
-                const remainingQty = Math.max(0, inc.quantity - allocatedQty)
-                const excessiveTrips = incOrder
-                  ? eligibleTrips.filter((b) => {
-                      const ti = b.items.find(
-                        (i) =>
-                          (inc.lineId && (i.assetId === inc.lineId || i.manifestLineId === inc.lineId)) ||
-                          i.itemCode === inc.itemCode ||
-                          i.name === inc.itemName,
-                      )
-                      return ti ? getTripItemDamageSummary(state.incidentReports, incOrder, b, ti).isExcessive : false
-                    })
-                  : []
-                const aDraft = allocDrafts[inc.id] ?? { batchId: eligibleTrips[0]?.id ?? "", qty: String(remainingQty || 1) }
-                return (
-                  <div className="rounded-lg border border-line bg-fg/[0.02] p-3.5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-foreground">Trip Damage Attribution</span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {excessiveTrips.length > 0 && (
-                          <Badge tone="danger">
-                            Excessive allocation on {excessiveTrips.map((b) => b.id).join(", ")}
-                          </Badge>
-                        )}
-                        <Badge tone={remainingQty === 0 ? "success" : "warning"}>
-                          {remainingQty === 0 ? "Fully Allocated" : `${remainingQty} of ${inc.quantity} Unallocated`}
-                        </Badge>
-                      </div>
-                    </div>
-                    {existingAllocations.length > 0 && (
-                      <ul className="space-y-1 text-muted-foreground">
-                        {existingAllocations.map((a) => (
-                          <li key={a.batchId}>
-                            <strong className="text-foreground">{a.batchId}</strong>: ×{a.quantity} allocated by{" "}
-                            {a.allocatedByName} ({fmtStamp(a.allocatedAt)})
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {remainingQty > 0 && !incOrder?.warehouseClosed && (
-                      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_96px_auto] items-end pt-1">
-                        <Field label="Dispatch Trip">
-                          <select
-                            aria-label="Allocate damage to trip"
-                            className="h-9 w-full rounded-md border border-line bg-elev px-2.5 text-xs text-foreground"
-                            value={aDraft.batchId}
-                            onChange={(e) =>
-                              setAllocDrafts({ ...allocDrafts, [inc.id]: { ...aDraft, batchId: e.target.value } })
-                            }
-                          >
-                            {eligibleTrips.map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.id} · {b.returnVehicleType ?? b.vehicleType} ({b.returnPlateNumber ?? b.plateNumber})
-                              </option>
-                            ))}
-                          </select>
-                        </Field>
-                        <Field label="Qty">
-                          <Input
-                            type="number"
-                            min={1}
-                            max={remainingQty}
-                            value={aDraft.qty}
-                            onChange={(e) =>
-                              setAllocDrafts({ ...allocDrafts, [inc.id]: { ...aDraft, qty: e.target.value } })
-                            }
-                          />
-                        </Field>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            const res = allocateIncidentToTrip(actor, inc.id, {
-                              batchId: aDraft.batchId,
-                              quantity: Number(aDraft.qty),
-                            })
-                            notifyMutationResult(
-                              notify,
-                              res,
-                              res.ok ? `Allocated ×${aDraft.qty} damage to ${aDraft.batchId}.` : "",
-                            )
-                          }}
-                        >
-                          Allocate to Trip
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )
-              })()}
-
-              {/* Pending Resolution Controls */}
-              {inc.resolutionStatus !== "Resolved" && (
-                <div className="rounded-lg border border-line bg-card p-3.5 space-y-3">
-                  <div className="font-semibold text-foreground">Warehouse Resolution</div>
-                  <Field label="Resolution Action">
-                    <select
-                      aria-label="Incident resolution type"
-                      className="h-9 w-full rounded-md border border-line bg-elev px-2.5 text-xs text-foreground"
-                      value={draftRes.type}
-                      onChange={(e) =>
-                        setResDrafts({
-                          ...resDrafts,
-                          [inc.id]: {
-                            ...draftRes,
-                            type: e.target.value as IssueResolutionType,
-                          },
-                        })
-                      }
-                    >
-                      {RESOLUTION_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
+                      <option value="">All events</option>
+                      {eventFilterOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
                         </option>
                       ))}
-                    </select>
-                  </Field>
-                  <Field label="Resolution Details / Audit Notes">
-                    <Input
-                      value={draftRes.notes}
-                      onChange={(e) =>
-                        setResDrafts({
-                          ...resDrafts,
-                          [inc.id]: { ...draftRes, notes: e.target.value },
-                        })
-                      }
-                      placeholder="Document recovery, repair ticket, or write-off…"
-                    />
-                  </Field>
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      const res = resolveFieldIncidentReport(actor, inc.id, {
-                        resolutionType: draftRes.type,
-                        resolutionNotes: draftRes.notes,
-                      })
-                      notifyMutationResult(
-                        notify,
-                        res,
-                        res.ok && res.alreadyResolved
-                          ? `${inc.reportType} report for ${inc.itemName} was already resolved.`
-                          : `Resolved ${inc.reportType} report for ${inc.itemName}.`,
+                    </SelectField>
+                  </div>
+                )}
+
+                <div className="w-full sm:w-44">
+                  <SelectField
+                    label="Filter source"
+                    value={sourceFilter}
+                    onChange={(v) =>
+                      setSourceFilter(
+                        v as "All sources" | "Onsite report" | "Return check-in",
                       )
-                    }}
+                    }
                   >
-                    Record Resolution
-                  </Button>
+                    <option value="All sources">All sources</option>
+                    <option value="Onsite report">Onsite report</option>
+                    <option value="Return check-in">Return check-in</option>
+                  </SelectField>
                 </div>
+              </div>
+
+              {/* Row 2: Date Presets */}
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  ["Today", "Last 7 days", "This month", "Custom"] as RangeKey[]
+                ).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    aria-pressed={range === r}
+                    onClick={() => chooseRange(r)}
+                    className={cx(
+                      "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                      range === r
+                        ? "border-primary/45 bg-primary/15 text-foreground"
+                        : "border-line bg-elev/40 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {r}
+                  </button>
+                ))}
+                {range === "Custom" && (
+                  <div className="flex flex-wrap items-center gap-2 pl-1">
+                    <DatePicker
+                      aria-label="From date"
+                      value={customFrom}
+                      max={customTo}
+                      today={todayKey}
+                      onChange={setCustomFrom}
+                      className="w-40 sm:w-44"
+                    />
+                    <span className="text-xs text-muted-foreground">to</span>
+                    <DatePicker
+                      aria-label="To date"
+                      value={customTo}
+                      min={customFrom}
+                      max={todayKey}
+                      today={todayKey}
+                      onChange={setCustomTo}
+                      className="w-40 sm:w-44"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Attention Line */}
+              {allScopedCounts.waiting > 0 && (
+                <p className="flex items-center gap-2 text-xs text-amber-300">
+                  <span
+                    aria-hidden
+                    className="size-2 rounded-full bg-amber-400"
+                  />
+                  {allScopedCounts.waiting}{" "}
+                  {allScopedCounts.waiting === 1 ? "report" : "reports"} waiting
+                  for validation
+                </p>
               )}
 
-              {/* Contextual Link to Dispatch & Returns */}
-              {onNavigate && (
-                <div className="flex justify-end border-t border-line pt-3">
-                  <Button
+              {/* Row 3: Status Counts + Clear filters */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Filter reports by status"
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <button
                     type="button"
-                    variant="outline"
-                    icon={ArrowRight}
-                    onClick={() => {
-                      setSelectedReportId(null)
-                      onNavigate("module-dispatch-returns", {
-                        eventId: inc.eventId,
-                        subView: "returns",
-                      })
-                    }}
+                    aria-pressed={statusFilter === "All statuses"}
+                    onClick={() => setStatusFilter("All statuses")}
+                    className={cx(
+                      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                      statusFilter === "All statuses"
+                        ? "border-primary/45 bg-primary/15 text-foreground"
+                        : "border-line bg-card text-muted-foreground hover:text-foreground",
+                    )}
                   >
-                    Open Event in Dispatch &amp; Returns
-                  </Button>
+                    <span
+                      aria-hidden
+                      className="size-2 rounded-full bg-foreground/60"
+                    />
+                    <span>All</span>
+                    <strong className="font-semibold tabular-nums">
+                      {allScopedCounts.all}
+                    </strong>
+                  </button>
+
+                  {REPORT_STATUSES.map((st) => {
+                    const count = allScopedCounts.counts[st]
+                    const active = statusFilter === st
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setStatusFilter((cur) =>
+                            cur === st ? "All statuses" : st,
+                          )
+                        }
+                        className={cx(
+                          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                          active
+                            ? "border-primary/45 bg-primary/15 text-foreground"
+                            : count === 0
+                              ? "border-line/60 bg-card/50 text-muted-foreground/60 hover:text-foreground"
+                              : "border-line bg-card text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <span
+                          aria-hidden
+                          className={cx(
+                            "size-2 rounded-full",
+                            statusDotClass(st),
+                          )}
+                        />
+                        <span>{st}</span>
+                        <strong className="font-semibold tabular-nums">
+                          {count}
+                        </strong>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+
+              {/* Report Rows (Image 9) */}
+              {filteredReports.length === 0 ? (
+                <div className="rounded-xl border border-line bg-elev/25 px-6 py-12 text-center">
+                  <ClipboardCheck
+                    size={24}
+                    className="mx-auto text-muted-foreground/60"
+                    aria-hidden
+                  />
+                  <p className="mt-2 text-sm font-semibold text-foreground">
+                    {statusFilter !== "All statuses" &&
+                      allScopedCounts.counts[statusFilter] === 0
+                      ? "No reports with this status"
+                      : "No reports match these filters"}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Change the filters or try another search.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-line border-t border-line">
+                  {filteredReports.map((rep) => {
+                    const order = eventMap.get(rep.eventId)
+                    const st = getReportDisplayStatus(rep, order)
+                    const src = displayReportSource(rep)
+                    const eventDate = order?.startDateTime
+                      ? formatManilaShortDate(
+                        extractManilaDateKey(order.startDateTime),
+                      )
+                      : ""
+                    return (
+                      <button
+                        key={rep.id}
+                        type="button"
+                        onClick={() => setDetailId(rep.id)}
+                        className="grid w-full grid-cols-1 items-center gap-3 px-2 py-4 text-left transition-colors hover:bg-elev/25 sm:px-3 lg:grid-cols-[36px_minmax(150px,1.25fr)_minmax(160px,1.35fr)_144px_142px_188px_20px]"
+                      >
+                        <span
+                          aria-hidden
+                          className={cx(
+                            "grid size-9 shrink-0 place-items-center rounded-lg border border-line",
+                            rep.reportType === "Damage"
+                              ? "bg-amber-500/10 text-amber-400"
+                              : "bg-sky-500/10 text-sky-400",
+                          )}
+                        >
+                          {rep.reportType === "Damage" ? (
+                            <ShieldCheck size={16} />
+                          ) : (
+                            <Package size={16} />
+                          )}
+                        </span>
+
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                            {rep.itemName}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {rep.quantity}{" "}
+                            {rep.quantity === 1 ? "unit" : "units"} ·{" "}
+                            {displayReportType(rep.reportType)}
+                          </p>
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-foreground">
+                            {rep.eventTitle}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {eventDate || rep.checkpoint}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div>
+                            <Badge
+                              tone={
+                                src === "Return check-in" ? "warning" : "info"
+                              }
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  aria-hidden
+                                  className={cx(
+                                    "size-1.5 rounded-full",
+                                    src === "Return check-in"
+                                      ? "bg-amber-400"
+                                      : "bg-sky-400",
+                                  )}
+                                />
+                                {src}
+                              </span>
+                            </Badge>
+                          </div>
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            {rep.submittedByName}
+                          </p>
+                        </div>
+
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {fmtStamp(rep.submittedAt)}
+                        </span>
+
+                        <div className="flex items-center lg:justify-start">
+                          <ReportStatusBadge status={st} />
+                        </div>
+
+                        <ChevronRight
+                          size={15}
+                          className="justify-self-end text-muted-foreground"
+                        />
+                      </button>
+                    )
+                  })}
                 </div>
               )}
             </div>
-          )
-        })()}
+          ) : (
+            /* Summary Tab (Image 11) */
+            <div className="space-y-5 p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-foreground">
+                    Damage and missing summary
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Report counts by item and event for{" "}
+                    {formatFullMonthDay(rangeBounds.start)} –{" "}
+                    {formatFullManilaDate(rangeBounds.end)}.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={validatedOnly}
+                    onChange={(e) => setValidatedOnly(e.target.checked)}
+                    className="size-4 rounded border-line accent-primary"
+                  />
+                  <span>Validated only</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  ["Today", "Last 7 days", "This month", "Custom"] as RangeKey[]
+                ).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    aria-pressed={range === r}
+                    onClick={() => chooseRange(r)}
+                    className={cx(
+                      "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                      range === r
+                        ? "border-primary/45 bg-primary/15 text-foreground"
+                        : "border-line bg-elev/40 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {r}
+                  </button>
+                ))}
+                {range === "Custom" && (
+                  <div className="flex flex-wrap items-center gap-2 pl-1">
+                    <DatePicker
+                      aria-label="Summary from date"
+                      value={customFrom}
+                      max={customTo}
+                      today={todayKey}
+                      onChange={setCustomFrom}
+                      className="w-40 sm:w-44"
+                    />
+                    <span className="text-xs text-muted-foreground">to</span>
+                    <DatePicker
+                      aria-label="Summary to date"
+                      value={customTo}
+                      min={customFrom}
+                      max={todayKey}
+                      today={todayKey}
+                      onChange={setCustomTo}
+                      className="w-40 sm:w-44"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 6 Metric Cards */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                {[
+                  {
+                    label: "Damaged",
+                    value: summaryData.totals.damaged,
+                    cls: "text-amber-300",
+                  },
+                  {
+                    label: "Missing",
+                    value: summaryData.totals.missing,
+                    cls: "text-sky-400",
+                  },
+                  {
+                    label: "Total units",
+                    value: summaryData.totals.totalUnits,
+                    cls: "text-foreground",
+                  },
+                  {
+                    label: "Validated",
+                    value: summaryData.totals.validated,
+                    cls: "text-emerald-400",
+                  },
+                  {
+                    label: "Rejected",
+                    value: summaryData.totals.rejected,
+                    cls: "text-rose-400",
+                  },
+                  {
+                    label: "Waiting",
+                    value: summaryData.totals.waiting,
+                    cls: "text-amber-300",
+                  },
+                ].map((s) => (
+                  <div
+                    key={s.label}
+                    className="rounded-xl border border-line bg-elev/25 p-3.5"
+                  >
+                    <p className="text-xs text-muted-foreground">{s.label}</p>
+                    <p
+                      className={cx(
+                        "mt-2 text-2xl font-semibold tabular-nums",
+                        s.cls,
+                      )}
+                    >
+                      {s.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* By item & By event Tables */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <SummaryTable
+                  title="By item"
+                  firstHeader="Item"
+                  rows={summaryData.byItem}
+                />
+                <SummaryTable
+                  title="By event"
+                  firstHeader="Event"
+                  rows={summaryData.byEvent}
+                />
+              </div>
+
+              {/* Top items by units */}
+              <div className="space-y-3 rounded-xl border border-line bg-elev/20 p-4">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Top items by units
+                </h3>
+                {summaryData.topItems.length === 0 ? (
+                  <div className="py-3">
+                    <p className="text-xs font-semibold text-foreground">
+                      No report totals
+                    </p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Reports will appear here by item.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {summaryData.topItems.map((item) => {
+                      const maxVal = Math.max(
+                        1,
+                        ...summaryData.topItems.map((x) => x.value),
+                      )
+                      return (
+                        <div
+                          key={item.name}
+                          className="grid grid-cols-[170px_1fr_auto] items-center gap-3 text-xs"
+                        >
+                          <span className="truncate text-foreground">
+                            {item.name}
+                          </span>
+                          <div className="h-2 overflow-hidden rounded-full bg-elev">
+                            <div
+                              className="h-full rounded-full bg-primary/85"
+                              style={{
+                                width: `${Math.max(4, (item.value / maxVal) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                          <strong className="tabular-nums text-foreground">
+                            {item.value}
+                          </strong>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Report Detail Drawer (Images 10 & 12) */}
+      <Drawer
+        open={detailReport !== null}
+        onClose={() => setDetailId(null)}
+        title={detailReport?.itemName ?? ""}
+        subtitle={
+          detailReport
+            ? `${detailReport.quantity} ${detailReport.quantity === 1 ? "unit" : "units"
+            } · ${displayReportType(detailReport.reportType)}${detailEventDateKey
+              ? ` · ${formatFullManilaDate(detailEventDateKey)}`
+              : ""
+            }`
+            : undefined
+        }
+        eyebrow={
+          detailReport
+            ? `CREW REPORT · ${detailReport.eventTitle.toUpperCase()}`
+            : undefined
+        }
+        headerClassName="pb-3"
+        bodyClassName="overflow-x-hidden pt-0 pb-5"
+        footerClassName="border-t border-line pt-4"
+        footer={
+          detailReport && detailStatus ? (
+            detailStatus === "Validated" || detailStatus === "Rejected" ? (
+              <div className="flex w-full items-center justify-end">
+                <Button variant="outline" onClick={() => setDetailId(null)}>
+                  Close
+                </Button>
+              </div>
+            ) : (
+              <div className="flex w-full items-center justify-end gap-2">
+                <Button
+                  variant="danger"
+                  disabled={!canRejectDetail}
+                  onClick={() => setRejectModalOpen(true)}
+                  className="disabled:cursor-not-allowed disabled:border disabled:border-danger/30 disabled:bg-danger/15 disabled:text-foreground/45 disabled:opacity-100"
+                >
+                  Reject
+                </Button>
+                <Button
+                  disabled={!canValidateDetail}
+                  onClick={handleValidateDetail}
+                  className="bg-success! text-white! hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-success/30 disabled:bg-success/15! disabled:text-foreground/45! disabled:opacity-100"
+                >
+                  <CheckCircle2 size={14} />
+                  Validate
+                </Button>
+              </div>
+            )
+          ) : undefined
+        }
+      >
+        {detailReport && detailStatus && (
+          <ReportDrawerBody
+            actor={actor}
+            report={detailReport}
+            order={detailOrder}
+            status={detailStatus}
+            state={state}
+            notify={notify}
+            rejectOpen={rejectModalOpen}
+            onRejectOpenChange={setRejectModalOpen}
+            onClose={() => setDetailId(null)}
+            onOpenReplenishment={
+              onNavigate
+                ? () => {
+                  const eid = detailReport.eventId
+                  setDetailId(null)
+                  onNavigate("module-replenishment-deficits", {
+                    eventId: eid,
+                  })
+                }
+                : undefined
+            }
+          />
+        )}
       </Drawer>
     </div>
   )
 }
 
-export { DamageMissingReportsModule }
+function SummaryTable({
+  title,
+  firstHeader,
+  rows,
+}: {
+  title: string
+  firstHeader: string
+  rows: {
+    name: string
+    damaged: number
+    missing: number
+    totalUnits: number
+    validated: number
+    rejected: number
+    waiting: number
+  }[]
+}) {
+  const totals = rows.reduce(
+    (acc, r) => ({
+      damaged: acc.damaged + r.damaged,
+      missing: acc.missing + r.missing,
+      totalUnits: acc.totalUnits + r.totalUnits,
+      validated: acc.validated + r.validated,
+      rejected: acc.rejected + r.rejected,
+      waiting: acc.waiting + r.waiting,
+    }),
+    {
+      damaged: 0,
+      missing: 0,
+      totalUnits: 0,
+      validated: 0,
+      rejected: 0,
+      waiting: 0,
+    },
+  )
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-elev/20">
+      <div className="px-4 py-3">
+        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      </div>
+      {rows.length === 0 ? (
+        <div className="px-4 pb-6 pt-2 text-center">
+          <p className="text-xs font-semibold text-foreground">
+            No reports in this range
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Adjust the date range to see report totals.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[500px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-y border-line text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <th className="px-4 py-2">{firstHeader}</th>
+                <th className="px-2.5 py-2">Damaged</th>
+                <th className="px-2.5 py-2">Missing</th>
+                <th className="px-2.5 py-2">Total units</th>
+                <th className="px-2.5 py-2">Validated</th>
+                <th className="px-2.5 py-2">Rejected</th>
+                <th className="px-4 py-2">Waiting</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => (
+                <tr key={r.name}>
+                  <th
+                    scope="row"
+                    className="px-4 py-2.5 font-semibold text-foreground"
+                  >
+                    {r.name}
+                  </th>
+                  <td className="px-2.5 py-2.5 tabular-nums">{r.damaged}</td>
+                  <td className="px-2.5 py-2.5 tabular-nums">{r.missing}</td>
+                  <td className="px-2.5 py-2.5 tabular-nums">{r.totalUnits}</td>
+                  <td className="px-2.5 py-2.5 tabular-nums">{r.validated}</td>
+                  <td className="px-2.5 py-2.5 tabular-nums">{r.rejected}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{r.waiting}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-line font-semibold text-foreground">
+                <th scope="row" className="px-4 py-2.5">
+                  Total
+                </th>
+                <td className="px-2.5 py-2.5 tabular-nums">{totals.damaged}</td>
+                <td className="px-2.5 py-2.5 tabular-nums">{totals.missing}</td>
+                <td className="px-2.5 py-2.5 tabular-nums">
+                  {totals.totalUnits}
+                </td>
+                <td className="px-2.5 py-2.5 tabular-nums">
+                  {totals.validated}
+                </td>
+                <td className="px-2.5 py-2.5 tabular-nums">
+                  {totals.rejected}
+                </td>
+                <td className="px-4 py-2.5 tabular-nums">{totals.waiting}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReportDrawerBody({
+  actor,
+  report,
+  order,
+  status,
+  state,
+  notify,
+  rejectOpen,
+  onRejectOpenChange,
+  onClose,
+  onOpenReplenishment,
+}: {
+  actor: OpsActor
+  report: FieldIncidentReport
+  order: WarehouseOrderRequest | undefined
+  status: DamageDisplayStatus
+  state: ReturnType<typeof useOperationsStore>
+  notify: (text: string) => void
+  rejectOpen: boolean
+  onRejectOpenChange: (open: boolean) => void
+  onClose: () => void
+  onOpenReplenishment?: () => void
+}) {
+  const [rejectReason, setRejectReason] = useState("")
+  const [rejectNote, setRejectNote] = useState("")
+  const [zoomPhoto, setZoomPhoto] = useState<string | null>(null)
+  const [copiedSig, setCopiedSig] = useState(false)
+  const [followUpOpen, setFollowUpOpen] = useState(false)
+
+  const [reconDecision, setReconDecision] =
+    useState<LegacyInventoryReconciliationDecision>("no-adjustment-required")
+  const [reconQty, setReconQty] = useState(String(report.quantity || 1))
+  const [reconReason, setReconReason] = useState("")
+
+  const [allocBatchId, setAllocBatchId] = useState("")
+  const [allocQty, setAllocQty] = useState("1")
+
+  const invAsset = state.inventory.find(
+    (i) =>
+      (report.lineId && i.assetId === report.lineId) ||
+      i.assetCode === report.itemCode ||
+      i.name.toLowerCase() === report.itemName.toLowerCase(),
+  )
+
+  const linkedOrders = state.acquisitions.filter(
+    (a) => a.reportId === report.id,
+  )
+  const onTheWay = linkedOrders
+    .filter((a) => a.status !== "Received & Stocked")
+    .reduce((s, a) => s + Math.max(0, a.quantity - (a.receivedQty ?? 0)), 0)
+  const receivedQty = linkedOrders.reduce(
+    (s, a) =>
+      s +
+      (a.receivedQty ??
+        (a.status === "Received & Stocked" ? a.quantity : 0)),
+    0,
+  )
+  const stillToOrder = Math.max(0, report.quantity - onTheWay - receivedQty)
+  const hasRelatedReplenishment = Boolean(invAsset || linkedOrders.length > 0)
+
+  const returnedAtIso = getReturnedTimestamp(report, order)
+  const eventShortDate = order?.startDateTime
+    ? formatManilaMonthDay(extractManilaDateKey(order.startDateTime))
+    : ""
+  const heldQuantity =
+    status === "Waiting for validation" && returnedAtIso
+      ? report.inventoryAdjustedQty ?? report.quantity
+      : 0
+
+  const photos = report.photoUrl ? [report.photoUrl] : []
+
+  const eligibleTrips = useMemo(() => {
+    if (report.reportType !== "Damage" || !order) return []
+    return (order.dispatchBatches ?? []).filter(
+      (b) =>
+        !b.deletedAt &&
+        b.stage !== "Cancelled" &&
+        b.items.some(
+          (i) =>
+            (report.lineId &&
+              (i.assetId === report.lineId ||
+                i.manifestLineId === report.lineId)) ||
+            i.itemCode === report.itemCode ||
+            i.name === report.itemName,
+        ),
+    )
+  }, [order, report.itemCode, report.itemName, report.lineId, report.reportType])
+
+  const existingAllocations = report.tripAllocations ?? []
+  const allocatedQty =
+    report.batchId && existingAllocations.length === 0
+      ? report.quantity
+      : existingAllocations.reduce((s, a) => s + a.quantity, 0)
+  const remainingAllocQty = Math.max(0, report.quantity - allocatedQty)
+
+  useEffect(() => {
+    setRejectReason("")
+    setRejectNote("")
+    setFollowUpOpen(false)
+    setCopiedSig(false)
+    setAllocBatchId(eligibleTrips[0]?.id ?? "")
+    setAllocQty(String(remainingAllocQty || 1))
+  }, [eligibleTrips, remainingAllocQty, report.id])
+
+  const handleReject = () => {
+    if (!rejectReason) return
+    const combinedNote = rejectNote.trim()
+      ? `${rejectReason} — ${rejectNote.trim()}`
+      : rejectReason
+    const res = resolveFieldIncidentReport(actor, report.id, {
+      resolutionType: "Recovered",
+      resolutionNotes: combinedNote,
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      res.ok && res.alreadyResolved
+        ? `${report.itemName} was already resolved.`
+        : "Report rejected and reason saved for the crew.",
+    )
+    if (res.ok) {
+      onRejectOpenChange(false)
+      onClose()
+    }
+  }
+
+  const unitsLabel = report.quantity === 1 ? "unit" : "units"
+  const stockEffectText =
+    status === "Validated"
+      ? `${report.quantity} ${unitsLabel} moved to Out of circulation. ${stillToOrder} still to order for replacement; ${onTheWay} on the way.`
+      : status === "Rejected"
+        ? returnedAtIso
+          ? `${report.quantity} ${unitsLabel} returned to On hand. No replacement is created.`
+          : "This report did not change stock. No replacement is created."
+        : status === "Waiting for validation"
+          ? `${heldQuantity || report.quantity} ${unitsLabel} set aside in stock until validated or rejected.`
+          : "This report does not change stock until the crew marks the items as returned."
+
+  const parsedRejection =
+    status === "Rejected"
+      ? parseSavedRejection(report.resolutionNotes)
+      : null
+
+  const hasLegacyReconciliation = Boolean(
+    report.needsWarehouseInventoryReconciliation,
+  )
+  const hasTripAttribution =
+    report.reportType === "Damage" &&
+    eligibleTrips.length > 0 &&
+    remainingAllocQty > 0 &&
+    !order?.warehouseClosed
+  const hasInventoryFollowUp = hasLegacyReconciliation || hasTripAttribution
+
+  return (
+    <div className="min-w-0 space-y-5 border-t border-line pt-4 text-xs">
+      {/* 1. Status */}
+      <div className="space-y-2">
+        <div>
+          <ReportStatusBadge status={status} />
+        </div>
+        {heldQuantity > 0 && (
+          <p className="text-muted-foreground">
+            {heldQuantity} {heldQuantity === 1 ? "unit is" : "units are"} set
+            aside in stock until this is validated.
+          </p>
+        )}
+      </div>
+
+      {/* 2. Report Details (including Crew note & Return status) */}
+      <section className="space-y-3 border-t border-line pt-4">
+        <h3 className="text-xs font-semibold text-foreground">
+          Report details
+        </h3>
+        <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3.5">
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Item</dt>
+            <dd className="mt-0.5 break-words font-medium text-foreground">
+              {report.itemName}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Quantity</dt>
+            <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+              {report.quantity}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Type</dt>
+            <dd className="mt-0.5 font-medium text-foreground">
+              {displayReportType(report.reportType)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Event</dt>
+            <dd className="mt-0.5 break-words font-medium text-foreground">
+              {report.eventTitle}
+              {eventShortDate ? ` · ${eventShortDate}` : ""}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Source</dt>
+            <dd className="mt-0.5 font-medium text-foreground">
+              {displayReportSource(report)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-muted-foreground">Reporter</dt>
+            <dd className="mt-0.5 break-words font-medium text-foreground">
+              {report.submittedByName}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[11px] text-muted-foreground">Crew note</dt>
+            <dd className="mt-0.5 break-words font-medium text-foreground">
+              {report.description || "No note provided."}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[11px] text-muted-foreground">Return status</dt>
+            <dd className="mt-0.5 break-words font-medium text-foreground">
+              {returnedAtIso
+                ? `Marked returned by the crew on ${fmtStamp(returnedAtIso)} PHT`
+                : "Not marked returned yet"}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      {/* 3. Evidence Photos */}
+      <section className="space-y-2.5 border-t border-line pt-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-foreground">Photos</h3>
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            {photos.length} attached
+          </span>
+        </div>
+        {report.reportType === "Damage" && photos.length === 0 && (
+          <p className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            Damaged reports require at least one photo.
+          </p>
+        )}
+        {photos.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {photos.map((src, idx) => (
+              <figure
+                key={`${src}-${idx}`}
+                className="overflow-hidden rounded-xl border border-line bg-elev/25"
+              >
+                <button
+                  type="button"
+                  aria-label={`Zoom evidence photo ${idx + 1} for ${report.itemName}`}
+                  onClick={() => setZoomPhoto(src)}
+                  className="block w-full transition-opacity hover:opacity-90"
+                >
+                  <Visual
+                    src={src}
+                    label={`Crew evidence photo ${idx + 1} for ${report.itemName}`}
+                    className="h-36 w-full object-cover"
+                  />
+                </button>
+                <figcaption className="px-3 py-2 text-[11px] text-muted-foreground">
+                  Photo {idx + 1}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl border border-dashed border-line bg-elev/25 p-4 text-muted-foreground">
+            <ImageOff size={16} />
+            <span>No photos attached to this missing-item report.</span>
+          </div>
+        )}
+      </section>
+
+      {/* 4. Available Media Signature / Evidence Metadata */}
+      {(() => {
+        const integrity = report.mediaIntegrity
+        const showIntegrity =
+          integrity && !integrity.simulated ? integrity : undefined
+        const hash = showIntegrity?.sha256
+        return (
+          <section className="min-w-0 space-y-2 rounded-xl border border-line bg-elev/20 p-3.5">
+            <h3 className="text-xs font-semibold text-foreground">
+              Media signature
+            </h3>
+            <div className="divide-y divide-line/60 text-[11px]">
+              {hash && (
+                <div className="flex items-center justify-between gap-2 py-1.5">
+                  <span className="shrink-0 text-muted-foreground">SHA-256</span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <code className="truncate font-mono text-[11px] text-foreground">
+                      {hash.length > 22
+                        ? `${hash.slice(0, 10)}…${hash.slice(-8)}`
+                        : hash}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(hash)
+                        setCopiedSig(true)
+                        notify("SHA-256 copied.")
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-elev hover:text-foreground"
+                    >
+                      {copiedSig ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedSig ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {showIntegrity?.capturedAt && (
+                <div className="flex items-center justify-between gap-3 py-1.5">
+                  <span className="text-muted-foreground">Captured</span>
+                  <span className="font-medium tabular-nums text-foreground">
+                    {fmtStamp(showIntegrity.capturedAt)} PHT
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3 py-1.5">
+                <span className="text-muted-foreground">Submitted</span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {fmtStamp(report.submittedAt)} PHT
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-1.5">
+                <span className="text-muted-foreground">Checkpoint</span>
+                <span className="font-medium text-foreground">
+                  {report.checkpoint}
+                </span>
+              </div>
+              {showIntegrity?.signatureStatus && (
+                <div className="flex items-center justify-between gap-3 py-1.5">
+                  <span className="text-muted-foreground">Signature</span>
+                  <span
+                    className={
+                      showIntegrity.signatureStatus === "match"
+                        ? "font-semibold text-emerald-500 dark:text-emerald-400"
+                        : showIntegrity.signatureStatus === "mismatch"
+                          ? "font-semibold text-rose-500 dark:text-rose-400"
+                          : "text-muted-foreground"
+                    }
+                  >
+                    {showIntegrity.signatureStatus === "match"
+                      ? "Signature matches"
+                      : showIntegrity.signatureStatus === "mismatch"
+                        ? "Signature mismatch"
+                        : "Signature unavailable"}
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+        )
+      })()}
+
+      {/* 5. Stock Effect */}
+      <section className="space-y-1.5 rounded-xl border border-line bg-elev/25 p-3.5">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          STOCK EFFECT
+        </p>
+        <p className="break-words text-foreground/95">{stockEffectText}</p>
+        {status === "Validated" &&
+          hasRelatedReplenishment &&
+          onOpenReplenishment && (
+            <button
+              type="button"
+              onClick={onOpenReplenishment}
+              className="inline-flex items-center gap-1 pt-1 text-xs font-medium text-primary hover:underline"
+            >
+              View in Replenishment
+              <ChevronRight size={13} />
+            </button>
+          )}
+      </section>
+
+      {/* 6. Waiting hint or Saved Rejection Reason */}
+      {status === "Reported" && !returnedAtIso && (
+        <div className="rounded-xl border border-line bg-elev/25 px-3.5 py-2.5 text-muted-foreground">
+          Waiting for the crew to mark the items as returned
+        </div>
+      )}
+
+      {parsedRejection && (
+        <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+          <p className="font-semibold text-amber-700 dark:text-amber-200">
+            Reason sent to crew: {parsedRejection.reason}
+          </p>
+          {parsedRejection.note && (
+            <p className="break-words text-foreground/85">
+              {parsedRejection.note}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Secondary Inventory Follow-up Trigger (keeps drawer clean & within width) */}
+      {hasInventoryFollowUp && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-elev/30 px-3.5 py-2.5">
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-medium text-foreground">Inventory follow-up</p>
+            <p className="text-[11px] text-muted-foreground">
+              {hasLegacyReconciliation && hasTripAttribution
+                ? "Legacy reconciliation & trip attribution available"
+                : hasLegacyReconciliation
+                  ? "Legacy inventory reconciliation required"
+                  : `${remainingAllocQty} of ${report.quantity} unallocated across dispatch trips`}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-8 shrink-0 px-3 text-xs"
+            onClick={() => setFollowUpOpen(true)}
+          >
+            Open follow-up
+          </Button>
+        </div>
+      )}
+
+      {/* Secondary Modal: Legacy Reconciliation & Trip Damage Attribution */}
+      <Modal
+        open={followUpOpen}
+        onClose={() => setFollowUpOpen(false)}
+        title="Inventory follow-up"
+        panelClassName="max-w-lg"
+      >
+        <div className="space-y-4 text-xs">
+          {hasLegacyReconciliation && (
+            <section className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4">
+              <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-200">
+                <TriangleAlert size={14} />
+                <span>Legacy inventory reconciliation required</span>
+              </div>
+              <Field label="Decision">
+                <SelectField
+                  label="Decision"
+                  value={reconDecision}
+                  onChange={(v) =>
+                    setReconDecision(v as LegacyInventoryReconciliationDecision)
+                  }
+                >
+                  <option value="no-adjustment-required">
+                    No adjustment required (counts belong to other events)
+                  </option>
+                  <option value="reverse-attributable-loss">
+                    Reverse attributable loss on this item
+                  </option>
+                </SelectField>
+              </Field>
+              {reconDecision === "reverse-attributable-loss" && (
+                <Field label="Attributable quantity">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={report.quantity}
+                    value={reconQty}
+                    onChange={(e) => setReconQty(e.target.value)}
+                  />
+                </Field>
+              )}
+              <Field label="Documented reason">
+                <Input
+                  value={reconReason}
+                  onChange={(e) => setReconReason(e.target.value)}
+                  placeholder="Physical count or audit evidence…"
+                />
+              </Field>
+              <Button
+                type="button"
+                onClick={() => {
+                  const res = reconcileLegacyIncidentInventory(
+                    actor,
+                    report.id,
+                    {
+                      decision: reconDecision,
+                      attributableQty:
+                        reconDecision === "reverse-attributable-loss"
+                          ? Number(reconQty)
+                          : undefined,
+                      reason: reconReason,
+                    },
+                  )
+                  notifyMutationResult(
+                    notify,
+                    res,
+                    `Completed inventory reconciliation for ${report.itemName}.`,
+                  )
+                  if (res.ok && !hasTripAttribution) {
+                    setFollowUpOpen(false)
+                  }
+                }}
+              >
+                Confirm reconciliation
+              </Button>
+            </section>
+          )}
+
+          {hasTripAttribution && (
+            <section className="space-y-3 rounded-xl border border-line bg-elev/30 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">
+                  Trip damage attribution
+                </span>
+                <Badge tone="warning">
+                  {remainingAllocQty} of {report.quantity} unallocated
+                </Badge>
+              </div>
+              {order &&
+                eligibleTrips.some((b) => {
+                  const ti = b.items.find(
+                    (i) =>
+                      (report.lineId &&
+                        (i.assetId === report.lineId ||
+                          i.manifestLineId === report.lineId)) ||
+                      i.itemCode === report.itemCode ||
+                      i.name === report.itemName,
+                  )
+                  return ti
+                    ? getTripItemDamageSummary(
+                      state.incidentReports,
+                      order,
+                      b,
+                      ti,
+                    ).isExcessive
+                    : false
+                }) && (
+                  <p className="text-rose-500 dark:text-rose-300">
+                    Warning: trip damage allocation exceeds carried quantity on
+                    one or more trips.
+                  </p>
+                )}
+              <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[1fr_84px_auto]">
+                <Field label="Dispatch trip">
+                  <SelectField
+                    label="Dispatch trip"
+                    value={allocBatchId}
+                    onChange={setAllocBatchId}
+                  >
+                    {eligibleTrips.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.returnVehicleType ?? b.vehicleType}
+                        {b.plateNumber ? ` · ${b.plateNumber}` : ""} (
+                        {b.driverName || b.id})
+                      </option>
+                    ))}
+                  </SelectField>
+                </Field>
+                <Field label="Qty">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={remainingAllocQty}
+                    value={allocQty}
+                    onChange={(e) => setAllocQty(e.target.value)}
+                  />
+                </Field>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const res = allocateIncidentToTrip(actor, report.id, {
+                      batchId: allocBatchId,
+                      quantity: Number(allocQty),
+                    })
+                    notifyMutationResult(
+                      notify,
+                      res,
+                      `Allocated ×${allocQty} damage to dispatch trip.`,
+                    )
+                    if (res.ok && remainingAllocQty - Number(allocQty) <= 0 && !hasLegacyReconciliation) {
+                      setFollowUpOpen(false)
+                    }
+                  }}
+                >
+                  Allocate
+                </Button>
+              </div>
+            </section>
+          )}
+
+          <div className="flex justify-end">
+            <Button variant="ghost" onClick={() => setFollowUpOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reject Modal (maps to Recovered) */}
+      <Modal
+        open={rejectOpen}
+        onClose={() => onRejectOpenChange(false)}
+        title="Reject report"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-muted-foreground">
+            Choose the reason to send back to the onsite crew. This saves the
+            reason with the report.
+          </p>
+          <Field label="Reason">
+            <SelectField
+              label="Reason"
+              value={rejectReason}
+              onChange={setRejectReason}
+            >
+              <option value="">Choose a reason</option>
+              {REJECT_REASONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </SelectField>
+          </Field>
+          <Field label="Note (Optional)">
+            <textarea
+              className={textareaCls}
+              rows={3}
+              maxLength={240}
+              value={rejectNote}
+              onChange={(e) => setRejectNote(e.target.value)}
+              placeholder="Optional note for crew and audit log…"
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => onRejectOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={!rejectReason}
+              onClick={handleReject}
+            >
+              Save rejection
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Photo Zoom Modal */}
+      <Modal
+        open={zoomPhoto !== null}
+        onClose={() => setZoomPhoto(null)}
+        title={`${report.itemName} · Crew evidence photo`}
+        panelClassName="max-w-3xl"
+      >
+        {zoomPhoto && (
+          <div className="overflow-hidden rounded-xl border border-line bg-black/40">
+            <img
+              src={zoomPhoto}
+              alt={`Evidence photo for ${report.itemName}`}
+              className="max-h-[70vh] w-full object-contain"
+            />
+          </div>
+        )}
+      </Modal>
+    </div>
+  )
+}
+
+

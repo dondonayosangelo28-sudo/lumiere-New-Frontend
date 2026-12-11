@@ -7,6 +7,7 @@ import {
 import type {
   CrewTaskStatus,
   FabricationJob,
+  LeaveLetterRecord,
   OperationsStoreState,
   ShiftActivityType,
   ShiftScheduleWindow,
@@ -1250,5 +1251,97 @@ export function updateCrewTaskExecutionStatus(
     })
 
     return { ok: true }
+  })
+}
+
+export function decideLeaveLetter(
+  actor: OpsActor,
+  payload: {
+    leaveId: string
+    decision: "Approved" | "Declined"
+    startDate: string
+    endDate: string
+    note?: string
+  },
+): { ok: true; letter: LeaveLetterRecord } | { ok: false; error: string } {
+  const startDate = payload.startDate.trim()
+  const endDate = payload.endDate.trim()
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/
+  if (!dateRe.test(startDate) || !dateRe.test(endDate)) {
+    return { ok: false, error: "Both leave dates are required." }
+  }
+  if (endDate < startDate) {
+    return { ok: false, error: "To date cannot be before From date." }
+  }
+  const cleanNote = payload.note?.trim() ?? ""
+  if (payload.decision === "Declined" && cleanNote.length < 3) {
+    return {
+      ok: false,
+      error: "Add a note of at least 3 characters to decline.",
+    }
+  }
+
+  return mutateOperationsStore((draft) => {
+    draft.leaveLetters ??= []
+    const letter = draft.leaveLetters.find((l) => l.id === payload.leaveId)
+    if (!letter) {
+      return { ok: false, error: "Leave letter not found." }
+    }
+    if (letter.status !== "Waiting for checking") {
+      return {
+        ok: false,
+        error: `This leave letter was already marked ${letter.status}.`,
+      }
+    }
+
+    const now = new Date().toISOString()
+    letter.status = payload.decision
+    letter.startDate = startDate
+    letter.endDate = endDate
+    letter.decidedAt = now
+    letter.decidedByEmail = actor.email
+    letter.decidedByName = actor.name
+    letter.decisionNote = cleanNote || undefined
+
+    return { ok: true, letter }
+  })
+}
+
+export function submitLeaveLetter(
+  actor: OpsActor,
+  payload: {
+    requestedStart: string
+    requestedEnd: string
+    message: string
+  },
+): { ok: true; letter: LeaveLetterRecord } | { ok: false; error: string } {
+  const start = payload.requestedStart.trim()
+  const end = payload.requestedEnd.trim()
+  const message = payload.message.trim()
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/
+  if (!dateRe.test(start) || !dateRe.test(end)) {
+    return { ok: false, error: "Select both requested start and end dates." }
+  }
+  if (end < start) {
+    return { ok: false, error: "End date cannot be before start date." }
+  }
+  if (!message) {
+    return { ok: false, error: "Provide a brief leave reason." }
+  }
+
+  return mutateOperationsStore((draft) => {
+    draft.leaveLetters ??= []
+    const letter: LeaveLetterRecord = {
+      id: `leave-${Date.now().toString(36)}-${draft.leaveLetters.length + 1}`,
+      crewEmail: actor.email.toLowerCase(),
+      crewName: actor.name,
+      requestedStart: start,
+      requestedEnd: end,
+      message,
+      status: "Waiting for checking",
+      submittedAt: new Date().toISOString(),
+    }
+    draft.leaveLetters.unshift(letter)
+    return { ok: true, letter }
   })
 }

@@ -262,6 +262,8 @@ export function confirmOutboundDeparture(
       remainingToTransfer: number
     }[] = []
     for (const line of order.stockLines) {
+      // Custom builds are tracked on the event manifest, outside catalog inventory.
+      if (line.category === "Custom Fabrication") continue
       const alreadyTransferred = line.dispatchedQty ?? 0
       const remainingToTransfer = Math.max(0, line.loadedQty - alreadyTransferred)
       if (remainingToTransfer > 0) {

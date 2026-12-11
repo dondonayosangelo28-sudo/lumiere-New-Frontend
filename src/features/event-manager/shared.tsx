@@ -238,6 +238,7 @@ export function TabBar<T extends string>({
   onChange,
   label,
   idPrefix,
+  className,
 }: {
   tabs: {
     key: T
@@ -248,6 +249,7 @@ export function TabBar<T extends string>({
   onChange: (v: T) => void
   label: string
   idPrefix: string
+  className?: string
 }) {
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = tabs.findIndex((t) => t.key === value)
@@ -271,7 +273,7 @@ export function TabBar<T extends string>({
       role="tablist"
       aria-label={label}
       onKeyDown={onKey}
-      className="security-tabs bg-panel"
+      className={cx("security-tabs bg-panel", className)}
     >
       {tabs.map((t) => (
         <button

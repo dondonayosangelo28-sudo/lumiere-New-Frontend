@@ -40,11 +40,19 @@ export default function OverlayLayer({ children, panelRef, onClose, className }:
     const opener = document.activeElement as HTMLElement | null
     const layer = { root: root.current, panel: panelRef.current, close: () => close.current() }
     if (!layers.length) {
-      const bodyOverflow = document.body.style.overflow
-      const htmlOverflow = document.documentElement.style.overflow
-      document.body.style.overflow = 'hidden'
-      document.documentElement.style.overflow = 'hidden'
-      unlock = () => { document.body.style.overflow = bodyOverflow; document.documentElement.style.overflow = htmlOverflow }
+      const viewport = document.documentElement
+      const { overflow, paddingRight } = viewport.style
+      // Compensate exact classic scrollbar width before hiding overflow so layout width stays constant.
+      const scrollbarWidth = Math.max(0, window.innerWidth - viewport.clientWidth)
+      if (scrollbarWidth > 0) {
+        const currentPaddingRight = parseFloat(getComputedStyle(viewport).paddingRight) || 0
+        viewport.style.paddingRight = `${currentPaddingRight + scrollbarWidth}px`
+      }
+      viewport.style.overflow = 'hidden'
+      unlock = () => {
+        viewport.style.overflow = overflow
+        viewport.style.paddingRight = paddingRight
+      }
       observer = new MutationObserver(syncBackground)
       observer.observe(document.body, { childList: true })
     }

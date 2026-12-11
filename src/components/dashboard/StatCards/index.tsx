@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { GripHorizontal, ArrowRight, TrendingUp, TrendingDown } from 'lucide-react'
 import { StatCard, cx } from '../../ui/ui'
+import Tooltip from '../../ui/Tooltip'
 import type { StatCardData } from './types'
 
 export default function StatCards({ data, userId, groupId = 'admin-summary', renderCard, preserveDesign = false, gridCols = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4', gap = 'gap-4' }: {
@@ -126,10 +127,12 @@ export default function StatCards({ data, userId, groupId = 'admin-summary', ren
               description={hasDescriptions ? card.description ?? '' : undefined}
               aligned showHandle={false} watermark={preserveDesign}
               trendContent={card.trend && (
-                <span title={card.trend.description} aria-label={`${card.trend.label}. ${card.trend.description}`} className={cx('inline-flex shrink-0 items-center gap-1 text-[12px] font-normal leading-4', card.trend.tone === 'negative' ? 'text-[#ef4444]' : card.trend.tone === 'positive' ? 'text-[#4ade80]' : 'text-[#b3b4b5]')}>
-                  {card.trend.label !== '—' && (card.trend.direction === 'up' ? <TrendingUp size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden /> : card.trend.direction === 'down' ? <TrendingDown size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden /> : <ArrowRight size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden />)}
-                  {card.trend.label}
-                </span>
+                <Tooltip content={card.trend.description}>
+                  <span tabIndex={0} aria-label={`${card.trend.label}. ${card.trend.description}`} className={cx('inline-flex shrink-0 items-center gap-1 rounded-sm outline-none text-[12px] font-normal leading-4 focus-visible:ring-2 focus-visible:ring-ring', card.trend.tone === 'negative' ? 'text-[#ef4444]' : card.trend.tone === 'positive' ? 'text-[#4ade80]' : 'text-[#b3b4b5]')}>
+                    {card.trend.label !== '—' && (card.trend.direction === 'up' ? <TrendingUp size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden /> : card.trend.direction === 'down' ? <TrendingDown size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden /> : <ArrowRight size={12} strokeWidth={1.5} className="size-3 shrink-0" aria-hidden />)}
+                    {card.trend.label}
+                  </span>
+                </Tooltip>
               )}
               handleContent={handle}
             />

@@ -1,4 +1,5 @@
 import { useCloseOnOverlay } from '../overlay/OverlayLayer'
+import Tooltip from '../ui/Tooltip'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   Menu,
@@ -201,34 +202,35 @@ function Sidebar({ role, route, go, open, onClose, collapsed, onExpand, onLogout
               const isOpen = !!expanded[item.label] && !rail
               return (
                 <div key={item.label}>
-                  <button
-                    onClick={() => {
-                      if (item.children && rail) {
-                        setExpanded((e) => ({ ...e, [item.label]: true }))
-                        onExpand()
-                      }
-                      else if (item.children) setExpanded((e) => ({ ...e, [item.label]: !e[item.label] }))
-                      else if (item.route) {
-                        if (item.route === 'module-dispatch-returns') {
-                          setOperationsNavigationContext({ eventId: undefined, subView: undefined }, { merge: false })
+                  <Tooltip content={item.label} side="right" disabled={!rail}>
+                    <button
+                      onClick={() => {
+                        if (item.children && rail) {
+                          setExpanded((e) => ({ ...e, [item.label]: true }))
+                          onExpand()
                         }
-                        go(item.route)
-                      }
-                    }}
-                    title={rail ? item.label : undefined}
-                    aria-expanded={item.children ? isOpen : undefined}
-                    className={cx(
-                      row,
-                      rail && 'lg:mx-auto lg:size-11 lg:justify-center lg:rounded-[10px] lg:p-0',
-                      active ? 'bg-[#f5f5f5] text-foreground dark:bg-fg/[0.18]' : 'text-muted-foreground hover:bg-[#f5f5f5]/80 hover:text-foreground dark:hover:bg-fg/[0.06]',
-                    )}
-                  >
-                    <item.icon size={rail ? 18 : 20} strokeWidth={1.6} className="shrink-0" />
-                    <span className={cx('flex-1 text-left transition-opacity duration-200', hide)}>{item.label}</span>
-                    {item.children && (
-                      <ChevronRight size={16} className={cx('shrink-0 transition-[transform,opacity] duration-200', isOpen && 'rotate-90', hide)} />
-                    )}
-                  </button>
+                        else if (item.children) setExpanded((e) => ({ ...e, [item.label]: !e[item.label] }))
+                        else if (item.route) {
+                          if (item.route === 'module-dispatch-returns') {
+                            setOperationsNavigationContext({ eventId: undefined, subView: undefined }, { merge: false })
+                          }
+                          go(item.route)
+                        }
+                      }}
+                      aria-expanded={item.children ? isOpen : undefined}
+                      className={cx(
+                        row,
+                        rail && 'lg:mx-auto lg:size-11 lg:justify-center lg:rounded-[10px] lg:p-0',
+                        active ? 'bg-[#f5f5f5] text-foreground dark:bg-fg/[0.18]' : 'text-muted-foreground hover:bg-[#f5f5f5]/80 hover:text-foreground dark:hover:bg-fg/[0.06]',
+                      )}
+                    >
+                      <item.icon size={rail ? 18 : 20} strokeWidth={1.6} className="shrink-0" />
+                      <span className={cx('flex-1 text-left transition-opacity duration-200', hide)}>{item.label}</span>
+                      {item.children && (
+                        <ChevronRight size={16} className={cx('shrink-0 transition-[transform,opacity] duration-200', isOpen && 'rotate-90', hide)} />
+                      )}
+                    </button>
+                  </Tooltip>
                   {item.children && (
                     <div className={cx('grid transition-[grid-template-rows,opacity] duration-300 ease-out', isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0')}>
                       <div className="overflow-hidden">
@@ -276,10 +278,12 @@ function Sidebar({ role, route, go, open, onClose, collapsed, onExpand, onLogout
         ))}
       </nav>
       <div className={cx("relative border-t border-edge px-2 pt-3", rail ? "w-[220px] lg:flex lg:w-[60px] lg:justify-center lg:px-0" : "w-[220px]")}>
-        <button onClick={onLogout} title={rail ? 'Logout' : undefined} className={cx(row, rail && 'lg:mx-auto lg:size-11 lg:justify-center lg:rounded-[10px] lg:p-0', 'text-muted-foreground hover:bg-red-500/10 hover:text-destructive focus-visible:bg-red-500/10 focus-visible:text-destructive active:bg-red-500/10 active:text-destructive dark:hover:bg-fg/20 dark:focus-visible:bg-fg/20 dark:active:bg-fg/20')}>
-          <span className="grid size-5 shrink-0 place-items-center"><LogOut size={18} strokeWidth={1.6} /></span>
-          <span className={cx('transition-opacity duration-200', hide)}>Logout</span>
-        </button>
+        <Tooltip content="Logout" side="right" disabled={!rail}>
+          <button onClick={onLogout} className={cx(row, rail && 'lg:mx-auto lg:size-11 lg:justify-center lg:rounded-[10px] lg:p-0', 'text-muted-foreground hover:bg-red-500/10 hover:text-destructive focus-visible:bg-red-500/10 focus-visible:text-destructive active:bg-red-500/10 active:text-destructive dark:hover:bg-fg/20 dark:focus-visible:bg-fg/20 dark:active:bg-fg/20')}>
+            <span className="grid size-5 shrink-0 place-items-center"><LogOut size={18} strokeWidth={1.6} /></span>
+            <span className={cx('transition-opacity duration-200', hide)}>Logout</span>
+          </button>
+        </Tooltip>
       </div>
     </aside>
   )

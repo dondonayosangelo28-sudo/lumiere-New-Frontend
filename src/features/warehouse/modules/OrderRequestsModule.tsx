@@ -249,6 +249,7 @@ export default function OrderRequestsModule({
     initialSubTab ? "assets" : "overview",
   )
   const [embeddedJobId, setEmbeddedJobId] = useState<string | undefined>(undefined)
+  const [embeddedReportId, setEmbeddedReportId] = useState<string | undefined>(undefined)
   const [embeddedDispatchSubView, setEmbeddedDispatchSubView] = useState<
     "dispatch" | "transport" | "returns" | undefined
   >(undefined)
@@ -358,25 +359,11 @@ export default function OrderRequestsModule({
           crumbs={["Dashboard", "Events"]}
           title="Events"
           subtitle="Browse approved events, monitor Warehouse readiness, and open an event workspace."
-          actions={
-            <div className="relative w-full sm:w-72">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                value={listQuery}
-                onChange={(e) => setListQuery(e.target.value)}
-                placeholder="Search event, order ID, client, venue..."
-                aria-label="Search events"
-                className="pl-9"
-              />
-            </div>
-          }
         />
 
-        {/* Derived Status Filters */}
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter events by status">
+        {/* Derived Status Filters & Search */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter events by status">
           {statusOptions.map((opt) => {
             const count =
               opt === "All"
@@ -405,6 +392,21 @@ export default function OrderRequestsModule({
               </button>
             )
           })}
+          </div>
+
+          <div className="relative w-full sm:ml-auto sm:w-72">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={listQuery}
+              onChange={(e) => setListQuery(e.target.value)}
+              placeholder="Search event, order ID, client, venue..."
+              aria-label="Search events"
+              className="pl-9"
+            />
+          </div>
         </div>
 
         {filteredEvents.length === 0 ? (
@@ -518,9 +520,7 @@ export default function OrderRequestsModule({
                           {item.id}
                         </span>
                         <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground/85 transition-colors duration-150 group-hover:text-foreground group-focus-visible:text-foreground">
-                          <span className="underline-offset-4 group-hover:underline group-focus-visible:underline">
-                            Open workspace
-                          </span>
+                          <span>Open workspace</span>
                           <ArrowRight
                             className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5"
                             aria-hidden="true"
@@ -646,6 +646,9 @@ export default function OrderRequestsModule({
     const navCtx = typeof ctx === "string" ? { eventId: ctx } : ctx
     if (navCtx?.jobId !== undefined) {
       setEmbeddedJobId(navCtx.jobId)
+    }
+    if (navCtx?.reportId !== undefined) {
+      setEmbeddedReportId(navCtx.reportId)
     }
     switch (route) {
       case "module-crew-scheduling":
@@ -1016,6 +1019,7 @@ export default function OrderRequestsModule({
               <DamageMissingReportsModule
                 actor={actor}
                 initialEventId={order.eventId}
+                initialReportId={embeddedReportId}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
               />

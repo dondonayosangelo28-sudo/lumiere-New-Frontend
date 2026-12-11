@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type AriaAttributes, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type AriaAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import { cx } from './ui'
@@ -6,12 +6,13 @@ import { dropdownSurface } from './Dropdown'
 import { useCloseOnOverlay, useOverlayContainer } from '../overlay/OverlayLayer'
 import { allowedDate, calendarDays, dateKey, parseDate, shiftMonth } from './calendarDates'
 
-type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; disabled?: boolean; id?: string; name?: string; className?: string }
+type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; today?: string; disabled?: boolean; id?: string; name?: string; className?: string; children?: ReactNode }
 
-export default function DatePicker({ value, onChange, min, max, disabled, id, name, className, ...aria }: Props) {
+export default function DatePicker({ value, onChange, min, max, today, disabled, id, name, className, children, ...aria }: Props) {
+  const todayKey = today || dateKey(new Date())
   const [open, setOpen] = useState(false)
-  const [focused, setFocused] = useState(value || dateKey(new Date()))
-  const [month, setMonth] = useState(() => parseDate(value || dateKey(new Date())))
+  const [focused, setFocused] = useState(value || todayKey)
+  const [month, setMonth] = useState(() => parseDate(value || todayKey))
   const popup = useRef<HTMLDivElement>(null)
   const container = useOverlayContainer()
   const heading = useId()
@@ -44,11 +45,24 @@ export default function DatePicker({ value, onChange, min, max, disabled, id, na
   const next = new Date(month.getFullYear(), month.getMonth() + 1, 1, 12)
   const navClass = 'grid size-7 place-items-center rounded-md outline-none hover:bg-fg/10 focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-30'
   return (
-    <Popover.Root open={open} modal={false} onOpenChange={(nextOpen) => { if (nextOpen) move(value || dateKey(new Date())); setOpen(nextOpen) }}>
+    <Popover.Root open={open} modal={false} onOpenChange={(nextOpen) => { if (nextOpen) move(value || todayKey); setOpen(nextOpen) }}>
       {name && <input type="hidden" name={name} value={value} />}
-      <Popover.Trigger id={id} disabled={disabled} {...aria} className={cx('flex h-10 w-full min-w-0 items-center gap-3 rounded-md border border-line bg-field px-3 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60 aria-[invalid=true]:border-red-400', className)}>
-        <CalendarDays size={16} aria-hidden className="shrink-0 text-muted-foreground" />
-        <span className={cx(!value && 'text-muted-foreground')}>{value || 'YYYY-MM-DD'}</span>
+      <Popover.Trigger
+        id={id}
+        disabled={disabled}
+        {...aria}
+        className={
+          children
+            ? className
+            : cx('flex h-10 w-full min-w-0 items-center gap-3 rounded-md border border-line bg-field px-3 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60 aria-[invalid=true]:border-red-400', className)
+        }
+      >
+        {children ?? (
+          <>
+            <CalendarDays size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+            <span className={cx('truncate', !value && 'text-muted-foreground')}>{value || 'YYYY-MM-DD'}</span>
+          </>
+        )}
       </Popover.Trigger>
       <Popover.Portal container={container}>
         <Popover.Positioner align="start" sideOffset={5} collisionPadding={8} className="z-[100] max-w-[calc(100vw-16px)]">
@@ -66,7 +80,7 @@ export default function DatePicker({ value, onChange, min, max, disabled, id, na
                 {calendarDays(month).slice(row * 7, row * 7 + 7).map((date) => {
                   const key = dateKey(date)
                   return <div key={key} role="gridcell" aria-selected={key === value}>
-                    <button type="button" data-date={key} aria-label={date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} aria-current={key === dateKey(new Date()) ? 'date' : undefined} tabIndex={key === focused ? 0 : -1} disabled={!allowedDate(key, min, max)} onClick={() => choose(key)} onFocus={() => setFocused(key)} className={cx('my-0.5 grid h-8 w-full place-items-center rounded-md text-sm outline-none hover:bg-fg/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fg/40 disabled:cursor-default disabled:opacity-25', date.getMonth() !== month.getMonth() ? 'text-muted-foreground' : 'text-foreground font-medium', key === value && 'bg-fg/20 font-bold')}>{date.getDate()}</button>
+                    <button type="button" data-date={key} aria-label={date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} aria-current={key === todayKey ? 'date' : undefined} tabIndex={key === focused ? 0 : -1} disabled={!allowedDate(key, min, max)} onClick={() => choose(key)} onFocus={() => setFocused(key)} className={cx('my-0.5 grid h-8 w-full place-items-center rounded-md text-sm outline-none hover:bg-fg/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fg/40 disabled:cursor-default disabled:opacity-25', date.getMonth() !== month.getMonth() ? 'text-muted-foreground' : 'text-foreground font-medium', key === value && 'bg-fg/20 font-bold')}>{date.getDate()}</button>
                   </div>
                 })}
               </div>)}

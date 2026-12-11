@@ -1,136 +1,153 @@
 import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
-  Calendar,
-  CalendarClock,
-  CheckCircle2,
-  ChevronLeft,
+  ChevronDown,
   ChevronRight,
-  ClipboardCheck,
-  Columns3,
-  Hammer,
-  Plus,
+  Clock3,
+  ExternalLink,
+  Flag,
+  Info,
   Search,
   SlidersHorizontal,
-  Users,
-  XCircle,
+  Star,
 } from "lucide-react"
-import Modal from "../../../components/overlay/Modal"
-import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
-import { Visual, fmtStamp, textareaCls } from "../../event-manager/shared"
+import Drawer from "../../../components/overlay/Drawer"
+import DatePicker from "../../../components/ui/DatePicker"
+import Tooltip from "../../../components/ui/Tooltip"
 import {
-  calculateCombinedWindowCrewRecommendations,
-  calculateJobEstimatedLaborHours,
-  calculateWorkingLeadCapacity,
-  cancelScheduledShift,
-  confirmProductionJobWindowAndEstimate,
-  confirmWorkerAssignmentCompletion,
-  createCustomFabricationJob,
-  scheduleWorkerShift,
+  Badge,
+  Button,
+  Card,
+  Input,
+  PageHeader,
+  Segmented,
+  cx,
+} from "../../../components/ui/ui"
+import {
   useOperationsStore,
-  validateAndComputeShiftSchedule,
-  validateSharedShiftSimultaneousCoverage,
-  validateStoreSchedulesAndWorkload,
-  type AssignmentMode,
-  type EstimateBasis,
+  type FabricationJob,
   type OperationsNavigationContext,
   type OpsActor,
-  type ShiftActivityType,
+  type WarehouseOrderRequest,
 } from "../../../operations/store"
-import { notifyMutationResult, useNotify } from "../warehouse-shared"
+import { TabBar, Visual, fmtStamp } from "../../event-manager/shared"
+import {
+  formatManilaMonthDay,
+  getInitials,
+  getManilaTodayKey,
+  shiftManilaDateKey,
+} from "./crewSchedulingUtils"
+import {
+  ASSET_STATUS_LABELS,
+  doesJobNeedUpdate,
+  getAssetStatusTone,
+  getEventCrewDisplayStatus,
+  getEventProductionBounds,
+  getEventTeamCapacitySize,
+  getEventWeightedProgress,
+  getExpectedProgress,
+  getJobLaborMetrics,
+  getJobProgressMetrics,
+  getJobSubmissionHistory,
+  getV0AssetStatus,
+  isJobBehindSchedule,
+  manilaDaysBetween,
+  type V0AssetStatus,
+} from "./productionHelpers"
 
-type ProductionViewMode = "gantt" | "kanban"
-type GanttGroupingMode = "event" | "all"
+type ScopeMode = "By event" | "All items"
+type PeriodMode = "2-week" | "month"
 
-const MANILA_TIMEZONE = "Asia/Manila"
+const STATUS_FILTERS: {
+  value: "All" | V0AssetStatus
+  label: string
+  dotClass: string
+}[] = [
+    { value: "All", label: "All", dotClass: "bg-amber-300" },
+    {
+      value: "Unscheduled",
+      label: ASSET_STATUS_LABELS.Unscheduled,
+      dotClass: "bg-muted-foreground/60",
+    },
+    {
+      value: "In production",
+      label: ASSET_STATUS_LABELS["In production"],
+      dotClass: "bg-amber-400",
+    },
+    {
+      value: "Awaiting verification",
+      label: ASSET_STATUS_LABELS["Awaiting verification"],
+      dotClass: "bg-sky-400",
+    },
+    {
+      value: "Rework",
+      label: ASSET_STATUS_LABELS.Rework,
+      dotClass: "bg-rose-400",
+    },
+    {
+      value: "Verified",
+      label: ASSET_STATUS_LABELS.Verified,
+      dotClass: "bg-emerald-400",
+    },
+  ]
 
-function getManilaTodayKey(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: MANILA_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
+const EVENT_ACCENTS = [
+  "border-amber-400/50 text-amber-300",
+  "border-sky-400/50 text-sky-300",
+  "border-violet-400/50 text-violet-300",
+  "border-emerald-400/50 text-emerald-300",
+  "border-rose-400/50 text-rose-300",
+]
+
+function isManilaWeekend(dateKey: string): boolean {
+  const d = new Date(`${dateKey}T12:00:00+08:00`)
+  const dow = d.getUTCDay()
+  return dow === 0 || dow === 6
 }
 
-function shiftManilaDateKey(dateKey: string, deltaDays: number): string {
-  const [y, m, d] = dateKey.split("-").map(Number)
-  if (!y || !m || !d) return dateKey
-  const utc = Date.UTC(y, m - 1, d) + deltaDays * 86_400_000
-  return new Date(utc).toISOString().slice(0, 10)
-}
-
-function getManilaWeekStartKey(dateKey: string): string {
-  const [y, m, d] = dateKey.split("-").map(Number)
-  if (!y || !m || !d) return dateKey
-  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
-  return shiftManilaDateKey(dateKey, -dow)
-}
-
-function toManilaDateKey(value: string): string {
-  const trimmed = value.trim()
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
-    return trimmed.slice(0, 10)
-  }
-  const parsed = new Date(trimmed)
-  if (Number.isNaN(parsed.getTime())) return trimmed.slice(0, 10)
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: MANILA_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(parsed)
-}
-
-function formatManilaDayHeader(dateKey: string): { weekday: string; monthDay: string } {
-  const [y, m, d] = dateKey.split("-").map(Number)
-  if (!y || !m || !d) return { weekday: "", monthDay: dateKey }
-  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+function getDayHeaderParts(dateKey: string): {
+  weekday: string
+  dayNum: string
+  monthYear: string
+} {
+  const d = new Date(`${dateKey}T12:00:00+08:00`)
   return {
     weekday: new Intl.DateTimeFormat("en-US", {
-      timeZone: "UTC",
+      timeZone: "Asia/Manila",
       weekday: "short",
     })
-      .format(dt)
-      .toUpperCase(),
-    monthDay: new Intl.DateTimeFormat("en-US", {
-      timeZone: "UTC",
-      month: "short",
+      .format(d)
+      .slice(0, 3),
+    dayNum: new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Manila",
       day: "numeric",
-    }).format(dt),
+    }).format(d),
+    monthYear: new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Manila",
+      month: "long",
+      year: "numeric",
+    }).format(d),
   }
 }
 
-type JobPlanDraft = {
-  templateAssetId: string
-  estHours: string
-  basis: EstimateBasis
-  startDate: string
-  deadlineDate: string
-  days: string
-  assignmentMode: AssignmentMode
-  productionLeadEmail: string
-  participants: string[]
-}
-
-type JobShiftDraft = {
-  selectedWorkers: string[]
-  activityType: ShiftActivityType
-  startDateTime: string
-  endDateTime: string
-  breakMinutes: string
-  breakStart: string
-  breakEnd: string
-  isSharedShift: boolean
-  minSimultaneousCrew: string
-  sharedGroupId: string
-  instructions: string
+type EventBundle = {
+  eventId: string
+  eventName: string
+  venue: string
+  order: WarehouseOrderRequest | undefined
+  jobs: FabricationJob[]
+  bounds: ReturnType<typeof getEventProductionBounds>
+  crewStatus: ReturnType<typeof getEventCrewDisplayStatus>
+  weightedProgress: { submitted: number; verified: number }
+  totalEventHours: number
+  teamCapacitySize: number
+  accentClass: string
 }
 
 export default function ProductionWorkspaceModule({
-  actor,
+  actor: _actor,
   initialEventId,
   initialJobId,
   embedded = false,
@@ -146,2155 +163,1644 @@ export default function ProductionWorkspaceModule({
   ) => void
 }) {
   const state = useOperationsStore()
-  const notify = useNotify()
+  const todayKey = getManilaTodayKey()
 
-  const [showNewModal, setShowNewModal] = useState(false)
-  const [viewMode, setViewMode] = useState<ProductionViewMode>("gantt")
-  const [ganttGroupBy, setGanttGroupBy] = useState<GanttGroupingMode>("event")
-  const [searchQuery, setSearchQuery] = useState("")
-  const [planningToolsOpen, setPlanningToolsOpen] = useState(false)
-  const [windowAnchorDate, setWindowAnchorDate] = useState<string>(() =>
-    getManilaWeekStartKey(getManilaTodayKey()),
+  const [scope, setScope] = useState<ScopeMode>("By event")
+  const [statusFilter, setStatusFilter] = useState<"All" | V0AssetStatus>("All")
+  const [query, setQuery] = useState("")
+  const [period, setPeriod] = useState<PeriodMode>("2-week")
+  const [offset, setOffset] = useState(0)
+  const [expandedIds, setExpandedIds] = useState<string[]>(() =>
+    initialEventId ? [initialEventId] : [],
   )
-  const [activeJobModalId, setActiveJobModalId] = useState<string | null>(
+  const [capacityOpen, setCapacityOpen] = useState(false)
+  const [detailJobId, setDetailJobId] = useState<string | null>(
     () => initialJobId || null,
   )
-  const [filterEventId, setFilterEventId] = useState<string>(initialEventId ?? "")
-  const [focusedJobId, setFocusedJobId] = useState<string>(initialJobId ?? "")
-  const [newSpec, setNewSpec] = useState({
-    eventId: initialEventId || state.orderRequests[0]?.eventId || "",
-    name: "",
-    requestedQty: 1,
-    dimensions: "",
-    materials: "",
-    colors: "",
-    finish: "",
-    buildInstructions: "",
-    referenceImage: "/event-manager-images/garden.jpg",
-  })
-
-  const [planDrafts, setPlanDrafts] = useState<Record<string, JobPlanDraft>>({})
-  const [shiftDrafts, setShiftDrafts] = useState<Record<string, JobShiftDraft>>({})
-  const [cancelReasonByShiftId, setCancelReasonByShiftId] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    setFilterEventId(initialEventId ?? "")
+    if (initialEventId) {
+      setExpandedIds((prev) =>
+        prev.includes(initialEventId) ? prev : [...prev, initialEventId],
+      )
+    }
   }, [initialEventId])
 
   useEffect(() => {
-    setFocusedJobId(initialJobId ?? "")
-    setActiveJobModalId(initialJobId || null)
+    if (initialJobId) {
+      setDetailJobId(initialJobId)
+    }
   }, [initialJobId])
 
-  const effectiveFilterEventId = embedded ? (initialEventId ?? "") : filterEventId
-  const normalizedSearch = searchQuery.trim().toLowerCase()
-
-  const filteredJobs = state.fabricationJobs
-    .filter((job) => {
-      const matchesEvent = embedded
-        ? Boolean(effectiveFilterEventId) && job.eventId === effectiveFilterEventId
-        : !effectiveFilterEventId
-          ? true
-          : job.eventId === effectiveFilterEventId
-      if (!matchesEvent) return false
-      if (!normalizedSearch) return true
-      return `${job.spec.name} ${job.eventTitle} ${job.id}`
-        .toLowerCase()
-        .includes(normalizedSearch)
-    })
-    .slice()
-    .sort((a, b) => {
-      if (focusedJobId) {
-        if (a.id === focusedJobId && b.id !== focusedJobId) return -1
-        if (b.id === focusedJobId && a.id !== focusedJobId) return 1
-      }
-      return 0
-    })
-
-  const scheduleReport = useMemo(() => validateStoreSchedulesAndWorkload(state), [state])
-  const templateItems = state.inventory.filter(
-    (item) => item.estimatedHoursPerUnitOrSet !== undefined && item.estimatedHoursPerUnitOrSet > 0,
+  const dayCount = period === "2-week" ? 14 : 30
+  const startDayKey = useMemo(
+    () => shiftManilaDateKey(todayKey, offset),
+    [offset, todayKey],
   )
-
-  // Combined window recommendations across filtered jobs (only sharing confirmed windows)
-  const windowRecommendations = useMemo(
+  const dayKeys = useMemo(
     () =>
-      calculateCombinedWindowCrewRecommendations(
-        filteredJobs.map((j) => ({
-          id: j.id,
-          requestedQty: j.spec.requestedQty,
-          estimatedHoursPerUnitOrSet:
-            j.estimatedHoursPerUnitOrSet ?? j.spec.estimatedHoursPerUnitOrSet,
-          estimateBasis: j.estimateBasis ?? j.spec.estimateBasis,
-          productionWindow: j.productionWindow,
-        })),
+      Array.from({ length: dayCount }, (_, i) =>
+        shiftManilaDateKey(startDayKey, i),
       ),
-    [filteredJobs],
+    [dayCount, startDayKey],
   )
 
-  const filteredJobIds = new Set(filteredJobs.map((j) => j.id))
-  const relevantScheduleConflicts = scheduleReport.conflicts.filter(
-    (c) =>
-      (!c.jobId && (!effectiveFilterEventId || c.eventId === effectiveFilterEventId)) ||
-      (c.jobId && filteredJobIds.has(c.jobId)),
+  const monthGroups = useMemo(() => {
+    const groups: { label: string; count: number }[] = []
+    for (const dk of dayKeys) {
+      const label = getDayHeaderParts(dk).monthYear
+      const last = groups[groups.length - 1]
+      if (last?.label === label) last.count += 1
+      else groups.push({ label, count: 1 })
+    }
+    return groups
+  }, [dayKeys])
+
+  const orderMap = useMemo(
+    () => new Map(state.orderRequests.map((o) => [o.eventId, o])),
+    [state.orderRequests],
   )
 
-  const getPlanDraft = (job: (typeof state.fabricationJobs)[number]): JobPlanDraft => {
-    if (planDrafts[job.id]) return planDrafts[job.id]
-    const order = state.orderRequests.find((o) => o.eventId === job.eventId)
-    const fallbackStart =
-      job.productionWindow?.startDate ||
-      order?.startDateTime.slice(0, 10) ||
-      "2026-04-16"
-    const fallbackDeadline =
-      job.productionWindow?.deadlineDate ||
-      order?.startDateTime.slice(0, 10) ||
-      "2026-04-22"
-    const matchedTemplate = templateItems.find(
-      (i) => i.name.toLowerCase() === job.spec.name.toLowerCase(),
-    )
-    return {
-      templateAssetId: matchedTemplate?.assetId ?? "",
-      estHours:
-        job.estimatedHoursPerUnitOrSet !== undefined
-          ? String(job.estimatedHoursPerUnitOrSet)
-          : job.spec.estimatedHoursPerUnitOrSet !== undefined
-            ? String(job.spec.estimatedHoursPerUnitOrSet)
-            : "",
-      basis: job.estimateBasis ?? job.spec.estimateBasis ?? "per-unit",
-      startDate: fallbackStart,
-      deadlineDate: fallbackDeadline,
-      days: job.productionWindow?.availableProductionDays
-        ? String(job.productionWindow.availableProductionDays)
-        : "4",
-      assignmentMode: job.assignmentMode ?? "group",
-      productionLeadEmail: job.productionLeadEmail ?? job.inheritedLeadEmail ?? "",
-      participants: [...(job.participantEmails ?? [])],
-    }
-  }
-
-  const updatePlanDraft = (jobId: string, base: JobPlanDraft, patch: Partial<JobPlanDraft>) => {
-    setPlanDrafts((prev) => ({
-      ...prev,
-      [jobId]: { ...base, ...patch },
-    }))
-  }
-
-  const getShiftDraft = (
-    job: (typeof state.fabricationJobs)[number],
-    planDraft: JobPlanDraft,
-  ): JobShiftDraft => {
-    if (shiftDrafts[job.id]) return shiftDrafts[job.id]
-    const order = state.orderRequests.find((o) => o.eventId === job.eventId)
-    const activeRoster = (order?.eventRoster ?? []).filter((r) => !r.removedAt)
-    const defaultWorker =
-      planDraft.participants[0] || activeRoster[0]?.crewEmail || "crew@demo.com"
-    const startDay = planDraft.startDate || "2026-04-18"
-    return {
-      selectedWorkers: defaultWorker ? [defaultWorker] : [],
-      activityType: "fabrication",
-      startDateTime: `${startDay}T08:00`,
-      endDateTime: `${startDay}T17:00`,
-      breakMinutes: "60",
-      breakStart: "",
-      breakEnd: "",
-      isSharedShift: false,
-      minSimultaneousCrew: "2",
-      sharedGroupId: `grp-${job.id.slice(-4)}`,
-      instructions: "",
-    }
-  }
-
-  const updateShiftDraft = (
-    jobId: string,
-    base: JobShiftDraft,
-    patch: Partial<JobShiftDraft>,
-  ) => {
-    setShiftDrafts((prev) => ({
-      ...prev,
-      [jobId]: { ...base, ...patch },
-    }))
-  }
-
-  const manilaTodayKey = getManilaTodayKey()
-  const windowDays = useMemo(() => {
-    return Array.from({ length: 14 }, (_, idx) => {
-      const dateKey = shiftManilaDateKey(windowAnchorDate, idx)
-      const { weekday, monthDay } = formatManilaDayHeader(dateKey)
-      return {
-        dateKey,
-        weekday,
-        monthDay,
-        isToday: dateKey === manilaTodayKey,
+  const eventBundles = useMemo<EventBundle[]>(() => {
+    const jobsByEvent = new Map<string, FabricationJob[]>()
+    for (const job of state.fabricationJobs) {
+      if (embedded && (!initialEventId || job.eventId !== initialEventId)) {
+        continue
       }
-    })
-  }, [windowAnchorDate, manilaTodayKey])
+      const arr = jobsByEvent.get(job.eventId) ?? []
+      arr.push(job)
+      jobsByEvent.set(job.eventId, arr)
+    }
 
-  const windowStartKey = windowDays[0]?.dateKey ?? windowAnchorDate
-  const windowEndKey = windowDays[windowDays.length - 1]?.dateKey ?? windowAnchorDate
-
-  const activeDetailJob = activeJobModalId
-    ? filteredJobs.find((j) => j.id === activeJobModalId) ??
-      state.fabricationJobs.find((j) => j.id === activeJobModalId)
-    : undefined
-
-  const allProductionShifts = useMemo(() => {
-    const out: Array<{
-      eventId: string
-      jobId?: string
-      crewEmail: string
-      crewName: string
-      startDateKey: string
-      endDateKey: string
-      productiveHours: number
-      activityType: string
-      status: string
-    }> = []
+    const orderedEventIds = new Set<string>()
     for (const o of state.orderRequests) {
-      for (const s of o.eventSchedules ?? []) {
-        if (s.status === "cancelled") continue
-        out.push({
-          eventId: o.eventId,
-          jobId: s.jobId,
-          crewEmail: s.crewEmail,
-          crewName: s.crewName ?? s.crewEmail,
-          startDateKey: toManilaDateKey(s.startDateTime),
-          endDateKey: toManilaDateKey(s.endDateTime),
-          productiveHours: s.plannedProductiveHours,
-          activityType: s.activityType,
-          status: s.status,
-        })
+      if (embedded && (!initialEventId || o.eventId !== initialEventId)) {
+        continue
       }
+      if (jobsByEvent.has(o.eventId)) orderedEventIds.add(o.eventId)
     }
-    return out
-  }, [state.orderRequests])
+    for (const eid of jobsByEvent.keys()) orderedEventIds.add(eid)
 
-  const dailyCrewByDateKey = useMemo(() => {
-    const map: Record<string, Set<string>> = {}
-    for (const day of windowDays) map[day.dateKey] = new Set()
-    for (const shift of allProductionShifts) {
-      if (effectiveFilterEventId && shift.eventId !== effectiveFilterEventId) continue
-      for (const day of windowDays) {
-        if (day.dateKey >= shift.startDateKey && day.dateKey <= shift.endDateKey) {
-          map[day.dateKey].add(shift.crewEmail.toLowerCase())
+    let idx = 0
+    const bundles: EventBundle[] = []
+    for (const eid of orderedEventIds) {
+      const jobs = jobsByEvent.get(eid) ?? []
+      if (jobs.length === 0) continue
+      const order = orderMap.get(eid)
+      const bounds = getEventProductionBounds(order, jobs)
+      const crewStatus = getEventCrewDisplayStatus(order, jobs)
+      const weightedProgress = getEventWeightedProgress(jobs, bounds.days)
+      const totalEventHours = jobs.reduce(
+        (sum, j) => sum + getJobLaborMetrics(j, bounds.days).totalHours,
+        0,
+      )
+      const teamCapacitySize = getEventTeamCapacitySize(
+        order,
+        jobs,
+        bounds.days,
+      )
+      bundles.push({
+        eventId: eid,
+        eventName: order?.eventTitle ?? jobs[0].eventTitle,
+        venue: order?.venue ?? "Warehouse Workshop",
+        order,
+        jobs,
+        bounds,
+        crewStatus,
+        weightedProgress,
+        totalEventHours,
+        teamCapacitySize,
+        accentClass: EVENT_ACCENTS[idx % EVENT_ACCENTS.length],
+      })
+      idx += 1
+    }
+    return bundles
+  }, [embedded, initialEventId, orderMap, state.fabricationJobs, state.orderRequests])
+
+  const allScopedJobs = useMemo(
+    () => eventBundles.flatMap((b) => b.jobs),
+    [eventBundles],
+  )
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<"All" | V0AssetStatus, number> = {
+      All: allScopedJobs.length,
+      Unscheduled: 0,
+      "In production": 0,
+      "Awaiting verification": 0,
+      Rework: 0,
+      Verified: 0,
+    }
+    for (const job of allScopedJobs) {
+      counts[getV0AssetStatus(job)] += 1
+    }
+    return counts
+  }, [allScopedJobs])
+
+  const filteredBundles = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return eventBundles
+      .map((bundle) => {
+        const matchesEvent =
+          !q ||
+          `${bundle.eventName} ${bundle.venue}`.toLowerCase().includes(q)
+        const jobs = bundle.jobs.filter((job) => {
+          const st = getV0AssetStatus(job)
+          if (statusFilter !== "All" && st !== statusFilter) return false
+          if (!q) return true
+          return (
+            matchesEvent ||
+            job.spec.name.toLowerCase().includes(q) ||
+            job.id.toLowerCase().includes(q)
+          )
+        })
+        return { ...bundle, jobs }
+      })
+      .filter((b) => b.jobs.length > 0)
+  }, [eventBundles, query, statusFilter])
+
+  const sortedFlatJobs = useMemo(() => {
+    const flat = filteredBundles.flatMap((bundle) =>
+      bundle.jobs.map((job) => ({ bundle, job })),
+    )
+    return flat.sort((a, b) =>
+      a.bundle.bounds.deadlineDate.localeCompare(b.bundle.bounds.deadlineDate),
+    )
+  }, [filteredBundles])
+
+  const dailyCapacity = useMemo(() => {
+    return dayKeys.map((dk) => {
+      const activeBundles = eventBundles.filter((b) => {
+        const hasPlan =
+          b.bounds.hasConfirmedPlan ||
+          b.jobs.some(
+            (j) =>
+              (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
+          )
+        return (
+          hasPlan &&
+          b.bounds.startDate &&
+          b.bounds.startDate <= dk &&
+          b.bounds.deadlineDate >= dk
+        )
+      })
+      const needed = activeBundles.reduce(
+        (sum, b) => sum + b.totalEventHours / Math.max(1, b.bounds.days),
+        0,
+      )
+      const capacity = activeBundles.reduce(
+        (sum, b) => sum + b.teamCapacitySize * 8,
+        0,
+      )
+      const activeCrewEmails = new Set<string>()
+      for (const b of activeBundles) {
+        if (!b.bounds.hasConfirmedPlan) continue
+        for (const j of b.jobs) {
+          for (const email of j.participantEmails ?? j.assignedCrewEmails) {
+            activeCrewEmails.add(email.toLowerCase())
+          }
         }
       }
-    }
-    return map
-  }, [allProductionShifts, windowDays, effectiveFilterEventId])
-
-  const ganttEventGroups = useMemo(() => {
-    if (embedded || ganttGroupBy === "all") {
-      return [
-        {
-          eventId: effectiveFilterEventId || "all",
-          eventTitle: "",
-          jobs: filteredJobs,
-        },
-      ]
-    }
-    const groups = new Map<string, { eventId: string; eventTitle: string; jobs: typeof filteredJobs }>()
-    for (const job of filteredJobs) {
-      const existing = groups.get(job.eventId)
-      if (existing) {
-        existing.jobs.push(job)
-      } else {
-        groups.set(job.eventId, {
-          eventId: job.eventId,
-          eventTitle: job.eventTitle,
-          jobs: [job],
-        })
+      return {
+        dateKey: dk,
+        needed,
+        capacity,
+        overloaded: needed > capacity,
+        overBy: Math.max(0, needed - capacity),
+        peopleAssigned: activeCrewEmails.size,
       }
+    })
+  }, [dayKeys, eventBundles])
+
+  const overloadedDays = dailyCapacity.filter((d) => d.overloaded)
+  const overloadMessage = useMemo(() => {
+    if (overloadedDays.length === 0) return ""
+    const labels = overloadedDays.map((d) => formatManilaMonthDay(d.dateKey))
+    if (labels.length > 3) {
+      return `Crew is overloaded on ${overloadedDays.length} days between ${labels[0]} and ${labels[labels.length - 1]}.`
     }
-    return Array.from(groups.values())
-  }, [filteredJobs, embedded, ganttGroupBy, effectiveFilterEventId])
+    if (labels.length === 1) return `Crew is overloaded on ${labels[0]}.`
+    if (labels.length === 2) {
+      return `Crew is overloaded on ${labels[0]} and ${labels[1]}.`
+    }
+    return `Crew is overloaded on ${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}.`
+  }, [overloadedDays])
+
+  const totalNeedHours = useMemo(
+    () => eventBundles.reduce((sum, b) => sum + b.totalEventHours, 0),
+    [eventBundles],
+  )
+
+  const getBarBounds = (
+    startDate: string | null,
+    receivedDate: string,
+    deadlineDate: string,
+  ) => {
+    const startKey = startDate ?? receivedDate
+    const rawStart = manilaDaysBetween(dayKeys[0], startKey)
+    const rawEnd = Math.max(
+      rawStart + 1,
+      manilaDaysBetween(dayKeys[0], deadlineDate) + 1,
+    )
+    const visibleStart = Math.max(0, rawStart)
+    const visibleEnd = Math.min(dayCount, rawEnd)
+    const isVisible = visibleEnd > visibleStart
+    const span = isVisible ? visibleEnd - visibleStart : 0
+    const leftNum = (visibleStart / dayCount) * 100
+    const widthNum = (span / dayCount) * 100
+    return {
+      isVisible,
+      clippedLeft: rawStart < 0,
+      clippedRight: rawEnd > dayCount,
+      leftNum,
+      widthNum,
+      rightNum: leftNum + widthNum,
+      leftPct: `${leftNum}%`,
+      widthPct: `${widthNum}%`,
+    }
+  }
+
+  const toggleExpand = (eventId: string) => {
+    setExpandedIds((prev) =>
+      prev.includes(eventId)
+        ? prev.filter((id) => id !== eventId)
+        : [...prev, eventId],
+    )
+  }
+
+  const rangeLabel = `Showing ${formatManilaMonthDay(dayKeys[0])} to ${formatManilaMonthDay(dayKeys[dayKeys.length - 1])}`
+
+  const detailBundle = detailJobId
+    ? eventBundles.find((b) => b.jobs.some((j) => j.id === detailJobId))
+    : undefined
+  const detailJob = detailBundle?.jobs.find((j) => j.id === detailJobId)
+
+  const timelineMinWidth = 300 + dayCount * 38
 
   return (
-    <div className="min-w-0 space-y-5">
+    <div className="space-y-4">
       {!embedded && (
         <PageHeader
-          crumbs={["Dashboard", "Production & Fabrication"]}
+          crumbs={["Warehouse Operations", "Production & Fabrication"]}
           title="Production & Fabrication"
-          subtitle="Bespoke build estimation, Gantt timeline scheduling, and workshop capacity."
+          subtitle="Gantt timeline of customized asset builds and workshop capacity."
         />
       )}
 
-      {/* Primary Toolbar: Views (Left) + Search / Planning Tools / Schedule Production (Right) */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-card p-1"
-          role="tablist"
-          aria-label="Production views"
-        >
-          {(
-            [
-              { key: "gantt", label: "Gantt Timeline", icon: Calendar },
-              { key: "kanban", label: "Kanban Board", icon: Columns3 },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon
-            const active = viewMode === item.key
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setViewMode(item.key)}
-                className={cx(
-                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-                  active
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+      {/* Two-Row Toolbar */}
+      <div className="dashboard-surfaces">
+        <Card className="w-full overflow-hidden">
+          {/* Row 1: By event / All items, Search, Crew capacity */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <TabBar
+              label="Production view scope"
+              idPrefix="wh-prod-scope"
+              value={scope}
+              onChange={setScope}
+              className="mb-0! shrink-0"
+              tabs={[
+                { key: "By event", label: "By Event" },
+                { key: "All items", label: "All Items" },
+              ]}
+            />
+
+            <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+                <Search
+                  size={14}
+                  aria-hidden
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search events or assets"
+                  aria-label="Search production jobs"
+                  className="h-9! pl-9! text-xs!"
+                />
+              </div>
+
+              <Button
+                variant="outline"
+                className="h-9 shrink-0 whitespace-nowrap px-3.5 text-xs"
+                onClick={() => setCapacityOpen(true)}
               >
-                <Icon className="size-3.5" aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search items or events..."
-              aria-label="Search production items or events"
-              className="pl-9"
-            />
-          </div>
-          <Button
-            type="button"
-            variant={planningToolsOpen ? "solid" : "outline"}
-            icon={SlidersHorizontal}
-            onClick={() => setPlanningToolsOpen((v) => !v)}
-          >
-            Planning Tools
-          </Button>
-          <Button type="button" icon={Plus} onClick={() => setShowNewModal((v) => !v)}>
-            {showNewModal ? "Close Form" : "Schedule Production"}
-          </Button>
-        </div>
-      </div>
-
-      {/* Visible Active Filter Bar (outside Planning Tools) */}
-      {!embedded && (filterEventId || focusedJobId) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-fg/[0.02] px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-muted-foreground">Active Filter:</span>
-            {filterEventId && (
-              <Badge tone="info">
-                Event:{" "}
-                {state.orderRequests.find((o) => o.eventId === filterEventId)?.eventTitle ??
-                  filterEventId}
-              </Badge>
-            )}
-            {focusedJobId && <Badge tone="neutral">Job: {focusedJobId}</Badge>}
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setFilterEventId("")
-              setFocusedJobId("")
-              setActiveJobModalId(null)
-            }}
-          >
-            Show All Events ({state.fabricationJobs.length})
-          </Button>
-        </div>
-      )}
-
-      {/* Collapsible Planning Tools Panel */}
-      {planningToolsOpen && (
-        <div className="space-y-4">
-          {!embedded && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant={!filterEventId ? "solid" : "outline"}
-                  onClick={() => setFilterEventId("")}
-                >
-                  All Events ({state.fabricationJobs.length})
-                </Button>
-                {state.orderRequests.map((o) => {
-                  const count = state.fabricationJobs.filter((j) => j.eventId === o.eventId).length
-                  return (
-                    <Button
-                      key={o.eventId}
-                      type="button"
-                      variant={filterEventId === o.eventId ? "solid" : "outline"}
-                      onClick={() => setFilterEventId(o.eventId)}
-                    >
-                      {o.eventTitle} ({count})
-                    </Button>
-                  )
-                })}
-              </div>
-              {onNavigate && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  icon={ClipboardCheck}
-                  onClick={() =>
-                    onNavigate("module-verification", {
-                      eventId: filterEventId || undefined,
-                      jobId: focusedJobId || undefined,
-                      subView: "verification",
-                    })
-                  }
-                >
-                  Open Verification Queue
-                </Button>
-              )}
+                <SlidersHorizontal size={14} />
+                Crew capacity
+              </Button>
             </div>
-          )}
-
-          {/* Combined Production Window Crew Recommendations */}
-          <Card className="p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-foreground">
-                  Combined Production Window Staffing Recommendations
-                </h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Formula: <code>ceil(combined estimated labor hours / (8 × available production days))</code>.
-                  Jobs sharing the same confirmed start/deadline/working-days window combine hours
-                  before rounding; unconfigured jobs are listed explicitly rather than shown as 0.
-                </p>
-              </div>
-              <Badge tone="neutral">
-                {windowRecommendations.windows.length} Confirmed Window(s) ·{" "}
-                {windowRecommendations.skippedJobs.length} Not Configured
-              </Badge>
-            </div>
-
-            <div className="grid gap-3 md:grid-cols-2">
-              {windowRecommendations.windows.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line p-3.5 text-xs text-muted-foreground">
-                  No production windows and labor estimates confirmed yet. Click any job to
-                  configure its estimate and working days.
-                </div>
-              ) : (
-                windowRecommendations.windows.map((win) => (
-                  <div
-                    key={win.windowKey}
-                    className="rounded-xl border border-line bg-fg/[0.02] p-3.5 text-xs space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-foreground">
-                        {win.startDate} → {win.deadlineDate} ({win.availableProductionDays} working days)
-                      </span>
-                      <Badge tone="info">{win.recommendedProductionCrew} Recommended Crew</Badge>
-                    </div>
-                    <div className="text-muted-foreground">
-                      Combined Estimated Labor:{" "}
-                      <strong className="text-foreground">
-                        {win.combinedEstimatedLaborHours} person-hrs
-                      </strong>{" "}
-                      across {win.jobIds.length} job(s) ({win.jobIds.join(", ")})
-                    </div>
-                  </div>
-                ))
-              )}
-
-              {windowRecommendations.skippedJobs.length > 0 && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-1">
-                  <div className="font-semibold text-foreground">
-                    Jobs Not Yet Configured ({windowRecommendations.skippedJobs.length})
-                  </div>
-                  <ul className="space-y-0.5 text-muted-foreground">
-                    {windowRecommendations.skippedJobs.map((s) => {
-                      const j = filteredJobs.find((item) => item.id === s.jobId)
-                      return (
-                        <li key={s.jobId}>
-                          • <strong className="text-foreground">{j?.spec.name ?? s.jobId}:</strong>{" "}
-                          Not configured ({s.reason})
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* New Job Creation Card */}
-      {showNewModal && (
-        <Card className="p-5 space-y-4">
-          <h3 className="text-base font-bold text-foreground">
-            Create Custom Fabrication Job Linked to Approved Event
-          </h3>
-          <div className="grid gap-4 sm:grid-cols-3">
-            {!embedded && (
-              <Field label="Linked Approved Event">
-                <select
-                  className="h-10 w-full rounded-md border border-fg/[0.06] bg-fg/[0.08] px-3 text-sm text-foreground"
-                  value={newSpec.eventId}
-                  onChange={(e) => setNewSpec({ ...newSpec, eventId: e.target.value })}
-                >
-                  {state.orderRequests.map((o) => (
-                    <option key={o.eventId} value={o.eventId}>
-                      {o.eventTitle} ({o.id})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            <Field label="Custom Item Name">
-              <Input
-                value={newSpec.name}
-                onChange={(e) => setNewSpec({ ...newSpec, name: e.target.value })}
-                placeholder="e.g. Custom Botanical Entry Arch"
-              />
-            </Field>
-            <Field label="Requested Quantity">
-              <Input
-                type="number"
-                min={1}
-                value={newSpec.requestedQty}
-                onChange={(e) =>
-                  setNewSpec({
-                    ...newSpec,
-                    requestedQty: Math.max(1, Number(e.target.value) || 1),
-                  })
-                }
-              />
-            </Field>
-            <Field label="Dimensions">
-              <Input
-                value={newSpec.dimensions}
-                onChange={(e) => setNewSpec({ ...newSpec, dimensions: e.target.value })}
-                placeholder="3.0m H × 2.2m W"
-              />
-            </Field>
-            <Field label="Materials">
-              <Input
-                value={newSpec.materials}
-                onChange={(e) => setNewSpec({ ...newSpec, materials: e.target.value })}
-                placeholder="Powder-coated steel, cedar slats"
-              />
-            </Field>
-            <Field label="Colors & Finish">
-              <Input
-                value={newSpec.colors}
-                onChange={(e) =>
-                  setNewSpec({ ...newSpec, colors: e.target.value, finish: e.target.value })
-                }
-                placeholder="Warm ivory satin matte"
-              />
-            </Field>
           </div>
-          <Field label="Build & Assembly Instructions">
-            <textarea
-              className={textareaCls}
-              rows={2}
-              value={newSpec.buildInstructions}
-              onChange={(e) =>
-                setNewSpec({ ...newSpec, buildInstructions: e.target.value })
-              }
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setShowNewModal(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                const res = createCustomFabricationJob(
-                  newSpec.eventId,
-                  {
-                    name: newSpec.name,
-                    requestedQty: newSpec.requestedQty,
-                    dimensions: newSpec.dimensions || "Per venue drawing",
-                    materials: newSpec.materials || "Specified materials",
-                    colors: newSpec.colors || "Theme palette",
-                    finish: newSpec.finish || "Matte finish",
-                    buildInstructions:
-                      newSpec.buildInstructions ||
-                      "Follow approved Event Manager specification.",
-                    referenceImages: [newSpec.referenceImage],
-                  },
-                  [],
-                )
-                notifyMutationResult(
-                  notify,
-                  res,
-                  res.ok ? `Created production job for ${res.job.spec.name}.` : "",
-                )
-                if (res.ok) setShowNewModal(false)
-              }}
-            >
-              Create Production Job
-            </Button>
-          </div>
-        </Card>
-      )}
 
-      {/* Schedule, Workload, Shared-Shift & Capacity Alerts */}
-      {relevantScheduleConflicts.length > 0 && (
-        <Card className="border-danger/40 bg-danger/[0.06] p-4 space-y-1.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-danger">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>
-              Production Schedule, Workload &amp; Shared-Shift Alerts ({relevantScheduleConflicts.length})
-            </span>
-          </div>
-          <ul className="space-y-1 text-xs text-foreground">
-            {relevantScheduleConflicts.map((c, idx) => (
-              <li key={`${c.kind}-${idx}`}>
-                • <strong className="uppercase">{c.kind.replace(/-/g, " ")}:</strong> {c.message}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+          <div className="mx-4 border-t border-line" />
 
-      {/* VIEW 1: GANTT TIMELINE */}
-      {viewMode === "gantt" && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {!embedded ? (
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  View:
-                </span>
-                <div className="inline-flex items-center gap-1 rounded-lg border border-line bg-card p-0.5">
-                  {(
-                    [
-                      { key: "event", label: "By Event" },
-                      { key: "all", label: "All Jobs" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => setGanttGroupBy(opt.key)}
-                      className={cx(
-                        "rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
-                        ganttGroupBy === opt.key
-                          ? "bg-accent text-accent-foreground"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="text-xs font-medium text-muted-foreground">
-                Showing {filteredJobs.length} event production job(s) across 14-day Asia/Manila
-                window
-              </div>
-            )}
-
+          {/* Row 2: Previous, Today, Next, Date Range, 2 weeks / Month */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1">
-                <Button
+              <div className="flex shrink-0 items-center gap-1">
+                <button
                   type="button"
-                  variant="outline"
-                  aria-label="Previous 14 days"
-                  onClick={() => setWindowAnchorDate((d) => shiftManilaDateKey(d, -7))}
+                  aria-label="Previous date range"
+                  onClick={() => setOffset((v) => v - dayCount)}
+                  className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
-                  <ChevronLeft className="size-4" />
-                </Button>
-                <Button
+                  <ArrowLeft size={14} />
+                </button>
+                <button
                   type="button"
-                  variant="outline"
-                  onClick={() => setWindowAnchorDate(getManilaWeekStartKey(manilaTodayKey))}
+                  onClick={() => setOffset(0)}
+                  className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
                   Today
-                </Button>
-                <Button
+                </button>
+                <button
                   type="button"
-                  variant="outline"
-                  aria-label="Next 14 days"
-                  onClick={() => setWindowAnchorDate((d) => shiftManilaDateKey(d, 7))}
+                  aria-label="Next date range"
+                  onClick={() => setOffset((v) => v + dayCount)}
+                  className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
-                  <ChevronRight className="size-4" />
-                </Button>
+                  <ArrowRight size={14} />
+                </button>
               </div>
-              <span className="text-xs font-medium text-muted-foreground">
-                {formatManilaDayHeader(windowStartKey).monthDay} –{" "}
-                {formatManilaDayHeader(windowEndKey).monthDay} (Asia/Manila)
-              </span>
+
+              <div className="relative flex shrink-0 items-center">
+                <DatePicker
+                  aria-label="Jump to a date"
+                  value={dayKeys[0]}
+                  today={todayKey}
+                  onChange={(nextDate) => {
+                    if (nextDate) {
+                      setOffset(manilaDaysBetween(todayKey, nextDate))
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-left transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <strong className="text-xs font-semibold text-foreground">
+                    {rangeLabel}
+                  </strong>
+                  <span className="text-xs text-muted-foreground">
+                    · {period === "2-week" ? "2-week view" : "1-month view"}
+                  </span>
+                </DatePicker>
+              </div>
+            </div>
+
+            <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2.5">
+              <Segmented
+                compact
+                value={period}
+                onChange={(val) => {
+                  setPeriod(val)
+                  setOffset(0)
+                }}
+                options={[
+                  { value: "2-week", label: "2 weeks" },
+                  { value: "month", label: "Month" },
+                ]}
+              />
             </div>
           </div>
+        </Card>
+      </div>
 
-            <Card className="overflow-hidden">
-              <div className="overflow-x-auto">
-                <div className="min-w-[1120px]">
-                  {/* Header Row */}
-                  <div className="grid grid-cols-[300px_repeat(14,minmax(56px,1fr))] border-b border-line bg-fg/[0.03] text-[11px]">
-                    <div className="sticky left-0 z-20 flex items-center justify-between border-r border-line bg-card px-4 py-2.5 font-semibold uppercase tracking-wider text-muted-foreground">
-                      <span>Job &amp; Quota</span>
-                      <span>Crew / Status</span>
-                    </div>
-                    {windowDays.map((day) => (
-                      <div
-                        key={day.dateKey}
-                        className={cx(
-                          "border-r border-line px-1 py-2 text-center last:border-r-0",
-                          day.isToday && "bg-accent/10",
-                        )}
-                      >
-                        <div className="text-[10px] font-medium text-muted-foreground">
-                          {day.weekday}
-                        </div>
-                        <div
-                          className={cx(
-                            "font-semibold",
-                            day.isToday ? "text-accent" : "text-foreground",
-                          )}
-                        >
-                          {day.monthDay}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Daily Assigned Crew Summary Row */}
-                  <div className="grid grid-cols-[300px_repeat(14,minmax(56px,1fr))] border-b border-line bg-fg/[0.015] text-[11px]">
-                    <div className="sticky left-0 z-20 flex items-center gap-1.5 border-r border-line bg-card px-4 py-2 font-medium text-muted-foreground">
-                      <Users className="size-3.5" aria-hidden="true" />
-                      <span>Daily Assigned Crew</span>
-                    </div>
-                    {windowDays.map((day) => {
-                      const crewCount = dailyCrewByDateKey[day.dateKey]?.size ?? 0
-                      return (
-                        <div
-                          key={day.dateKey}
-                          className={cx(
-                            "border-r border-line px-1 py-2 text-center last:border-r-0",
-                            day.isToday && "bg-accent/5",
-                          )}
-                        >
-                          {crewCount > 0 ? (
-                            <span className="font-semibold text-foreground">{crewCount}</span>
-                          ) : (
-                            <span className="text-muted-foreground/70">None</span>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-
-                  {filteredJobs.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center text-xs text-muted-foreground">
-                      <p className="text-sm font-medium text-foreground">
-                        No production jobs match the current filter.
-                      </p>
-                      {!embedded && (filterEventId || searchQuery.trim()) && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            setFilterEventId("")
-                            setFocusedJobId("")
-                            setSearchQuery("")
-                          }}
-                        >
-                          Clear Filters
-                        </Button>
-                      )}
-                    </div>
-                  ) : (
-                    /* Grouped Event + Job Rows */
-                    ganttEventGroups.map((group) => (
-                    <div key={group.eventId}>
-                      {!embedded && ganttGroupBy === "event" && group.eventTitle && (
-                        <div className="flex items-center justify-between border-b border-line bg-fg/[0.03] px-4 py-2 text-xs">
-                          <span className="font-semibold text-foreground">{group.eventTitle}</span>
-                          <span className="text-muted-foreground">
-                            {group.jobs.length} custom job(s)
-                          </span>
-                        </div>
-                      )}
-
-                      {group.jobs.map((job) => {
-                        const estHours = calculateJobEstimatedLaborHours({
-                          requestedQty: job.spec.requestedQty,
-                          estimatedHoursPerUnitOrSet:
-                            job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet,
-                          estimateBasis: job.estimateBasis ?? job.spec.estimateBasis,
-                        })
-                        const participants =
-                          job.participantEmails && job.participantEmails.length > 0
-                            ? job.participantEmails
-                            : job.assignedCrewEmails
-                        const jobShifts = allProductionShifts.filter((s) => s.jobId === job.id)
-                        const hasWindow = Boolean(
-                          job.productionWindow?.confirmed &&
-                            job.productionWindow.startDate &&
-                            job.productionWindow.deadlineDate,
-                        )
-                        const winStart = job.productionWindow?.startDate ?? ""
-                        const winEnd = job.productionWindow?.deadlineDate ?? ""
-                        const windowInRange =
-                          hasWindow && winEnd >= windowStartKey && winStart <= windowEndKey
-                        const shiftsInRange = jobShifts.some(
-                          (s) => s.endDateKey >= windowStartKey && s.startDateKey <= windowEndKey,
-                        )
-                        const hasAnySchedule = hasWindow || jobShifts.length > 0
-                        const isOutsideVisible = hasAnySchedule && !windowInRange && !shiftsInRange
-
-                        const outsideSummary = hasWindow
-                          ? `${winStart} – ${winEnd}`
-                          : jobShifts.length > 0
-                            ? `${jobShifts[0].startDateKey} – ${jobShifts[jobShifts.length - 1].endDateKey}`
-                            : ""
-
-                        return (
-                          <div
-                            key={job.id}
-                            className="grid grid-cols-[300px_repeat(14,minmax(56px,1fr))] border-b border-line last:border-b-0 hover:bg-fg/[0.02]"
-                          >
-                            {/* Sticky Left Job Info Column */}
-                            <button
-                              type="button"
-                              onClick={() => setActiveJobModalId(job.id)}
-                              className="sticky left-0 z-10 flex flex-col justify-between gap-1.5 border-r border-line bg-card px-4 py-3 text-left transition-colors hover:bg-fg/[0.04]"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="line-clamp-2 text-xs font-semibold text-foreground">
-                                  {job.spec.name}
-                                </span>
-                                <span className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
-                                  {job.spec.requestedQty} pcs
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
-                                <span>
-                                  {estHours ? `${estHours}h est.` : "Estimate pending"} ·{" "}
-                                  {participants.length} crew
-                                </span>
-                                <Badge
-                                  tone={
-                                    job.status === "Ready to Load"
-                                      ? "success"
-                                      : job.status === "Awaiting Verification"
-                                        ? "info"
-                                        : job.status === "Needs Correction"
-                                          ? "danger"
-                                          : "warning"
-                                  }
-                                >
-                                  {job.status}
-                                </Badge>
-                              </div>
-                            </button>
-
-                            {/* Timeline Cells */}
-                            <div className="relative col-span-14 grid grid-cols-14">
-                              {windowDays.map((day) => {
-                                const inConfirmedWindow =
-                                  hasWindow && day.dateKey >= winStart && day.dateKey <= winEnd
-                                const dayShifts = jobShifts.filter(
-                                  (s) =>
-                                    day.dateKey >= s.startDateKey && day.dateKey <= s.endDateKey,
-                                )
-                                return (
-                                  <div
-                                    key={day.dateKey}
-                                    onClick={() => setActiveJobModalId(job.id)}
-                                    className={cx(
-                                      "flex min-h-[68px] cursor-pointer flex-col justify-center gap-1 border-r border-line px-1 py-1.5 last:border-r-0",
-                                      day.isToday && "bg-accent/5",
-                                    )}
-                                  >
-                                    {inConfirmedWindow && (
-                                      <div
-                                        title={`Confirmed Production Window (${winStart} – ${winEnd})`}
-                                        className="rounded border border-dashed border-accent/60 bg-accent/10 px-1 py-0.5 text-center text-[9px] font-medium text-accent"
-                                      >
-                                        Window
-                                      </div>
-                                    )}
-                                    {dayShifts.map((sh, sIdx) => (
-                                      <div
-                                        key={`${sh.crewEmail}-${sIdx}`}
-                                        title={`Worker Shift: ${sh.crewName} (${sh.productiveHours}h · ${sh.activityType})`}
-                                        className="truncate rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-foreground"
-                                      >
-                                        {sh.crewName.split(" ")[0]} {sh.productiveHours}h
-                                      </div>
-                                    ))}
-                                  </div>
-                                )
-                              })}
-
-                              {!hasAnySchedule && (
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveJobModalId(job.id)}
-                                  className="pointer-events-auto absolute inset-0 flex items-center justify-center text-xs italic text-muted-foreground hover:text-foreground"
-                                >
-                                  Unscheduled — click to configure window or assign shifts
-                                </button>
-                              )}
-
-                              {isOutsideVisible && (
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveJobModalId(job.id)}
-                                  className="pointer-events-auto absolute inset-0 flex items-center justify-center text-xs italic text-muted-foreground hover:text-foreground"
-                                >
-                                  Scheduled outside active 14-day window ({outsideSummary})
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ))
-                  )}
-                </div>
-              </div>
-            </Card>
-        </div>
-      )}
-
-      {/* VIEW 2: KANBAN BOARD (No drag-and-drop to preserve submission & verification gates) */}
-      {viewMode === "kanban" && (
-        <div className="space-y-3">
-          {filteredJobs.length === 0 ? (
-            <Card className="p-8 text-center text-sm text-muted-foreground">
-              No custom production jobs match the current filter.
-            </Card>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {(
-                [
-                  "Unassigned",
-                  "Assigned",
-                  "In Production",
-                  "Needs Correction",
-                  "Awaiting Verification",
-                  "Ready to Load",
-                ] as const
-              ).map((statusCol) => {
-                const colJobs = filteredJobs.filter((j) => j.status === statusCol)
-                return (
-                  <Card key={statusCol} className="p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2 border-b border-line pb-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-foreground">
-                        {statusCol}
-                      </span>
-                      <Badge tone="neutral">{colJobs.length}</Badge>
-                    </div>
-                    {colJobs.length === 0 ? (
-                      <p className="py-4 text-center text-xs text-muted-foreground">
-                        No jobs in {statusCol}.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {colJobs.map((job) => {
-                          const estHours = calculateJobEstimatedLaborHours({
-                            requestedQty: job.spec.requestedQty,
-                            estimatedHoursPerUnitOrSet:
-                              job.estimatedHoursPerUnitOrSet ??
-                              job.spec.estimatedHoursPerUnitOrSet,
-                            estimateBasis: job.estimateBasis ?? job.spec.estimateBasis,
-                          })
-                          const participants =
-                            job.participantEmails && job.participantEmails.length > 0
-                              ? job.participantEmails
-                              : job.assignedCrewEmails
-                          return (
-                            <button
-                              key={job.id}
-                              type="button"
-                              onClick={() => setActiveJobModalId(job.id)}
-                              className="w-full rounded-xl border border-line bg-fg/[0.02] p-3 text-left space-y-1.5 transition-colors hover:border-fg/30 hover:bg-fg/[0.04]"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="text-xs font-semibold text-foreground">
-                                  {job.spec.name}
-                                </span>
-                                <span className="font-mono text-[10px] text-muted-foreground">
-                                  {job.spec.requestedQty} pcs
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-muted-foreground">
-                                {job.eventTitle} · {estHours ? `${estHours}h est.` : "Est. pending"} ·{" "}
-                                {participants.length} crew
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </Card>
+      {/* Status Filter Chips (above timeline) */}
+      <div
+        role="group"
+        aria-label="Filter customized assets by status"
+        className="flex flex-wrap items-center gap-2"
+      >
+        {STATUS_FILTERS.map((f) => {
+          const count = statusCounts[f.value]
+          const active = statusFilter === f.value
+          return (
+            <button
+              key={f.value}
+              type="button"
+              aria-pressed={active}
+              onClick={() =>
+                setStatusFilter((cur) =>
+                  f.value === "All" || cur === f.value ? "All" : f.value,
                 )
-              })}
+              }
+              className={cx(
+                "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                active
+                  ? "border-amber-400/50 bg-elev text-foreground ring-1 ring-amber-400/30"
+                  : count === 0
+                    ? "border-line/60 bg-card/50 text-muted-foreground/60 hover:text-foreground"
+                    : "border-line bg-card text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cx("size-2 rounded-full", f.dotClass)}
+              />
+              <span>{f.label}</span>
+              <strong className="font-semibold tabular-nums text-foreground">
+                {count}
+              </strong>
+            </button>
+          )
+        })}
+        {(statusFilter !== "All" || query.length > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter("All")
+              setQuery("")
+            }}
+            className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+
+      {/* Gantt Timeline Panel */}
+      <div
+        id="wh-prod-scope-panel"
+        role="tabpanel"
+        aria-labelledby={`wh-prod-scope-tab-${scope}`}
+        className="dashboard-surfaces"
+      >
+        <Card className="overflow-hidden">
+          {/* Legend inside timeline panel */}
+          <div className="flex flex-wrap items-center gap-5 border-b border-line px-4 py-3 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-3.5 rounded-full bg-emerald-400/85" />
+              Approved
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-3.5 rounded-full bg-amber-300/85" />
+              Finished - waiting for checking
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-3.5 rounded-full border border-dashed border-muted-foreground/60" />
+              Not done yet
+            </span>
+            <span
+              className="inline-flex items-center gap-1.5"
+              title={`Today, ${formatManilaMonthDay(todayKey)}`}
+            >
+              <span className="h-3 w-0.5 bg-foreground/70" />
+              Today
+            </span>
+            <span
+              className="inline-flex items-center gap-1.5"
+              title="Production deadline (Event date minus 2 days)"
+            >
+              <Flag size={12} className="text-amber-300" aria-hidden />
+              Production deadline
+            </span>
+            <span
+              className="inline-flex items-center gap-1.5"
+              title="Event day"
+            >
+              <Star size={12} className="text-emerald-400" aria-hidden />
+              Event day
+            </span>
+          </div>
+
+          {/* Overload Alert */}
+          {overloadedDays.length > 0 && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs"
+            >
+              <div className="flex items-center gap-2 text-amber-200">
+                <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+                <span>{overloadMessage}</span>
+              </div>
+              <Button
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setCapacityOpen(true)}
+              >
+                View in Crew capacity
+              </Button>
             </div>
           )}
-        </div>
-      )}
 
-      {/* JOB DETAILS & SCHEDULING MODAL */}
-      <Modal
-        open={Boolean(activeDetailJob)}
-        onClose={() => setActiveJobModalId(null)}
-        title={activeDetailJob ? `${activeDetailJob.spec.name} (${activeDetailJob.id})` : "Production Details"}
-        panelClassName="max-w-5xl"
-      >
-        {activeDetailJob && (() => {
-            const job = activeDetailJob
-            const order = state.orderRequests.find((o) => o.eventId === job.eventId)
-            const activeRoster = (order?.eventRoster ?? []).filter((r) => !r.removedAt)
-            const linkedPhotos = state.afterShiftPhotos.filter((p) =>
-              job.linkedShiftPhotoIds.includes(p.id),
-            )
-            const planDraft = getPlanDraft(job)
-            const shiftDraft = getShiftDraft(job, planDraft)
-
-            const estHoursVal =
-              job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
-            const laborCalc = calculateJobEstimatedLaborHours({
-              requestedQty: job.spec.requestedQty,
-              estimatedHoursPerUnitOrSet: estHoursVal,
-              estimateBasis: job.estimateBasis ?? job.spec.estimateBasis,
-            })
-
-            const win = job.productionWindow
-            const isWindowConfirmed =
-              Boolean(win?.confirmed) &&
-              Boolean(win?.startDate) &&
-              Boolean(win?.deadlineDate) &&
-              Number(win?.availableProductionDays) > 0
-
-            const jobSchedules = job.schedules ?? []
-            const activeJobSchedules = jobSchedules.filter((s) => s.status !== "cancelled")
-            const fabricationHoursScheduled =
-              Math.round(
-                activeJobSchedules
-                  .filter((s) => s.activityType === "fabrication")
-                  .reduce((sum, s) => sum + s.plannedProductiveHours, 0) * 100,
-              ) / 100
-            const effectiveLeadEmail =
-              job.productionLeadEmail ?? job.inheritedLeadEmail ?? ""
-            const effectiveLeadCap = effectiveLeadEmail
-              ? calculateWorkingLeadCapacity(activeJobSchedules, effectiveLeadEmail)
-              : null
-
-            const unresolvedFlags = (job.migrationReviewFlags ?? []).filter((f) => !f.resolvedAt)
-            const isFocused = focusedJobId === job.id
-
-            // Live shift form preview + shared-shift coverage check
-            const isOvernightPreview =
-              shiftDraft.startDateTime.slice(0, 10) !== "" &&
-              shiftDraft.endDateTime.slice(0, 10) !== "" &&
-              shiftDraft.startDateTime.slice(0, 10) !== shiftDraft.endDateTime.slice(0, 10)
-            const requiresBreakWindow =
-              (isOvernightPreview ||
-                (shiftDraft.isSharedShift && Number(shiftDraft.minSimultaneousCrew) > 1)) &&
-              (Number(shiftDraft.breakMinutes) > 0 ||
-                Boolean(shiftDraft.breakStart) ||
-                Boolean(shiftDraft.breakEnd))
-
-            const shiftCalcPreview = validateAndComputeShiftSchedule({
-              startDateTime: shiftDraft.startDateTime,
-              endDateTime: shiftDraft.endDateTime,
-              breakMinutes:
-                shiftDraft.breakStart && shiftDraft.breakEnd
-                  ? undefined
-                  : Number(shiftDraft.breakMinutes) || 0,
-              breakStartDateTime: shiftDraft.breakStart || undefined,
-              breakEndDateTime: shiftDraft.breakEnd || undefined,
-              isSharedShift: shiftDraft.isSharedShift,
-              requiredSimultaneousCrew: shiftDraft.isSharedShift
-                ? Math.max(2, Number(shiftDraft.minSimultaneousCrew) || 2)
-                : undefined,
-            })
-
-            const sharedPreviewCoverage =
-              shiftDraft.isSharedShift && shiftCalcPreview.ok
-                ? validateSharedShiftSimultaneousCoverage(
-                  [
-                    ...activeJobSchedules,
-                    ...shiftDraft.selectedWorkers.map((email, idx) => ({
-                      id: `preview-${idx}`,
-                      eventId: job.eventId,
-                      jobId: job.id,
-                      assignmentId: "preview",
-                      crewEmail: email,
-                      startDateTime: shiftDraft.startDateTime,
-                      endDateTime: shiftDraft.endDateTime,
-                      breakMinutes: shiftCalcPreview.breakMinutes,
-                      breakStartDateTime: shiftDraft.breakStart || undefined,
-                      breakEndDateTime: shiftDraft.breakEnd || undefined,
-                      plannedProductiveHours: shiftCalcPreview.plannedProductiveHours,
-                      dailyProductiveHoursByManilaDate:
-                        shiftCalcPreview.dailyProductiveHoursByManilaDate,
-                      activityType: shiftDraft.activityType,
-                      isSharedShift: true,
-                      sharedShiftGroupId: shiftDraft.sharedGroupId || undefined,
-                      requiredSimultaneousCrew: Math.max(
-                        2,
-                        Number(shiftDraft.minSimultaneousCrew) || 2,
-                      ),
-                      status: "scheduled" as const,
-                    })),
-                  ],
-                  {
-                    startDateTime: shiftDraft.startDateTime,
-                    endDateTime: shiftDraft.endDateTime,
-                    requiredSimultaneousCrew: Math.max(
-                      2,
-                      Number(shiftDraft.minSimultaneousCrew) || 2,
-                    ),
-                    jobId: job.id,
-                    sharedShiftGroupId: shiftDraft.sharedGroupId || undefined,
-                  },
-                )
-                : null
-
-            const isSingleWorkerIndividual =
-              (job.assignmentMode ?? "group") === "individual" &&
-              (job.participantEmails?.length ?? 0) === 1
-
-            return (
-              <Card
-                key={job.id}
-                className={`p-6 space-y-5 ${isFocused ? "ring-2 ring-fg/30" : ""}`}
-              >
+          {/* Timeline Grid */}
+          {filteredBundles.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <Search
+                size={24}
+                className="mx-auto text-muted-foreground/60"
+                aria-hidden
+              />
+              <p className="mt-2 text-sm font-semibold text-foreground">
+                {statusFilter !== "All" && statusCounts[statusFilter] === 0
+                  ? "No items with this status"
+                  : "No production jobs found"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {statusFilter !== "All" && statusCounts[statusFilter] === 0
+                  ? "Choose another status to see items."
+                  : "Clear your search and try again."}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <div style={{ minWidth: `${timelineMinWidth}px` }}>
                 {/* Header */}
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs text-muted-foreground">{job.id}</span>
-                      <Badge tone="neutral">Event: {job.eventTitle}</Badge>
-                      <Badge
-                        tone={
-                          job.status === "Ready to Load"
-                            ? "success"
-                            : job.status === "Awaiting Verification"
-                              ? "info"
-                              : job.status === "Needs Correction"
-                                ? "danger"
-                                : "warning"
-                        }
-                      >
-                        {job.status}
-                      </Badge>
-                      <Badge tone="neutral">
-                        Mode: {(job.assignmentMode ?? "group") === "individual" ? "Individual" : "Group"}
-                      </Badge>
-                      {job.releasedForLoading && (
-                        <Badge tone="info">Included on Dispatch Manifest</Badge>
-                      )}
-                      {unresolvedFlags.length > 0 && (
-                        <Badge tone="danger">
-                          {unresolvedFlags.length} Migration Review Flag(s)
-                        </Badge>
-                      )}
+                <div className="border-b border-line bg-elev/20">
+                  {/* Month Row */}
+                  <div
+                    className="grid border-b border-line/60 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                    style={{
+                      gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
+                    }}
+                  >
+                    <div className="sticky left-0 z-20 border-r border-line bg-card px-4 py-1.5 dark:bg-[#141414]">
+                      MONTH
                     </div>
-                    <h3 className="mt-1.5 text-lg font-bold text-foreground">{job.spec.name}</h3>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {onNavigate && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        icon={Users}
-                        onClick={() =>
-                          onNavigate("module-crew-scheduling", {
-                            eventId: job.eventId,
-                            jobId: job.id,
-                            subView: "crew",
-                          })
-                        }
-                      >
-                        Crew &amp; Roster ({activeRoster.length})
-                      </Button>
-                    )}
-                    {job.status === "Awaiting Verification" && onNavigate && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        icon={ArrowRight}
-                        onClick={() =>
-                          onNavigate("module-verification", {
-                            eventId: job.eventId,
-                            jobId: job.id,
-                            subView: "verification",
-                          })
-                        }
-                      >
-                        Inspect in Verification
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Migration Review Banner */}
-                {unresolvedFlags.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
-                    <div className="space-y-1">
-                      <div className="font-semibold">Warehouse Migration Review Required</div>
-                      {unresolvedFlags.map((flag) => (
-                        <div key={flag.id}>
-                          • <strong>{flag.code.replace(/_/g, " ")}:</strong> {flag.message}
+                    <div
+                      className="grid"
+                      style={{
+                        gridColumn: `2 / span ${dayCount}`,
+                        gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
+                      }}
+                    >
+                      {monthGroups.map((g) => (
+                        <div
+                          key={g.label}
+                          className="border-r border-line/50 px-2.5 py-1.5 text-foreground"
+                          style={{ gridColumn: `span ${g.count}` }}
+                        >
+                          {g.label}
                         </div>
                       ))}
                     </div>
-                    {onNavigate && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() =>
-                          onNavigate("module-crew-scheduling", {
-                            eventId: job.eventId,
-                            jobId: job.id,
-                            subView: "crew",
-                          })
-                        }
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        Review in Crew &amp; Scheduling
-                      </Button>
-                    )}
-                  </div>
-                )}
-
-                {/* Read-Only Client Spec + Staffing & Capacity Metrics */}
-                <div className="grid gap-5 lg:grid-cols-2">
-                  <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-foreground">
-                        1. Client-Approved Specification (Read-Only)
-                      </span>
-                      <Badge tone="neutral">Qty: {job.spec.requestedQty}</Badge>
-                    </div>
-                    <div className="flex items-start gap-3">
-                      <Visual
-                        src={job.spec.referenceImages[0] || "/event-manager-images/garden.jpg"}
-                        label={job.spec.name}
-                        className="size-20 shrink-0 rounded-lg"
-                      />
-                      <div className="grid gap-1.5 sm:grid-cols-2 flex-1">
-                        <div>
-                          <span className="text-muted-foreground">Required Qty:</span>{" "}
-                          <strong className="text-foreground">{job.spec.requestedQty}</strong>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Basis:</span>{" "}
-                          <strong className="text-foreground">
-                            {(job.estimateBasis ?? job.spec.estimateBasis) === "complete-set"
-                              ? "Per complete set"
-                              : "Per unit"}
-                          </strong>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Dimensions:</span>{" "}
-                          <strong className="text-foreground">{job.spec.dimensions}</strong>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Materials:</span>{" "}
-                          <strong className="text-foreground">{job.spec.materials}</strong>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Colors:</span>{" "}
-                          <strong className="text-foreground">{job.spec.colors}</strong>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Finish:</span>{" "}
-                          <strong className="text-foreground">{job.spec.finish}</strong>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="border-t border-line pt-2">
-                      <span className="font-semibold text-foreground">Build Instructions:</span>
-                      <p className="mt-1 text-muted-foreground">{job.spec.buildInstructions}</p>
-                    </div>
                   </div>
 
-                  {/* Staffing & Capacity Readout */}
-                  <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3 text-xs">
-                    <div className="text-sm font-bold text-foreground">
-                      2. Labor Estimate, Leadership &amp; Scheduled Fabrication Capacity
+                  {/* Day Row */}
+                  <div
+                    className="grid text-[10px] text-muted-foreground"
+                    style={{
+                      gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
+                    }}
+                  >
+                    <div className="sticky left-0 z-20 flex items-center border-r border-line bg-card px-4 py-2.5 text-xs font-medium text-muted-foreground dark:bg-[#141414]">
+                      Event and items
                     </div>
-                    <dl className="grid gap-2.5 sm:grid-cols-2">
-                      <div className="rounded-lg border border-line bg-card p-2.5">
-                        <dt className="text-muted-foreground">Total Estimated Labor</dt>
-                        <dd className="mt-0.5 font-semibold text-foreground">
-                          {laborCalc.ok
-                            ? `${laborCalc.totalEstimatedLaborHours} person-hrs (${job.spec.requestedQty} × ${laborCalc.estimatedHoursPerUnitOrSet}h ${laborCalc.estimateBasis === "complete-set" ? "per complete set" : "per unit"})`
-                            : "Not configured"}
-                        </dd>
-                      </div>
-                      <div className="rounded-lg border border-line bg-card p-2.5">
-                        <dt className="text-muted-foreground">Confirmed Production Window</dt>
-                        <dd className="mt-0.5 font-semibold text-foreground">
-                          {isWindowConfirmed
-                            ? `${win!.startDate} → ${win!.deadlineDate} (${win!.availableProductionDays}d)`
-                            : "Not configured"}
-                        </dd>
-                      </div>
-                      <div className="rounded-lg border border-line bg-card p-2.5">
-                        <dt className="text-muted-foreground">Scheduled Fabrication Capacity</dt>
-                        <dd className="mt-0.5 font-semibold text-foreground">
-                          {activeJobSchedules.length > 0
-                            ? `${fabricationHoursScheduled}h fabrication (${activeJobSchedules.length} shift${activeJobSchedules.length === 1 ? "" : "s"})`
-                            : "Not scheduled"}
-                        </dd>
-                        {effectiveLeadCap && effectiveLeadCap.plannedCoordinationHours > 0 && (
-                          <div className="mt-0.5 text-[11px] text-muted-foreground">
-                            Lead coordination ({effectiveLeadCap.plannedCoordinationHours}h) excluded
-                            from build hours
-                          </div>
-                        )}
-                      </div>
-                      <div className="rounded-lg border border-line bg-card p-2.5">
-                        <dt className="text-muted-foreground">Production Lead &amp; Roster</dt>
-                        <dd className="mt-0.5 font-semibold text-foreground">
-                          {job.productionLeadName ||
-                            job.productionLeadEmail ||
-                            (isSingleWorkerIndividual
-                              ? "Optional (Single-Worker Job)"
-                              : job.inheritedLeadName || job.inheritedLeadEmail || "Not selected")}
-                        </dd>
-                        <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          Inherited Event Lead:{" "}
-                          {order?.teamLeadName || order?.teamLeadEmail || "Not selected"} · Event
-                          Roster: {activeRoster.length} member(s)
-                        </div>
-                      </div>
-                    </dl>
-                    <div className="text-muted-foreground">
-                      Confirmed Participants:{" "}
-                      <strong className="text-foreground">
-                        {job.participantEmails && job.participantEmails.length > 0
-                          ? job.participantEmails.join(", ")
-                          : "Not configured"}
-                      </strong>
-                      {isSingleWorkerIndividual && (
-                        <span className="ml-2 text-[11px] text-muted-foreground">
-                          (Single-worker Individual job: separate lead optional; inherited lead does
-                          not gain verification-submission permission.)
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Production Configuration Form */}
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-foreground">
-                        3. Configure Production Window, Estimates, Mode &amp; Participants
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Apply saved Asset Inventory template estimates as editable defaults without
-                        mutating other confirmed jobs. Confirm participants directly from the active
-                        Event Crew Group roster.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <Field label="Apply Saved Template Estimate (Optional)">
-                      <select
-                        aria-label="Apply Saved Template Estimate"
-                        className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                        value={planDraft.templateAssetId}
-                        onChange={(e) => {
-                          const assetId = e.target.value
-                          const tpl = state.inventory.find((i) => i.assetId === assetId)
-                          if (tpl && tpl.estimatedHoursPerUnitOrSet) {
-                            updatePlanDraft(job.id, planDraft, {
-                              templateAssetId: assetId,
-                              estHours: String(tpl.estimatedHoursPerUnitOrSet),
-                              basis: tpl.estimateBasis ?? "per-unit",
-                            })
-                            if (tpl.defaultSharedShiftMinCrew) {
-                              updateShiftDraft(job.id, shiftDraft, {
-                                isSharedShift: tpl.defaultSharedShiftMinCrew > 1,
-                                minSimultaneousCrew: String(tpl.defaultSharedShiftMinCrew),
-                              })
-                            }
-                          } else {
-                            updatePlanDraft(job.id, planDraft, { templateAssetId: assetId })
-                          }
-                        }}
-                      >
-                        <option value="">Choose saved template default…</option>
-                        {templateItems.map((tpl) => (
-                          <option key={tpl.assetId} value={tpl.assetId}>
-                            {tpl.name} ({tpl.estimatedHoursPerUnitOrSet}h /{" "}
-                            {tpl.estimateBasis === "complete-set" ? "set" : "unit"}
-                            {tpl.defaultSharedShiftMinCrew
-                              ? `, min ${tpl.defaultSharedShiftMinCrew} crew`
-                              : ""}
-                            )
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-
-                    <Field label="Est. Person-Hours per Unit / Set">
-                      <Input
-                        type="number"
-                        min={0.5}
-                        step={0.5}
-                        value={planDraft.estHours}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, { estHours: e.target.value })
-                        }
-                        placeholder="e.g. 19"
-                      />
-                    </Field>
-
-                    <Field label="Quantity Estimate Basis">
-                      <select
-                        aria-label="Quantity Estimate Basis"
-                        className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                        value={planDraft.basis}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, {
-                            basis: e.target.value as EstimateBasis,
-                          })
-                        }
-                      >
-                        <option value="per-unit">Per individual unit</option>
-                        <option value="complete-set">Per complete set</option>
-                      </select>
-                    </Field>
-
-                    <Field label="Assignment Mode">
-                      <select
-                        aria-label="Assignment Mode"
-                        className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                        value={planDraft.assignmentMode}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, {
-                            assignmentMode: e.target.value as AssignmentMode,
-                          })
-                        }
-                      >
-                        <option value="group">Group (Production Lead submits)</option>
-                        <option value="individual">
-                          Individual (Worker / Lead per headcount)
-                        </option>
-                      </select>
-                    </Field>
-
-                    <Field label="Production Start Date (Asia/Manila)">
-                      <Input
-                        type="date"
-                        value={planDraft.startDate}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, { startDate: e.target.value })
-                        }
-                      />
-                    </Field>
-
-                    <Field label="Production Deadline Date (Asia/Manila)">
-                      <Input
-                        type="date"
-                        value={planDraft.deadlineDate}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, { deadlineDate: e.target.value })
-                        }
-                      />
-                    </Field>
-
-                    <Field label="Available Production Working Days">
-                      <Input
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={planDraft.days}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, { days: e.target.value })
-                        }
-                      />
-                    </Field>
-
-                    <Field label="Production Lead (Inherited or Override)">
-                      <select
-                        aria-label="Production Lead"
-                        className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                        value={planDraft.productionLeadEmail}
-                        onChange={(e) =>
-                          updatePlanDraft(job.id, planDraft, {
-                            productionLeadEmail: e.target.value,
-                          })
-                        }
-                      >
-                        <option value="">
-                          {planDraft.assignmentMode === "individual" &&
-                            planDraft.participants.length <= 1
-                            ? "Optional — No separate Production Lead"
-                            : `Use Inherited Lead (${order?.teamLeadName || order?.teamLeadEmail || "Not selected"})`}
-                        </option>
-                        {activeRoster.map((r) => (
-                          <option key={r.crewEmail} value={r.crewEmail}>
-                            {r.crewName} ({r.crewEmail})
-                            {order?.teamLeadEmail?.toLowerCase() === r.crewEmail.toLowerCase()
-                              ? " — Event Lead"
-                              : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
-
-                  {/* Confirm Participants from Active Roster */}
-                  <div className="space-y-2 border-t border-line pt-3 text-xs">
-                    <div className="font-semibold text-foreground">
-                      Confirm Job Participants from Event Crew Group Roster ({activeRoster.length}{" "}
-                      eligible)
-                    </div>
-                    {activeRoster.length === 0 ? (
-                      <p className="text-muted-foreground">
-                        No Ground Crew members on {job.eventTitle}’s roster yet. Add roster members
-                        in Crew &amp; Scheduling before confirming participants or scheduling shifts.
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-3">
-                        {activeRoster.map((member) => {
-                          const emailLower = member.crewEmail.toLowerCase()
-                          const checked = planDraft.participants.some(
-                            (e) => e.toLowerCase() === emailLower,
-                          )
-                          return (
-                            <label
-                              key={member.crewEmail}
-                              className="flex items-center gap-2 rounded-lg border border-line bg-card px-3 py-1.5"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...planDraft.participants, emailLower]
-                                    : planDraft.participants.filter(
-                                      (x) => x.toLowerCase() !== emailLower,
-                                    )
-                                  updatePlanDraft(job.id, planDraft, { participants: next })
-                                }}
-                              />
-                              <span className="font-medium text-foreground">{member.crewName}</span>
-                              <span className="text-muted-foreground">({member.crewEmail})</span>
-                            </label>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="text-xs text-muted-foreground">
-                      {Number(planDraft.estHours) > 0 && Number(planDraft.days) > 0
-                        ? `Preview: ${job.spec.requestedQty} × ${Number(planDraft.estHours)}h (${planDraft.basis === "complete-set" ? "complete set" : "per unit"}) = ${Math.round(job.spec.requestedQty * Number(planDraft.estHours) * 100) / 100} person-hrs · Standalone crew estimate: ${Math.ceil((job.spec.requestedQty * Number(planDraft.estHours)) / (8 * Number(planDraft.days)))} crew (shared windows combine first).`
-                        : "Enter estimated hours and working days to preview labor calculation."}
-                    </div>
-                    <Button
-                      type="button"
-                      icon={Hammer}
-                      onClick={() => {
-                        const chosenLead = activeRoster.find(
-                          (r) =>
-                            r.crewEmail.toLowerCase() ===
-                            planDraft.productionLeadEmail.toLowerCase(),
-                        )
-                        const res = confirmProductionJobWindowAndEstimate(actor, {
-                          jobId: job.id,
-                          startDate: planDraft.startDate,
-                          deadlineDate: planDraft.deadlineDate,
-                          availableProductionDays: Number(planDraft.days),
-                          estimatedHoursPerUnitOrSet: Number(planDraft.estHours),
-                          estimateBasis: planDraft.basis,
-                          assignmentMode: planDraft.assignmentMode,
-                          participantEmails:
-                            activeRoster.length > 0 ? planDraft.participants : undefined,
-                          productionLeadEmail: planDraft.productionLeadEmail,
-                          productionLeadName: chosenLead?.crewName,
-                        })
-                        notifyMutationResult(
-                          notify,
-                          res,
-                          `Confirmed production plan, labor estimate, and ${planDraft.assignmentMode} configuration for ${job.spec.name}.`,
-                        )
+                    <div
+                      className="grid"
+                      style={{
+                        gridColumn: `2 / span ${dayCount}`,
+                        gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
                       }}
                     >
-                      Confirm Production Plan &amp; Estimates
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Participant Shift & Shared-Shift Scheduler */}
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-foreground">
-                        4. Schedule Participants &amp; Shared Shifts (Asia/Manila)
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Uses the existing scheduling flow with overlap, 8h daily workload, and
-                        shared-shift break coverage validation.
-                      </p>
-                    </div>
-                    <Badge tone="neutral">{jobSchedules.length} Job Shift(s)</Badge>
-                  </div>
-
-                  {activeRoster.length > 0 && (
-                    <div className="space-y-3">
-                      <div className="text-xs font-semibold text-foreground">
-                        Select Participant(s) to Schedule
-                      </div>
-                      <div className="flex flex-wrap gap-3 text-xs">
-                        {activeRoster.map((member) => {
-                          const emailLower = member.crewEmail.toLowerCase()
-                          const checked = shiftDraft.selectedWorkers.some(
-                            (e) => e.toLowerCase() === emailLower,
-                          )
-                          return (
-                            <label
-                              key={member.crewEmail}
-                              className="flex items-center gap-2 rounded-lg border border-line bg-card px-3 py-1.5"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...shiftDraft.selectedWorkers, emailLower]
-                                    : shiftDraft.selectedWorkers.filter(
-                                      (x) => x.toLowerCase() !== emailLower,
-                                    )
-                                  updateShiftDraft(job.id, shiftDraft, { selectedWorkers: next })
-                                }}
-                              />
-                              <span className="font-medium text-foreground">{member.crewName}</span>
-                            </label>
-                          )
-                        })}
-                      </div>
-
-                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <Field label="Activity Type">
-                          <select
-                            aria-label="Job Shift Activity Type"
-                            className="h-10 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                            value={shiftDraft.activityType}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, {
-                                activityType: e.target.value as ShiftActivityType,
-                              })
-                            }
-                          >
-                            <option value="fabrication">
-                              Fabrication (Counts toward build hours)
-                            </option>
-                            <option value="lead-coordination">
-                              Lead Coordination (Supervisory; not build hours)
-                            </option>
-                          </select>
-                        </Field>
-
-                        <Field label="Start Date & Time (Asia/Manila)">
-                          <Input
-                            type="datetime-local"
-                            value={shiftDraft.startDateTime}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, {
-                                startDateTime: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-
-                        <Field label="End Date & Time (Asia/Manila)">
-                          <Input
-                            type="datetime-local"
-                            value={shiftDraft.endDateTime}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, {
-                                endDateTime: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-
-                        <Field label="Break Minutes (Same-Day Non-Shared)">
-                          <Input
-                            type="number"
-                            min={0}
-                            step={15}
-                            value={shiftDraft.breakMinutes}
-                            disabled={Boolean(shiftDraft.breakStart && shiftDraft.breakEnd)}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, {
-                                breakMinutes: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-
-                        <div className="space-y-1.5 pt-1 text-xs">
-                          <label className="flex items-center gap-2 font-semibold text-foreground">
-                            <input
-                              type="checkbox"
-                              checked={shiftDraft.isSharedShift}
-                              onChange={(e) =>
-                                updateShiftDraft(job.id, shiftDraft, {
-                                  isSharedShift: e.target.checked,
-                                })
-                              }
-                            />
-                            Designated Shared Shift
-                          </label>
-                          {shiftDraft.isSharedShift && (
-                            <div className="flex items-center gap-2">
-                              <span className="text-muted-foreground">Min Crew:</span>
-                              <Input
-                                type="number"
-                                min={2}
-                                step={1}
-                                value={shiftDraft.minSimultaneousCrew}
-                                onChange={(e) =>
-                                  updateShiftDraft(job.id, shiftDraft, {
-                                    minSimultaneousCrew: e.target.value,
-                                  })
-                                }
-                                className="h-8 w-20"
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        <Field
-                          label={
-                            requiresBreakWindow
-                              ? "Break Start (Required)"
-                              : "Break Start (Optional)"
-                          }
-                        >
-                          <Input
-                            type="datetime-local"
-                            value={shiftDraft.breakStart}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, { breakStart: e.target.value })
-                            }
-                          />
-                        </Field>
-
-                        <Field
-                          label={
-                            requiresBreakWindow ? "Break End (Required)" : "Break End (Optional)"
-                          }
-                        >
-                          <Input
-                            type="datetime-local"
-                            value={shiftDraft.breakEnd}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, { breakEnd: e.target.value })
-                            }
-                          />
-                        </Field>
-
-                        <Field label="Task Instructions">
-                          <Input
-                            value={shiftDraft.instructions}
-                            onChange={(e) =>
-                              updateShiftDraft(job.id, shiftDraft, {
-                                instructions: e.target.value,
-                              })
-                            }
-                            placeholder="Build duties for this shift…"
-                          />
-                        </Field>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-card p-3 text-xs">
-                        <div className="space-y-0.5">
-                          {shiftCalcPreview.ok ? (
-                            <div className="font-semibold text-foreground">
-                              Planned Productive Hours per Worker:{" "}
-                              {shiftCalcPreview.plannedProductiveHours}h
-                              {shiftCalcPreview.isOvernight ? " (Overnight Manila shift)" : ""}
-                            </div>
-                          ) : (
-                            <div className="font-medium text-danger">{shiftCalcPreview.error}</div>
-                          )}
-                          {sharedPreviewCoverage && !sharedPreviewCoverage.ok && (
-                            <div className="font-medium text-danger">
-                              Shared-shift coverage warning: requires{" "}
-                              {sharedPreviewCoverage.requiredCrew} active workers simultaneously,
-                              but drops to {sharedPreviewCoverage.minActiveWorkers} during{" "}
-                              {sharedPreviewCoverage.uncoveredIntervals
-                                .map((u) => `${u.startDateTime}–${u.endDateTime}`)
-                                .join(", ")}
-                              .
-                            </div>
-                          )}
-                          {sharedPreviewCoverage && sharedPreviewCoverage.ok && (
-                            <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-                              Shared-shift simultaneous coverage check passed (min{" "}
-                              {sharedPreviewCoverage.minActiveWorkers} active throughout).
-                            </div>
-                          )}
-                        </div>
-
-                        <Button
-                          type="button"
-                          icon={CalendarClock}
-                          onClick={() => {
-                            if (shiftDraft.selectedWorkers.length === 0) {
-                              notify("Select at least one participant from the event roster.")
-                              return
-                            }
-                            let scheduledCount = 0
-                            for (const workerEmail of shiftDraft.selectedWorkers) {
-                              const matched = activeRoster.find(
-                                (r) => r.crewEmail.toLowerCase() === workerEmail.toLowerCase(),
-                              )
-                              const res = scheduleWorkerShift(actor, {
-                                eventId: job.eventId,
-                                jobId: job.id,
-                                crewEmail: workerEmail,
-                                crewName: matched?.crewName || workerEmail,
-                                role:
-                                  job.productionLeadEmail?.toLowerCase() ===
-                                    workerEmail.toLowerCase()
-                                    ? "working-lead"
-                                    : "crew",
-                                activityType: shiftDraft.activityType,
-                                startDateTime: shiftDraft.startDateTime,
-                                endDateTime: shiftDraft.endDateTime,
-                                breakMinutes:
-                                  shiftDraft.breakStart && shiftDraft.breakEnd
-                                    ? undefined
-                                    : Number(shiftDraft.breakMinutes) || 0,
-                                breakStartDateTime: shiftDraft.breakStart || undefined,
-                                breakEndDateTime: shiftDraft.breakEnd || undefined,
-                                isSharedShift: shiftDraft.isSharedShift,
-                                sharedShiftGroupId: shiftDraft.isSharedShift
-                                  ? shiftDraft.sharedGroupId || `grp-${job.id.slice(-4)}`
-                                  : undefined,
-                                requiredSimultaneousCrew: shiftDraft.isSharedShift
-                                  ? Math.max(2, Number(shiftDraft.minSimultaneousCrew) || 2)
-                                  : undefined,
-                                instructions: shiftDraft.instructions || undefined,
-                              })
-                              if (!res.ok) {
-                                notifyMutationResult(notify, res, "")
-                                return
-                              }
-                              scheduledCount += 1
-                            }
-                            notifyMutationResult(
-                              notify,
-                              { ok: true },
-                              `Scheduled ${scheduledCount} participant shift(s) for ${job.spec.name}.`,
-                            )
-                            updateShiftDraft(job.id, shiftDraft, { instructions: "" })
-                          }}
-                        >
-                          Schedule Selected Participant(s)
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Job Shifts History */}
-                  {jobSchedules.length > 0 && (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-line uppercase tracking-wider text-muted-foreground">
-                            <th className="py-2 pr-3">Worker</th>
-                            <th className="py-2 pr-3">Activity</th>
-                            <th className="py-2 pr-3">Asia/Manila Window</th>
-                            <th className="py-2 pr-3">Break</th>
-                            <th className="py-2 pr-3">Hours</th>
-                            <th className="py-2 pr-3">Status</th>
-                            <th className="py-2 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line">
-                          {jobSchedules.map((s) => (
-                            <tr key={s.id}>
-                              <td className="py-2 pr-3 font-semibold text-foreground">
-                                {s.crewName || s.crewEmail}
-                              </td>
-                              <td className="py-2 pr-3">
-                                <Badge tone="neutral">{s.activityType}</Badge>
-                                {s.isSharedShift && (
-                                  <span className="ml-1 text-[11px] text-muted-foreground">
-                                    (Shared min {s.requiredSimultaneousCrew ?? 2})
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2 pr-3 font-mono">
-                                {s.startDateTime.replace("T", " ")} →{" "}
-                                {s.endDateTime.replace("T", " ")}
-                              </td>
-                              <td className="py-2 pr-3 text-muted-foreground">
-                                {s.breakStartDateTime && s.breakEndDateTime
-                                  ? `${s.breakStartDateTime.slice(11)}–${s.breakEndDateTime.slice(11)} (${s.breakMinutes}m)`
-                                  : `${s.breakMinutes}m`}
-                              </td>
-                              <td className="py-2 pr-3 font-semibold tabular-nums">
-                                {s.plannedProductiveHours}h
-                              </td>
-                              <td className="py-2 pr-3">
-                                <Badge tone={s.status === "cancelled" ? "danger" : "success"}>
-                                  {s.status}
-                                </Badge>
-                              </td>
-                              <td className="py-2 text-right">
-                                {s.status === "scheduled" && (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <Input
-                                      value={cancelReasonByShiftId[s.id] ?? ""}
-                                      onChange={(e) =>
-                                        setCancelReasonByShiftId({
-                                          ...cancelReasonByShiftId,
-                                          [s.id]: e.target.value,
-                                        })
-                                      }
-                                      placeholder="Reason…"
-                                      className="h-7 w-28 text-xs"
-                                    />
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      icon={XCircle}
-                                      onClick={() => {
-                                        const res = cancelScheduledShift(actor, {
-                                          eventId: job.eventId,
-                                          jobId: job.id,
-                                          shiftId: s.id,
-                                          reason:
-                                            (cancelReasonByShiftId[s.id] ?? "").trim() ||
-                                            "Cancelled in Production workspace.",
-                                        })
-                                        notifyMutationResult(
-                                          notify,
-                                          res,
-                                          `Cancelled shift ${s.id} (preserved in history).`,
-                                        )
-                                      }}
-                                      className="h-7 px-2 text-xs"
-                                    >
-                                      Cancel
-                                    </Button>
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                {/* Progress, Worker Contributions, Daily Group Reports, Photos & Independent Worker Completion */}
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-4 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-foreground">
-                        5. Worker Progress, Daily Reports, Photos &amp; Independent Completion
-                      </div>
-                      <p className="text-muted-foreground">
-                        Warehouse confirms checked worker assignments Completed (Submitted →
-                        Completed) independently of full asset verification approval.
-                      </p>
-                    </div>
-                    <Badge tone="neutral">
-                      {(job.assignments ?? []).length} Assignment(s) ·{" "}
-                      {(job.contributions ?? []).length} Contribution Log(s)
-                    </Badge>
-                  </div>
-
-                  {/* Individual Worker Assignments & Independent Completion */}
-                  {(job.assignments ?? []).length > 0 && (
-                    <div className="space-y-2.5">
-                      {(job.assignments ?? []).map((asg) => {
-                        const logs = (job.contributions ?? []).filter(
-                          (c) => c.assignmentId === asg.id,
-                        )
-                        const actualHrs =
-                          Math.round(
-                            logs.reduce((sum, l) => sum + l.actualProductiveHours, 0) * 100,
-                          ) / 100
+                      {dailyCapacity.map((day) => {
+                        const parts = getDayHeaderParts(day.dateKey)
+                        const isToday = day.dateKey === todayKey
+                        const weekend = isManilaWeekend(day.dateKey)
                         return (
                           <div
-                            key={asg.id}
-                            className="rounded-lg border border-line bg-card p-3 space-y-2"
+                            key={day.dateKey}
+                            className={cx(
+                              "flex flex-col items-center justify-center border-r border-line/40 py-2 text-center",
+                              isToday
+                                ? "bg-amber-500/15 text-foreground"
+                                : weekend && "bg-fg/[0.02]",
+                            )}
                           >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-bold text-foreground">
-                                    {asg.crewName}
-                                  </span>
-                                  <span className="text-muted-foreground">({asg.crewEmail})</span>
-                                  <Badge
-                                    tone={
-                                      asg.status === "Completed"
-                                        ? "success"
-                                        : asg.status === "Submitted"
-                                          ? "info"
-                                          : "warning"
-                                    }
-                                  >
-                                    {asg.status}
-                                  </Badge>
-                                  {asg.isCorrectionAssignment && (
-                                    <Badge tone="danger">Correction Assignment</Badge>
-                                  )}
-                                  {asg.blockerReason && (
-                                    <Badge tone="danger">Blocker: {asg.blockerReason}</Badge>
-                                  )}
-                                </div>
-                                <div className="mt-0.5 text-muted-foreground">
-                                  Instructions: {asg.instructions} · Logged Actual Hours:{" "}
-                                  <strong className="text-foreground">{actualHrs}h</strong>
-                                </div>
-                              </div>
-                              {asg.status === "Completed" ? (
-                                <Badge tone="success">
-                                  Completed ({asg.completedByName || "Warehouse"})
-                                </Badge>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  icon={CheckCircle2}
-                                  onClick={() => {
-                                    const res = confirmWorkerAssignmentCompletion(actor, {
-                                      eventId: job.eventId,
-                                      jobId: job.id,
-                                      assignmentId: asg.id,
-                                    })
-                                    notifyMutationResult(
-                                      notify,
-                                      res,
-                                      `Confirmed ${asg.crewName}'s assignment Completed independently.`,
-                                    )
-                                  }}
-                                  className="h-7 px-2.5 text-xs"
-                                >
-                                  Confirm Worker Assignment Completed
-                                </Button>
-                              )}
-                            </div>
-                            {logs.length > 0 && (
-                              <div className="grid gap-2 sm:grid-cols-2 border-t border-line pt-2">
-                                {logs.map((l) => (
-                                  <div
-                                    key={l.id}
-                                    className="rounded border border-line bg-fg/[0.02] p-2"
-                                  >
-                                    <div className="font-semibold text-foreground">
-                                      {l.manilaDate} · {l.attendance} · {l.actualProductiveHours}h
-                                    </div>
-                                    <div className="text-muted-foreground">
-                                      “{l.contributionSummary}”
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
+                            <span>{parts.weekday}</span>
+                            <strong className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">
+                              {parts.dayNum}
+                            </strong>
+                            {isToday && (
+                              <span className="mt-0.5 rounded-full bg-amber-500/25 px-1.5 text-[9px] font-semibold text-amber-200">
+                                Today
+                              </span>
+                            )}
+                            {day.overloaded && (
+                              <span
+                                title="Crew overloaded this day"
+                                aria-label="Crew overloaded this day"
+                                className="mt-0.5 size-1.5 rounded-full bg-rose-500"
+                              />
                             )}
                           </div>
                         )
                       })}
                     </div>
-                  )}
+                  </div>
+                </div>
 
-                  {/* Daily Group Progress Reports & After-Shift Photos */}
-                  {(job.groupProgressReports?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5 border-t border-line pt-3">
-                      <div className="font-semibold text-foreground">
-                        Daily Group Progress Reports ({job.groupProgressReports!.length})
-                      </div>
-                      {job.groupProgressReports!.map((r) => (
-                        <div key={r.id} className="rounded-lg border border-line bg-card p-2.5">
-                          <span className="font-semibold text-foreground">{r.manilaDate}</span> by{" "}
-                          {r.submittedByLeadName} ({fmtStamp(r.submittedAt)}): “{r.summary}”
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                {/* Body */}
+                <div className="divide-y divide-line">
+                  {scope === "By event"
+                    ? filteredBundles.map((bundle) => {
+                      const isOpen = expandedIds.includes(bundle.eventId)
+                      const totalPieces = bundle.jobs.reduce(
+                        (n, j) => n + j.spec.requestedQty,
+                        0,
+                      )
+                      const bar = getBarBounds(
+                        bundle.bounds.startDate,
+                        bundle.bounds.receivedDate,
+                        bundle.bounds.deadlineDate,
+                      )
+                      const isScheduled =
+                        bundle.bounds.hasConfirmedPlan ||
+                        bundle.jobs.some(
+                          (j) =>
+                            (j.participantEmails?.length ??
+                              j.assignedCrewEmails.length) > 0,
+                        )
+                      const todayIdx = manilaDaysBetween(dayKeys[0], todayKey)
+                      const deadlineIdx = manilaDaysBetween(
+                        dayKeys[0],
+                        bundle.bounds.deadlineDate,
+                      )
+                      const eventIdx = manilaDaysBetween(
+                        dayKeys[0],
+                        bundle.bounds.eventDate,
+                      )
+                      const labelOutsideRight = bar.isVisible && bar.rightNum <= 76
+                      const labelOutsideLeft =
+                        bar.isVisible && !labelOutsideRight && bar.widthNum < 28
+                      const labelInside =
+                        bar.isVisible && !labelOutsideRight && !labelOutsideLeft
+                      const eventBarLabel = `${bundle.weightedProgress.submitted}% finished · ${bundle.weightedProgress.verified}% approved`
 
-                  {linkedPhotos.length > 0 && (
-                    <div className="space-y-2 border-t border-line pt-3">
-                      <div className="font-semibold text-foreground">
-                        Linked Daily Shift Photos ({linkedPhotos.length})
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {linkedPhotos.map((p) => (
+                      return (
+                        <div
+                          key={bundle.eventId}
+                          className="divide-y divide-line/60"
+                        >
+                          {/* Event Summary Row */}
                           <div
-                            key={p.id}
-                            className="flex items-start gap-2.5 rounded-lg border border-line bg-card p-2.5"
+                            className="grid items-stretch hover:bg-elev/20"
+                            style={{
+                              gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
+                            }}
                           >
-                            <Visual
-                              src={p.photoUrl}
-                              label={p.caption}
-                              className="size-12 shrink-0 rounded-md"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5 font-semibold text-foreground">
-                                <span>{p.shiftLabel}</span>
-                                {p.isLegacyImportedEvidence && (
-                                  <Badge tone="warning">Legacy Evidence</Badge>
+                            <div className="sticky left-0 z-10 flex items-start gap-2 border-r border-line bg-card px-3 py-3.5 dark:bg-[#0e0e0e]">
+                              <button
+                                type="button"
+                                aria-label={`${isOpen ? "Collapse" : "Expand"} ${bundle.eventName}`}
+                                onClick={() => toggleExpand(bundle.eventId)}
+                                className="mt-0.5 grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-foreground"
+                              >
+                                {isOpen ? (
+                                  <ChevronDown size={14} />
+                                ) : (
+                                  <ChevronRight size={14} />
                                 )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(bundle.eventId)}
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <p className="truncate text-sm font-semibold text-foreground">
+                                  {bundle.eventName}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                  {bundle.jobs.length} customized{" "}
+                                  {bundle.jobs.length === 1
+                                    ? "asset"
+                                    : "assets"}{" "}
+                                  · {totalPieces} pieces
+                                </p>
+                                <div className="mt-1.5">
+                                  <Badge tone={bundle.crewStatus.tone}>
+                                    {bundle.crewStatus.label}
+                                  </Badge>
+                                </div>
+                              </button>
+                            </div>
+
+                            <div
+                              onClick={() => toggleExpand(bundle.eventId)}
+                              className="relative flex cursor-pointer items-center py-4"
+                              style={{ gridColumn: `2 / span ${dayCount}` }}
+                            >
+                              {/* Background Day Grid Lines & Weekend Shade */}
+                              <div
+                                className="pointer-events-none absolute inset-0 grid"
+                                style={{
+                                  gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
+                                }}
+                              >
+                                {dayKeys.map((dk) => (
+                                  <span
+                                    key={dk}
+                                    className={cx(
+                                      "border-r border-line/35",
+                                      isManilaWeekend(dk) && "bg-fg/[0.02]",
+                                    )}
+                                  />
+                                ))}
                               </div>
-                              <div className="text-muted-foreground">“{p.caption}”</div>
+
+                              {/* Markers */}
+                              {todayIdx >= 0 && todayIdx < dayCount && (
+                                <span
+                                  title={`Today, ${formatManilaMonthDay(todayKey)}`}
+                                  className="pointer-events-none absolute inset-y-0 z-20 w-px bg-foreground/75"
+                                  style={{
+                                    left: `${((todayIdx + 0.5) / dayCount) * 100}%`,
+                                  }}
+                                />
+                              )}
+                              {deadlineIdx >= 0 && deadlineIdx < dayCount && (
+                                <span
+                                  title={`Production deadline, ${formatManilaMonthDay(bundle.bounds.deadlineDate)}.`}
+                                  className="pointer-events-none absolute inset-y-0 z-20 flex flex-col items-center"
+                                  style={{
+                                    left: `${((deadlineIdx + 0.5) / dayCount) * 100}%`,
+                                  }}
+                                >
+                                  <Flag
+                                    size={11}
+                                    className="-translate-x-1/2 text-amber-300"
+                                  />
+                                  <span className="mt-0.5 h-full -translate-x-1/2 border-l border-dashed border-amber-300/65" />
+                                </span>
+                              )}
+                              {eventIdx >= 0 && eventIdx < dayCount && (
+                                <span
+                                  title={`Event day, ${formatManilaMonthDay(bundle.bounds.eventDate)}.`}
+                                  className="pointer-events-none absolute inset-y-0 z-20 flex flex-col items-center"
+                                  style={{
+                                    left: `${((eventIdx + 0.5) / dayCount) * 100}%`,
+                                  }}
+                                >
+                                  <Star
+                                    size={11}
+                                    className="-translate-x-1/2 text-emerald-400"
+                                  />
+                                  <span className="mt-0.5 h-full -translate-x-1/2 border-l border-emerald-400/65" />
+                                </span>
+                              )}
+
+                              {/* Event Gantt Bar */}
+                              {bar.isVisible && (
+                                <>
+                                  <div
+                                    style={{
+                                      left: bar.leftPct,
+                                      width: bar.widthPct,
+                                    }}
+                                    className="absolute z-10 h-8"
+                                  >
+                                    {isScheduled ? (
+                                      <div
+                                        className={cx(
+                                          "relative h-full w-full overflow-hidden rounded-md border border-line bg-elev/80",
+                                          bar.clippedLeft && "rounded-l-none",
+                                          bar.clippedRight && "rounded-r-none",
+                                        )}
+                                      >
+                                        <span
+                                          className="absolute inset-y-0 left-0 bg-emerald-400/80"
+                                          style={{
+                                            width: `${bundle.weightedProgress.verified}%`,
+                                          }}
+                                        />
+                                        <span
+                                          className="absolute inset-y-0 bg-amber-300/80"
+                                          style={{
+                                            left: `${bundle.weightedProgress.verified}%`,
+                                            width: `${Math.max(
+                                              0,
+                                              bundle.weightedProgress
+                                                .submitted -
+                                              bundle.weightedProgress
+                                                .verified,
+                                            )}%`,
+                                          }}
+                                        />
+                                        {labelInside && (
+                                          <span
+                                            className="absolute right-2 top-1/2 z-10 -translate-y-1/2 truncate text-xs font-medium text-foreground"
+                                            title="Event progress is the hours-weighted average of asset progress."
+                                          >
+                                            {eventBarLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          onNavigate?.("module-crew-scheduling", {
+                                            eventId: bundle.eventId,
+                                          })
+                                        }}
+                                        className={cx(
+                                          "flex h-full w-full items-center gap-1.5 overflow-hidden rounded-md border border-dashed border-line bg-card/40 px-3 text-left text-[11px] text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground",
+                                          bar.clippedLeft && "rounded-l-none",
+                                          bar.clippedRight && "rounded-r-none",
+                                        )}
+                                      >
+                                        <span className="truncate">
+                                          Not scheduled yet. Set the start date
+                                          and work hours in Crew and Scheduling
+                                        </span>
+                                        <ExternalLink
+                                          size={11}
+                                          className="shrink-0"
+                                        />
+                                      </button>
+                                    )}
+                                  </div>
+                                  {isScheduled &&
+                                    (labelOutsideRight || labelOutsideLeft) && (
+                                      <span
+                                        style={
+                                          labelOutsideRight
+                                            ? {
+                                              left: `calc(${bar.rightNum}% + 10px)`,
+                                            }
+                                            : {
+                                              right: `calc(${100 - bar.leftNum}% + 10px)`,
+                                            }
+                                        }
+                                        className="pointer-events-none absolute top-1/2 z-10 -translate-y-1/2 whitespace-nowrap text-xs font-medium text-foreground"
+                                        title="Event progress is the hours-weighted average of asset progress."
+                                      >
+                                        {eventBarLabel}
+                                      </span>
+                                    )}
+                                </>
+                              )}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
-                  {(job.correctionRequests?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5 border-t border-line pt-3">
-                      <div className="font-semibold text-danger">
-                        Correction Requests History ({job.correctionRequests!.length})
-                      </div>
-                      {job.correctionRequests!.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-lg border border-danger/30 bg-danger/10 p-2.5 text-foreground"
-                        >
-                          <div className="font-semibold">
-                            Round {c.round} ({c.resolvedAt ? "Resubmitted" : "Open"}) — Requested by{" "}
-                            {c.requestedByName}
-                          </div>
-                          <div>“{c.explanation}”</div>
-                          <div className="text-muted-foreground">
-                            Responsible Crew: {c.responsibleCrewEmails.join(", ") || "Unassigned"}
-                          </div>
+                          {isOpen &&
+                            bundle.jobs.map((job) => (
+                              <AssetGanttRow
+                                key={job.id}
+                                bundle={bundle}
+                                job={job}
+                                dayKeys={dayKeys}
+                                dayCount={dayCount}
+                                todayKey={todayKey}
+                                bar={bar}
+                                afterShiftPhotos={state.afterShiftPhotos}
+                                onClick={() => setDetailJobId(job.id)}
+                              />
+                            ))}
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      )
+                    })
+                    : sortedFlatJobs.map(({ bundle, job }) => {
+                      const bar = getBarBounds(
+                        bundle.bounds.startDate,
+                        bundle.bounds.receivedDate,
+                        bundle.bounds.deadlineDate,
+                      )
+                      return (
+                        <AssetGanttRow
+                          key={job.id}
+                          bundle={bundle}
+                          job={job}
+                          dayKeys={dayKeys}
+                          dayCount={dayCount}
+                          todayKey={todayKey}
+                          bar={bar}
+                          flat
+                          afterShiftPhotos={state.afterShiftPhotos}
+                          onClick={() => setDetailJobId(job.id)}
+                        />
+                      )
+                    })}
                 </div>
-              </Card>
-            )
-          })()}
-      </Modal>
+              </div>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Crew Capacity Drawer (Image 4) */}
+      <Drawer
+        open={capacityOpen}
+        collapseSidebar={false}
+        onClose={() => setCapacityOpen(false)}
+        title="Crew capacity"
+        subtitle="Work needed compared with what the crew can do each day"
+        eyebrow="DAILY CREW PLAN"
+        footer={
+          <div className="flex items-start gap-2 text-xs text-muted-foreground">
+            <Info size={14} className="mt-0.5 shrink-0" />
+            <span>
+              Crew can do equals assigned people × 8 hours each day. Includes
+              events that have a crew plan but are not confirmed yet.
+            </span>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          <div className="flex items-center justify-between rounded-xl border border-line bg-elev/40 px-4 py-3.5">
+            <span className="text-xs text-muted-foreground">
+              Total event labor hours
+            </span>
+            <strong className="text-2xl font-semibold tabular-nums text-foreground">
+              {totalNeedHours.toLocaleString()}
+              <span className="ml-0.5 text-sm font-normal text-muted-foreground">
+                h
+              </span>
+            </strong>
+          </div>
+
+          <div className="space-y-3">
+            {dailyCapacity.map((day) => {
+              const pct = day.capacity
+                ? Math.max(
+                  4,
+                  Math.min(100, Math.round((day.needed / day.capacity) * 100)),
+                )
+                : day.needed > 0
+                  ? 100
+                  : 0
+              return (
+                <div
+                  key={day.dateKey}
+                  className="rounded-xl border border-line bg-elev/30 p-3.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-foreground">
+                      {formatManilaMonthDay(day.dateKey)}
+                    </p>
+                    <span className="text-[11px] text-muted-foreground">
+                      {day.peopleAssigned === 1
+                        ? "1 person assigned"
+                        : `${day.peopleAssigned} people assigned`}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full border border-line bg-elev/50">
+                    {pct > 0 && (
+                      <div
+                        className={cx(
+                          "h-full rounded-full transition-all",
+                          day.overloaded ? "bg-rose-500" : "bg-amber-300/85",
+                        )}
+                        style={{ width: `${pct}%` }}
+                      />
+                    )}
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-3 border-t border-line/60 pt-2.5 text-[11px]">
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Work needed
+                      </span>
+                      <strong className="tabular-nums text-foreground">
+                        {day.needed.toFixed(1)}h
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Crew can do
+                      </span>
+                      <strong className="tabular-nums text-foreground">
+                        {day.capacity.toFixed(1)}h
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Over by
+                      </span>
+                      <strong
+                        className={cx(
+                          "tabular-nums",
+                          day.overBy > 0
+                            ? "text-rose-400"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {day.overBy.toFixed(1)}h
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2.5 rounded-sm bg-amber-300/85" />
+              Work needed
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2.5 rounded-sm border border-line bg-elev/50" />
+              Crew can do
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2.5 rounded-sm bg-rose-500" />
+              Over by
+            </span>
+          </div>
+        </div>
+      </Drawer>
+
+      {/* Asset Detail Drawer (Image 3) */}
+      <Drawer
+        open={Boolean(detailJob && detailBundle)}
+        onClose={() => setDetailJobId(null)}
+        collapseSidebar={false}
+        title={detailJob?.spec.name ?? ""}
+        subtitle={
+          detailJob && detailBundle
+            ? (() => {
+              const labor = getJobLaborMetrics(
+                detailJob,
+                detailBundle.bounds.days,
+              )
+              return `${detailJob.spec.requestedQty} ${detailJob.spec.requestedQty === 1 ? "item" : "items"
+                } · ${labor.perItemDisplayHours !== null
+                  ? `${labor.perItemDisplayHours}h`
+                  : "—h"
+                } estimated labor per item`
+            })()
+            : undefined
+        }
+        eyebrow={
+          detailBundle
+            ? `ASSET PROGRESS · ${detailBundle.eventName.toUpperCase()}`
+            : undefined
+        }
+        bodyClassName="pt-2 pb-5"
+        footer={
+          detailJob && detailBundle ? (
+            <div className="flex w-full items-center justify-start border-t border-line pt-4">
+              <Button
+                onClick={() => {
+                  const eid = detailBundle.eventId
+                  const jid = detailJob.id
+                  setDetailJobId(null)
+                  onNavigate?.("module-verification", {
+                    eventId: eid,
+                    jobId: jid,
+                  })
+                }}
+              >
+                <ExternalLink size={14} />
+                Open in Verification
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {detailJob && detailBundle && (
+          <AssetDetailBody
+            job={detailJob}
+            bundle={detailBundle}
+            state={state}
+            todayKey={todayKey}
+          />
+        )}
+      </Drawer>
+    </div>
+  )
+}
+
+function AssetGanttRow({
+  bundle,
+  job,
+  dayKeys,
+  dayCount,
+  todayKey,
+  bar,
+  flat = false,
+  afterShiftPhotos,
+  onClick,
+}: {
+  bundle: EventBundle
+  job: FabricationJob
+  dayKeys: string[]
+  dayCount: number
+  todayKey: string
+  bar: {
+    isVisible: boolean
+    clippedLeft: boolean
+    clippedRight: boolean
+    leftNum: number
+    widthNum: number
+    rightNum: number
+    leftPct: string
+    widthPct: string
+  }
+  flat?: boolean
+  afterShiftPhotos: ReturnType<typeof useOperationsStore>["afterShiftPhotos"]
+  onClick: () => void
+}) {
+  const status = getV0AssetStatus(job)
+  const prog = getJobProgressMetrics(job)
+  const labor = getJobLaborMetrics(job, bundle.bounds.days)
+  const expected = getExpectedProgress(
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+  )
+  const behind = isJobBehindSchedule(
+    job,
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+  )
+  const updateInfo = doesJobNeedUpdate(
+    job,
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+    afterShiftPhotos,
+  )
+  const crewEmails =
+    job.participantEmails && job.participantEmails.length > 0
+      ? job.participantEmails
+      : job.assignedCrewEmails
+  const leadName =
+    job.productionLeadName ||
+    bundle.order?.eventRoster?.find(
+      (r) =>
+        r.crewEmail.toLowerCase() ===
+        (job.productionLeadEmail || crewEmails[0] || "").toLowerCase(),
+    )?.crewName ||
+    crewEmails[0] ||
+    "Crew not generated"
+
+  const latestDate = getLatestDateLabel(job, afterShiftPhotos, todayKey)
+  const isScheduled =
+    bundle.bounds.hasConfirmedPlan || crewEmails.length > 0
+  const barLabel =
+    status === "Unscheduled"
+      ? "Not scheduled yet"
+      : `${prog.submittedPct}% finished · ${prog.verifiedPct}% approved`
+  const labelOutsideRight = isScheduled && bar.isVisible && bar.rightNum <= 76
+  const labelOutsideLeft =
+    isScheduled && bar.isVisible && !labelOutsideRight && bar.widthNum < 28
+  const labelInside = !isScheduled || (!labelOutsideRight && !labelOutsideLeft)
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={`${job.spec.name}, ${ASSET_STATUS_LABELS[status]}, ${prog.submittedPct}% finished, ${prog.verifiedPct}% approved`}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onClick()
+        }
+      }}
+      className="grid cursor-pointer touch-pan-x items-stretch transition-colors hover:bg-elev/20 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      style={{
+        gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
+      }}
+    >
+      <div
+        className={cx(
+          "sticky left-0 z-10 border-r border-line bg-card py-3 pr-3 dark:bg-[#0e0e0e]",
+          flat ? "pl-4" : "pl-5",
+        )}
+      >
+        {!flat && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-y-0 left-5 border-l border-line"
+          />
+        )}
+        <div
+          className={cx(
+            "w-full space-y-1 text-left",
+            !flat && "pl-3.5",
+          )}
+        >
+          <p className="text-xs font-semibold text-foreground">
+            {job.spec.name}
+          </p>
+          {flat && (
+            <span
+              className={cx(
+                "inline-block max-w-full truncate rounded-full border px-2 py-0.5 text-[10px]",
+                bundle.accentClass,
+              )}
+            >
+              {bundle.eventName}
+            </span>
+          )}
+          <p className="text-[11px] text-muted-foreground">
+            {job.spec.requestedQty}{" "}
+            {job.spec.requestedQty === 1 ? "item" : "items"} -{" "}
+            {labor.perItemDisplayHours ?? "—"} hours each
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            {crewEmails.length > 1
+              ? `Team of ${crewEmails.length} - ${leadName} sends updates`
+              : `Works alone - ${leadName} sends updates`}
+          </p>
+          <p className="text-[11px] text-muted-foreground/80">{latestDate}</p>
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            <Badge tone={getAssetStatusTone(status)}>
+              {ASSET_STATUS_LABELS[status]}
+            </Badge>
+            {behind && <Badge tone="danger">Behind schedule</Badge>}
+            {updateInfo.needsUpdate && (
+              <Badge tone="warning">Needs update</Badge>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div
+        className="relative flex items-center py-4"
+        style={{ gridColumn: `2 / span ${dayCount}` }}
+      >
+        {/* Background Day Grid Lines */}
+        <div
+          className="pointer-events-none absolute inset-0 grid"
+          style={{
+            gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
+          }}
+        >
+          {dayKeys.map((dk) => (
+            <span
+              key={dk}
+              className={cx(
+                "border-r border-line/35",
+                isManilaWeekend(dk) && "bg-fg/[0.015]",
+              )}
+            />
+          ))}
+        </div>
+
+        {bar.isVisible && (
+          <>
+            <div
+              style={{ left: bar.leftPct, width: bar.widthPct }}
+              className="absolute z-10 h-7"
+            >
+              <div
+                className={cx(
+                  "relative flex h-full w-full items-center overflow-hidden rounded-md border transition-opacity hover:opacity-90",
+                  bar.clippedLeft && "rounded-l-none",
+                  bar.clippedRight && "rounded-r-none",
+                  isScheduled
+                    ? "border-line bg-elev/75"
+                    : "border-dashed border-line bg-card/40",
+                )}
+              >
+                {isScheduled && (
+                  <>
+                    <span
+                      className="absolute inset-y-0 left-0 bg-emerald-400/80"
+                      style={{ width: `${prog.verifiedPct}%` }}
+                    />
+                    <span
+                      className="absolute inset-y-0 bg-amber-300/80"
+                      style={{
+                        left: `${prog.verifiedPct}%`,
+                        width: `${Math.max(0, prog.submittedPct - prog.verifiedPct)}%`,
+                      }}
+                    />
+                    {expected > 0 && (
+                      <span
+                        title="Where this item should be by today."
+                        className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground/85"
+                        style={{ left: `${expected}%` }}
+                      />
+                    )}
+                  </>
+                )}
+                {labelInside && (
+                  <span
+                    className={cx(
+                      "relative z-10 truncate px-2.5 text-[11px]",
+                      isScheduled
+                        ? "ml-auto font-medium text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {barLabel}
+                  </span>
+                )}
+              </div>
+            </div>
+            {isScheduled && (labelOutsideRight || labelOutsideLeft) && (
+              <span
+                style={
+                  labelOutsideRight
+                    ? { left: `calc(${bar.rightNum}% + 10px)` }
+                    : { right: `calc(${100 - bar.leftNum}% + 10px)` }
+                }
+                className="pointer-events-none absolute top-1/2 z-10 -translate-y-1/2 whitespace-nowrap text-xs font-medium text-foreground"
+              >
+                {barLabel}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function getLatestDateLabel(
+  job: FabricationJob,
+  afterShiftPhotos: ReturnType<typeof useOperationsStore>["afterShiftPhotos"],
+  todayKey: string,
+): string {
+  const dates: string[] = [
+    ...(job.submissions ?? []).map((s) => s.submittedAt.slice(0, 10)),
+    ...(job.groupProgressReports ?? []).map((g) => g.manilaDate),
+    ...(job.contributions ?? []).map((c) => c.manilaDate),
+    ...afterShiftPhotos
+      .filter(
+        (p) =>
+          p.fabricationJobId === job.id ||
+          job.linkedShiftPhotoIds.includes(p.id),
+      )
+      .map((p) => p.submittedAt.slice(0, 10)),
+  ]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort()
+  const latest = dates[dates.length - 1]
+  if (!latest) return "No update yet"
+  const diff = manilaDaysBetween(latest, todayKey)
+  if (diff <= 0) return "Last update: today"
+  if (diff === 1) return "Last update: yesterday"
+  return `Last update: ${diff} days ago`
+}
+
+function AssetDetailBody({
+  job,
+  bundle,
+  state,
+  todayKey,
+}: {
+  job: FabricationJob
+  bundle: EventBundle
+  state: ReturnType<typeof useOperationsStore>
+  todayKey: string
+}) {
+  const status = getV0AssetStatus(job)
+  const prog = getJobProgressMetrics(job)
+  const expected = getExpectedProgress(
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+  )
+  const behind = isJobBehindSchedule(
+    job,
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+  )
+  const updateInfo = doesJobNeedUpdate(
+    job,
+    bundle.bounds.startDate,
+    bundle.bounds.days,
+    todayKey,
+    state.afterShiftPhotos,
+  )
+  const crewEmails =
+    job.participantEmails && job.participantEmails.length > 0
+      ? job.participantEmails
+      : job.assignedCrewEmails
+  const reporterEmail = (
+    job.productionLeadEmail ||
+    crewEmails[0] ||
+    ""
+  ).toLowerCase()
+  const rosterNameMap = new Map(
+    (bundle.order?.eventRoster ?? []).map((r) => [
+      r.crewEmail.toLowerCase(),
+      r.crewName,
+    ]),
+  )
+  const updates = getJobSubmissionHistory(job)
+  const deadlinePassed = todayKey > bundle.bounds.deadlineDate
+
+  const ringRadius = 38
+  const ringCircumference = 2 * Math.PI * ringRadius
+  const clampedVerifiedPct = Math.min(100, Math.max(0, prog.verifiedPct))
+  const ringOffset = ringCircumference * (1 - clampedVerifiedPct / 100)
+
+  return (
+    <div className="space-y-5">
+      <div className="border-b border-line" />
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={getAssetStatusTone(status)}>
+          {ASSET_STATUS_LABELS[status]}
+        </Badge>
+        {behind && <Badge tone="danger">Behind schedule</Badge>}
+        {updateInfo.needsUpdate && (
+          <Badge tone="warning">Needs update</Badge>
+        )}
+      </div>
+
+      {/* Progress Ring & Metrics (Image 3) */}
+      <div className="rounded-xl border border-line bg-elev/40 p-4">
+        <div className="flex flex-wrap items-center gap-5">
+          <div className="relative grid size-22 shrink-0 place-items-center">
+            <svg className="size-22 -rotate-90" viewBox="0 0 88 88" aria-hidden>
+              <circle
+                cx="44"
+                cy="44"
+                r={ringRadius}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="6"
+                className="text-elev"
+              />
+              {clampedVerifiedPct > 0 && (
+                <circle
+                  cx="44"
+                  cy="44"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="6"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                  strokeLinecap="round"
+                  className="text-emerald-500 transition-all dark:text-emerald-400"
+                />
+              )}
+            </svg>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-2 text-center leading-tight">
+              <strong className="text-sm font-semibold tabular-nums text-foreground">
+                {prog.verifiedPct}%
+              </strong>
+              <span className="mt-0.5 text-[10px] font-medium text-foreground/80">
+                Approved
+              </span>
+            </div>
+          </div>
+
+          <div className="grid flex-1 grid-cols-2 gap-x-6 gap-y-3">
+            <div>
+              <span className="text-[11px] text-muted-foreground">
+                Finished
+              </span>
+              <p className="text-sm font-semibold tabular-nums text-foreground">
+                {prog.submittedPct}%
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-muted-foreground">
+                Approved
+              </span>
+              <p className="text-sm font-semibold tabular-nums text-foreground">
+                {prog.verifiedPct}%
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-muted-foreground">
+                Expected
+              </span>
+              <p className="text-sm font-semibold tabular-nums text-foreground">
+                {expected}%
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-muted-foreground">
+                Required
+              </span>
+              <p className="text-sm font-semibold tabular-nums text-foreground">
+                {prog.requestedQty} {prog.requestedQty === 1 ? "item" : "items"}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Assigned Crew */}
+      <div className="flex flex-wrap items-center gap-3 border-b border-line pb-4">
+        <span className="text-xs text-muted-foreground">Crew</span>
+        {crewEmails.length === 0 ? (
+          <span className="text-xs text-muted-foreground">—</span>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {crewEmails.map((email) => {
+              const name = rosterNameMap.get(email.toLowerCase()) ?? email
+              const isReporter = email.toLowerCase() === reporterEmail
+              return (
+                <span
+                  key={email}
+                  className="inline-flex items-center gap-1.5 text-xs"
+                >
+                  <span className="grid size-6 place-items-center rounded-full bg-elev text-[10px] font-semibold text-foreground">
+                    {getInitials(name)}
+                  </span>
+                  <span className="font-medium text-foreground">{name}</span>
+                  {isReporter && (
+                    <Tooltip content="Sends updates for this item">
+                      <span className="inline-flex items-center text-amber-300">
+                        <Star
+                          size={12}
+                          fill="currentColor"
+                          aria-label="Sends updates"
+                        />
+                      </span>
+                    </Tooltip>
+                  )}
+                </span>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Expected Progress Bar */}
+      <div className="space-y-1.5 border-b border-line pb-4">
+        <p className="text-xs font-medium text-foreground">Expected progress</p>
+        <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-elev">
+          <div
+            className="h-full bg-emerald-400/80"
+            style={{ width: `${expected}%` }}
+          />
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          {expected}% expected by {formatManilaMonthDay(todayKey)}
+        </p>
+      </div>
+
+      {/* Update History */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-foreground">
+            Update history
+          </h3>
+          <span className="text-[11px] text-muted-foreground">
+            {updates.length} {updates.length === 1 ? "update" : "updates"}
+          </span>
+        </div>
+
+        {updates.length === 0 ? (
+          <div className="py-6 text-center text-xs text-muted-foreground">
+            <Clock3 size={20} className="mx-auto mb-2 opacity-60" />
+            <p className="font-semibold text-foreground">No update yet</p>
+            <p className="mt-0.5">
+              No crew update has been received for this asset.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {updates.map((u) => (
+              <article
+                key={u.id}
+                className="rounded-xl border border-line bg-elev/30 p-3.5 text-xs space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">
+                    {u.source}
+                  </span>
+                  <time className="text-muted-foreground">
+                    {fmtStamp(u.submittedAt)}
+                  </time>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={u.statusTone}>{u.statusLabel}</Badge>
+                  <span className="text-muted-foreground">{u.summary}</span>
+                </div>
+                {u.photos.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {u.photos.map((src, i) => (
+                      <Visual
+                        key={`${u.id}-${i}`}
+                        src={src}
+                        label={`${job.spec.name} evidence ${i + 1}`}
+                        className="size-16 rounded-lg object-cover"
+                      />
+                    ))}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Next Update Notice */}
+      <div className="rounded-xl border border-line bg-elev/30 p-3.5 text-xs space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <Clock3 size={13} />
+            Next update notice
+          </span>
+          <strong className="text-foreground">
+            {formatManilaMonthDay(updateInfo.nextNoticeDate)}
+          </strong>
+        </div>
+        <p className="text-muted-foreground">
+          Needs update if there is no progress by{" "}
+          {formatManilaMonthDay(updateInfo.nextNoticeDate)}.
+        </p>
+        {deadlinePassed && job.status !== "Ready to Load" && (
+          <p className="pt-1 text-amber-300">
+            Production deadline has passed. Post-deadline update reopening is not
+            supported by the operations store.
+          </p>
+        )}
+      </div>
     </div>
   )
 }

@@ -1,7 +1,6 @@
 import { Component, Fragment, lazy, Suspense, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import {
   AlertTriangle,
-  ArrowDownToLine,
   ArrowRight,
   Boxes,
   CalendarDays,
@@ -16,6 +15,7 @@ import {
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
 import Dropdown from "../../../components/ui/Dropdown"
+import ExportMenu from "../../../components/ui/ExportMenu"
 import RowMenu from "../../../components/ui/RowMenu"
 import { Badge, Button, Field, Input } from "../../../components/ui/ui"
 import { fmtStamp, textareaCls } from "../../event-manager/shared"
@@ -75,7 +75,8 @@ type Props = {
   ) => BatchUpdateResult
   onRetryPersistBatch: (batch: DispatchBatchRecord) => BatchUpdateResult
   onDeleteBatch: (batch: DispatchBatchRecord) => void
-  onExport: () => void
+  onExportPdf: () => void
+  onExportCsv: () => void
 }
 
 const outboundStages: DispatchBatchStage[] = [
@@ -494,17 +495,23 @@ function OperationDetails({ entry, onMarkLoaded, onMarkInTransit, onMarkDelivere
   )
 }
 
-function CargoManifest({ rows, actualLabel, eventManifest, onExport }: {
+function CargoManifest({ rows, actualLabel, eventManifest, onExportPdf, onExportCsv }: {
   rows: CargoRow[]
   actualLabel: string
   eventManifest: boolean
-  onExport: () => void
+  onExportPdf: () => void
+  onExportCsv: () => void
 }) {
   return (
     <section className="dispatch-panel dispatch-manifest">
       <header className="dispatch-section-heading">
         <div><h2>Cargo manifest</h2><p>{rows.length} {rows.length === 1 ? "item" : "items"} in this manifest</p></div>
-        <Button type="button" icon={ArrowDownToLine} variant="outline" disabled={!rows.length} onClick={onExport}>Export PDF</Button>
+        <ExportMenu
+          label="Export Manifest"
+          disabled={!rows.length}
+          onExportPdf={onExportPdf}
+          onExportCsv={onExportCsv}
+        />
       </header>
       {rows.length ? (
         <div className="dispatch-table-wrap" tabIndex={0} role="region" aria-label="Cargo manifest items">
@@ -668,7 +675,7 @@ function matchesBatchStageFilter(batch: DispatchBatchRecord, filter: BatchStageF
 }
 
 export default function DispatchWorkspace({
-  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExport,
+  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExportPdf, onExportCsv,
 }: Props) {
   const [batchQuery, setBatchQuery] = useState("")
   const [batchStageFilter, setBatchStageFilter] = useState<BatchStageFilter>("all")
@@ -866,7 +873,7 @@ export default function DispatchWorkspace({
           <CargoBalance checkpoints={checkpoints} rows={rows} actualLabel={actualLabel} returnCounted={returnLines.length ? String(counted) + " / " + String(returnLines.length) : undefined} />
         </div>
         <OperationDetails entry={entry} onMarkLoaded={onMarkLoaded} onMarkInTransit={onMarkInTransit} onMarkDelivered={onMarkDelivered} onStartReturn={onStartReturn} onMarkReturnInTransit={onMarkReturnInTransit} onMarkReturned={onMarkReturned} onEditBatch={openEditModal} onDeleteBatch={onDeleteBatch} />
-        <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExport={onExport} />
+        <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExportPdf={onExportPdf} onExportCsv={onExportCsv} />
       </div>
       <Modal
         open={Boolean(editingBatch)}
