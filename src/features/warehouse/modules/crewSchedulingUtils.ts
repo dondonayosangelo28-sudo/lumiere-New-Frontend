@@ -2,6 +2,8 @@ import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   calculateJobEstimatedLaborHours,
+  resolveLeaveCrewAccount,
+  type CrewAccountRef,
   type EstimateBasis,
   type FabricationJob,
   type LeaveLetterRecord,
@@ -17,13 +19,25 @@ export function normalizeCrewEmail(email: unknown): string {
 
 export function getValidApprovedLeaves(
   leaveLetters?: ReadonlyArray<Partial<LeaveLetterRecord>> | null,
+  availableCrew?: ReadonlyArray<CrewAccountRef>,
 ): ApprovedLeaveSummary[] {
   if (!Array.isArray(leaveLetters)) return []
   const valid: ApprovedLeaveSummary[] = []
   for (const letter of leaveLetters) {
     if (!letter || letter.status !== "Approved") continue
-    const crewEmail = normalizeCrewEmail(letter.crewEmail)
-    if (!crewEmail) continue
+    let crewEmail = normalizeCrewEmail(letter.crewEmail)
+    let crewAccountId =
+      typeof letter.crewAccountId === "string" && letter.crewAccountId.trim()
+        ? letter.crewAccountId.trim()
+        : undefined
+    if (availableCrew) {
+      const resolution = resolveLeaveCrewAccount(letter, availableCrew)
+      if (!resolution.resolved) continue
+      crewAccountId = resolution.accountId
+      crewEmail = resolution.crewEmail
+    } else if (!crewEmail && !crewAccountId) {
+      continue
+    }
     const startDate =
       typeof letter.startDate === "string" && letter.startDate.trim()
         ? letter.startDate.trim()
@@ -45,6 +59,7 @@ export function getValidApprovedLeaves(
           : undefined
     valid.push({
       ...(typeof letter.id === "string" && letter.id ? { id: letter.id } : {}),
+      ...(crewAccountId ? { crewAccountId } : {}),
       crewEmail,
       startDate,
       endDate,
@@ -265,6 +280,7 @@ export function getJobHoursAndCrew(
 }
 
 export type ApprovedLeaveInput = {
+  crewAccountId?: unknown
   crewEmail?: unknown
   startDate?: unknown
   endDate?: unknown
@@ -650,6 +666,7 @@ export type ScheduleCellState = "present" | "partial" | "absent" | "no-report" |
 
 export type ApprovedLeaveSummary = {
   id?: string
+  crewAccountId?: string
   crewEmail: string
   startDate: string
   endDate: string
@@ -661,6 +678,7 @@ export type DayTaskSummary = {
   eventTitle: string
   taskLabel: string
   kind: "production" | "onsite"
+  jobId?: string
   shift?: ShiftScheduleWindow
 }
 
@@ -728,6 +746,7 @@ export type CrewScheduleIndex = {
   tasksByKey: Map<string, DayTaskSummary[]>
   logsByKey: Map<string, WorkerContributionLog[]>
   leavesByKey: Map<string, ApprovedLeaveSummary>
+  leavesByAccountIdKey: Map<string, ApprovedLeaveSummary>
   longSpanRosters: {
     crewEmail: string
     evStart: string
@@ -766,6 +785,7 @@ export function buildCrewScheduleIndex(
   const tasksByKey = new Map<string, DayTaskSummary[]>()
   const logsByKey = new Map<string, WorkerContributionLog[]>()
   const leavesByKey = new Map<string, ApprovedLeaveSummary>()
+  const leavesByAccountIdKey = new Map<string, ApprovedLeaveSummary>()
   const onsiteShiftKeys = new Set<string>()
   const jobShiftKeys = new Set<string>()
   const longSpanRosters: CrewScheduleIndex["longSpanRosters"] = []
@@ -864,6 +884,7 @@ export function buildCrewScheduleIndex(
           eventTitle,
           taskLabel: `Production · ${job.spec.name}`,
           kind: "production",
+          jobId: job.id,
           shift,
         })
       }
@@ -891,6 +912,7 @@ export function buildCrewScheduleIndex(
         eventTitle,
         taskLabel: `Production · ${job.spec.name}`,
         kind: "production",
+        jobId: job.id,
       }
       for (const email of assigned) {
         if (!email) continue
@@ -924,13 +946,18 @@ export function buildCrewScheduleIndex(
   for (const leave of approvedLeaves) {
     if (!leave) continue
     const email = normalizeCrewEmail(leave.crewEmail)
+    const accountId =
+      typeof leave.crewAccountId === "string" && leave.crewAccountId.trim()
+        ? leave.crewAccountId.trim()
+        : undefined
     const startDate =
       typeof leave.startDate === "string" ? leave.startDate.trim() : ""
     const endDate =
       typeof leave.endDate === "string" ? leave.endDate.trim() : ""
-    if (!email || !startDate || !endDate || startDate > endDate) continue
+    if ((!email && !accountId) || !startDate || !endDate || startDate > endDate) continue
     const normalizedLeave: ApprovedLeaveSummary = {
       ...leave,
+      ...(accountId ? { crewAccountId: accountId } : {}),
       crewEmail: email,
       startDate,
       endDate,
@@ -938,9 +965,17 @@ export function buildCrewScheduleIndex(
     const leaveDays = enumerateDateKeysBounded(startDate, endDate, 60)
     if (leaveDays) {
       for (const dk of leaveDays) {
-        const key = `${email}::${dk}`
-        if (!leavesByKey.has(key)) {
-          leavesByKey.set(key, normalizedLeave)
+        if (email) {
+          const key = `${email}::${dk}`
+          if (!leavesByKey.has(key)) {
+            leavesByKey.set(key, normalizedLeave)
+          }
+        }
+        if (accountId) {
+          const idKey = `${accountId}::${dk}`
+          if (!leavesByAccountIdKey.has(idKey)) {
+            leavesByAccountIdKey.set(idKey, normalizedLeave)
+          }
         }
       }
     } else {
@@ -952,6 +987,7 @@ export function buildCrewScheduleIndex(
     tasksByKey,
     logsByKey,
     leavesByKey,
+    leavesByAccountIdKey,
     longSpanRosters,
     longSpanProductionWindows,
     longSpanLeaves,
@@ -963,12 +999,16 @@ export function getIndexedScheduleCellData(
   crewEmail: string,
   dateKey: string,
   todayKey: string,
+  crewAccountId?: string,
 ): DayScheduleCellData {
   const email = crewEmail.trim().toLowerCase()
   const key = `${email}::${dateKey}`
   let tasks = index.tasksByKey.get(key)
   const logs = index.logsByKey.get(key)
-  let approvedLeave = index.leavesByKey.get(key)
+  let approvedLeave =
+    (crewAccountId
+      ? index.leavesByAccountIdKey.get(`${crewAccountId.trim()}::${dateKey}`)
+      : undefined) ?? index.leavesByKey.get(key)
 
   if (
     index.longSpanRosters.length > 0 ||
@@ -1133,6 +1173,7 @@ export function getScheduleCellData(
           eventTitle,
           taskLabel: `Production · ${job.spec.name}`,
           kind: "production",
+          jobId: job.id,
           shift,
         })
       }
@@ -1157,6 +1198,7 @@ export function getScheduleCellData(
           eventTitle,
           taskLabel: `Production · ${job.spec.name}`,
           kind: "production",
+          jobId: job.id,
         })
       }
     }

@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  CornerUpLeft,
   Search,
   SquareDashed,
   X,
@@ -19,7 +20,15 @@ import {
 } from "../../../components/overlay/OverlayLayer"
 import { fmtDateTime } from "../../../auth/manilaTime"
 import { Badge, Button, Card, Input, cx } from "../../../components/ui/ui"
-import type { OperationsStoreState } from "../../../operations/store"
+import { textareaCls } from "../../event-manager/shared"
+import {
+  enterAttendanceAsManager,
+  sendBackAttendanceReport,
+  type CrewAccountRef,
+  type OperationsStoreState,
+  type OpsActor,
+} from "../../../operations/store"
+import { notifyMutationResult, useNotify } from "../warehouse-shared"
 import {
   buildCrewScheduleIndex,
   buildScheduleDayColumns,
@@ -70,18 +79,47 @@ function isManilaWeekend(dateKey: string): boolean {
   return dow === 0 || dow === 6
 }
 
-function renderCellGlyph(state: ScheduleCellState) {
+function renderCellGlyph(state: ScheduleCellState, hasSentBack = false) {
   switch (state) {
     case "present":
       return (
-        <Check size={14} className="text-emerald-500" aria-label="Present" />
+        <span className="inline-flex items-center gap-0.5">
+          <Check size={14} className="text-emerald-500" aria-label="Present" />
+          {hasSentBack && (
+            <CornerUpLeft
+              size={11}
+              className="text-rose-400"
+              aria-label="Sent back for correction"
+            />
+          )}
+        </span>
       )
     case "partial":
       return (
-        <Clock3 size={13} className="text-amber-500" aria-label="Partial" />
+        <span className="inline-flex items-center gap-0.5">
+          <Clock3 size={13} className="text-amber-500" aria-label="Partial" />
+          {hasSentBack && (
+            <CornerUpLeft
+              size={11}
+              className="text-rose-400"
+              aria-label="Sent back for correction"
+            />
+          )}
+        </span>
       )
     case "absent":
-      return <X size={14} className="text-rose-500" aria-label="Absent" />
+      return (
+        <span className="inline-flex items-center gap-0.5">
+          <X size={14} className="text-rose-500" aria-label="Absent" />
+          {hasSentBack && (
+            <CornerUpLeft
+              size={11}
+              className="text-rose-400"
+              aria-label="Sent back for correction"
+            />
+          )}
+        </span>
+      )
     case "no-report":
       return (
         <SquareDashed
@@ -152,6 +190,7 @@ function getMonthCalendarCells(year: number, month: number): (string | null)[] {
 }
 
 type CrewMemberOption = {
+  id?: string
   email: string
   name: string
 }
@@ -243,6 +282,9 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
                     const cell =
                       cellMatrix.get(`${emailLower}::${col.dateKey}`) ??
                       OFF_FALLBACK_CELL
+                    const hasSentBack = cell.logs.some(
+                      (l) => l.status === "Sent back",
+                    )
                     return (
                       <td
                         key={col.dateKey}
@@ -258,10 +300,13 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
                           onClick={() =>
                             onSelectCell(person.email, person.name, col.dateKey)
                           }
-                          aria-label={`${person.name}, ${col.shortDateLabel}, ${cell.state}`}
+                          title={
+                            hasSentBack ? "Sent back for correction" : undefined
+                          }
+                          aria-label={`${person.name}, ${col.shortDateLabel}, ${cell.state}${hasSentBack ? ", Sent back for correction" : ""}`}
                           className="grid h-10 w-full place-items-center rounded-md transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         >
-                          {renderCellGlyph(cell.state)}
+                          {renderCellGlyph(cell.state, hasSentBack)}
                         </button>
                       </td>
                     )
@@ -279,10 +324,13 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
 export default function CrewScheduleTab({
   state,
   availableCrew,
+  actor,
 }: {
   state: OperationsStoreState
   availableCrew: ReadonlyArray<CrewMemberOption>
+  actor?: OpsActor
 }) {
+  const notify = useNotify()
   const todayKey = getManilaTodayKey()
   const [viewMode, setViewMode] = useState<ViewMode>("week")
   const [anchorDate, setAnchorDate] = useState(todayKey)
@@ -292,6 +340,14 @@ export default function CrewScheduleTab({
     crewName: string
     dateKey: string
   } | null>(null)
+  const [sendBackTargetId, setSendBackTargetId] = useState<string | null>(null)
+  const [sendBackReason, setSendBackReason] = useState("")
+  const [sendBackAttempted, setSendBackAttempted] = useState(false)
+  const [managerAttendance, setManagerAttendance] = useState<
+    "Present" | "Absent" | ""
+  >("")
+  const [managerReason, setManagerReason] = useState("")
+  const [managerAttempted, setManagerAttempted] = useState(false)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [calendarView, setCalendarView] = useState(() => ({
     year: Number(todayKey.slice(0, 4)),
@@ -302,9 +358,23 @@ export default function CrewScheduleTab({
   const overlayContainer = useOverlayContainer()
   useCloseOnOverlay(() => setCalendarOpen(false))
 
+  const crewRefs = useMemo<CrewAccountRef[]>(
+    () =>
+      availableCrew
+        .filter((c): c is { id: string; email: string; name: string } =>
+          Boolean(c.id),
+        )
+        .map((c) => ({ id: c.id, email: c.email, name: c.name })),
+    [availableCrew],
+  )
+
   const approvedLeaves = useMemo(
-    () => getValidApprovedLeaves(state.leaveLetters),
-    [state.leaveLetters],
+    () =>
+      getValidApprovedLeaves(
+        state.leaveLetters,
+        crewRefs.length > 0 ? crewRefs : undefined,
+      ),
+    [crewRefs, state.leaveLetters],
   )
 
   const scheduleIndex = useMemo(
@@ -359,6 +429,7 @@ export default function CrewScheduleTab({
             person.email,
             col.dateKey,
             todayKey,
+            person.id,
           ),
         )
       }
@@ -379,6 +450,7 @@ export default function CrewScheduleTab({
         person.email,
         todayKey,
         todayKey,
+        person.id,
       )
       if (data.state === "assigned") assigned++
       else if (data.state === "present" || data.state === "partial") present++
@@ -393,6 +465,12 @@ export default function CrewScheduleTab({
   const handleSelectCell = useCallback(
     (crewEmail: string, crewName: string, dateKey: string) => {
       setSelectedCell({ crewEmail, crewName, dateKey })
+      setSendBackTargetId(null)
+      setSendBackReason("")
+      setSendBackAttempted(false)
+      setManagerAttendance("")
+      setManagerReason("")
+      setManagerAttempted(false)
     },
     [],
   )
@@ -475,13 +553,77 @@ export default function CrewScheduleTab({
       `${selectedCell.crewEmail.toLowerCase()}::${selectedCell.dateKey}`,
     )
     if (cached) return cached
+    const matchedCrew = availableCrew.find(
+      (c) => c.email.toLowerCase() === selectedCell.crewEmail.toLowerCase(),
+    )
     return getIndexedScheduleCellData(
       scheduleIndex,
       selectedCell.crewEmail,
       selectedCell.dateKey,
       todayKey,
+      matchedCrew?.id,
     )
-  }, [cellMatrix, scheduleIndex, selectedCell, todayKey])
+  }, [availableCrew, cellMatrix, scheduleIndex, selectedCell, todayKey])
+
+  const canManageAttendance = actor?.role === "Warehouse Operations Manager"
+  const sendBackReasonError =
+    sendBackReason.trim().length < 3
+      ? "Enter a short reason (at least 3 characters)."
+      : ""
+  const managerReasonError =
+    managerReason.trim().length < 3
+      ? "Enter a short reason (at least 3 characters)."
+      : ""
+
+  const handleSendBackSubmit = (reportId: string) => {
+    if (!actor) return
+    setSendBackAttempted(true)
+    if (sendBackReasonError) return
+    const res = sendBackAttendanceReport(actor, {
+      reportId,
+      reason: sendBackReason,
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      "Sent attendance report back for correction.",
+    )
+    if (res.ok) {
+      setSendBackTargetId(null)
+      setSendBackReason("")
+      setSendBackAttempted(false)
+    }
+  }
+
+  const handleManagerEntrySubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (!actor || !selectedCell || !activeCellData) return
+    setManagerAttempted(true)
+    if (!managerAttendance || managerReasonError) return
+    const primaryTask = activeCellData.tasks[0]
+    if (!primaryTask) return
+    const res = enterAttendanceAsManager(actor, {
+      eventId: primaryTask.eventId,
+      jobId: primaryTask.kind === "production" ? primaryTask.jobId : undefined,
+      crewEmail: selectedCell.crewEmail,
+      crewName: selectedCell.crewName,
+      manilaDate: selectedCell.dateKey,
+      attendance: managerAttendance,
+      reason: managerReason,
+      plannedHours: primaryTask.shift?.plannedProductiveHours,
+      todayKey,
+    })
+    notifyMutationResult(
+      notify,
+      res,
+      `Entered ${managerAttendance.toLowerCase()} attendance for ${selectedCell.crewName}.`,
+    )
+    if (res.ok) {
+      setManagerAttendance("")
+      setManagerReason("")
+      setManagerAttempted(false)
+    }
+  }
 
   return (
     <div className="dashboard-surfaces space-y-4">
@@ -904,71 +1046,292 @@ export default function CrewScheduleTab({
 
                 {activeCellData.logs.length > 0 ? (
                   <div className="space-y-3">
-                    {activeCellData.logs.map((log) => (
-                      <div
-                        key={log.id}
-                        className="space-y-3 rounded-lg border border-line bg-elev/30 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <Badge
-                            tone={
-                              log.attendance === "Present"
-                                ? "success"
-                                : log.attendance === "Partial"
-                                  ? "warning"
-                                  : "danger"
-                            }
-                          >
-                            {log.attendance}
-                          </Badge>
-                          <Badge tone="success">
-                            {log.status ?? "Submitted"}
-                          </Badge>
-                        </div>
+                    {activeCellData.logs.map((log) => {
+                      const logStatus = log.status ?? "Submitted"
+                      const canSendBack =
+                        canManageAttendance &&
+                        logStatus === "Submitted" &&
+                        !log.enteredByManager
+                      const isSendingBackThis = sendBackTargetId === log.id
+                      return (
+                        <div
+                          key={log.id}
+                          className="space-y-3 rounded-lg border border-line bg-elev/30 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Badge
+                                tone={
+                                  log.attendance === "Present"
+                                    ? "success"
+                                    : log.attendance === "Partial"
+                                      ? "warning"
+                                      : "danger"
+                                }
+                              >
+                                {log.attendance}
+                              </Badge>
+                              {log.enteredByManager && (
+                                <Badge tone="neutral">Entered by manager</Badge>
+                              )}
+                            </div>
+                            <Badge
+                              tone={
+                                logStatus === "Sent back" ? "danger" : "success"
+                              }
+                            >
+                              {logStatus}
+                            </Badge>
+                          </div>
 
-                        <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                          <div>
-                            <p className="text-muted-foreground">
-                              Submitted by
-                            </p>
-                            <p className="font-medium text-foreground">
-                              {log.submittedByName || log.crewName}
-                            </p>
+                          <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                            <div>
+                              <p className="text-muted-foreground">
+                                Submitted by
+                              </p>
+                              <p className="font-medium text-foreground">
+                                {log.enteredByManager
+                                  ? `Warehouse manager (${log.enteredByName || log.submittedByName})`
+                                  : log.submittedByName || log.crewName}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-muted-foreground">
+                                Submission time
+                              </p>
+                              <p className="font-medium text-foreground">
+                                {fmtDateTime(new Date(log.submittedAt).getTime())}
+                              </p>
+                            </div>
                           </div>
-                          <div>
-                            <p className="text-muted-foreground">
-                              Submission time
-                            </p>
-                            <p className="font-medium text-foreground">
-                              {fmtDateTime(new Date(log.submittedAt).getTime())}
-                            </p>
-                          </div>
-                        </div>
 
-                        {log.contributionSummary && (
-                          <div className="text-xs">
-                            <p className="text-muted-foreground">Notes</p>
-                            <p className="mt-0.5 text-foreground">
-                              {log.contributionSummary}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                    <p className="text-xs text-muted-foreground">
-                      Report send-back is not yet supported in the operations
-                      store; submitted logs are read-only here.
-                    </p>
+                          {log.managerNote && (
+                            <div className="text-xs">
+                              <p className="text-muted-foreground">
+                                Manager note
+                              </p>
+                              <p className="mt-0.5 text-foreground">
+                                {log.managerNote}
+                              </p>
+                            </div>
+                          )}
+
+                          {log.contributionSummary &&
+                            log.contributionSummary !== log.managerNote && (
+                              <div className="text-xs">
+                                <p className="text-muted-foreground">Notes</p>
+                                <p className="mt-0.5 text-foreground">
+                                  {log.contributionSummary}
+                                </p>
+                              </div>
+                            )}
+
+                          {log.sendBackReason && (
+                            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs">
+                              <p className="font-medium text-rose-400">
+                                Reason sent back
+                              </p>
+                              <p className="mt-0.5 text-foreground">
+                                {log.sendBackReason}
+                              </p>
+                            </div>
+                          )}
+
+                          {log.decisionHistory &&
+                            log.decisionHistory.length > 0 && (
+                              <div className="space-y-1 border-t border-line/60 pt-2 text-[11px] text-muted-foreground">
+                                <p className="font-medium uppercase tracking-wide">
+                                  Decision history
+                                </p>
+                                {log.decisionHistory.map((h, i) => (
+                                  <div key={`${h.at}-${i}`}>
+                                    <span className="font-medium text-foreground">
+                                      {h.action}
+                                    </span>{" "}
+                                    by {h.actorName} ·{" "}
+                                    {fmtDateTime(new Date(h.at).getTime())}
+                                    {h.note ? ` — ${h.note}` : ""}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                          {canSendBack && (
+                            <div className="border-t border-line/60 pt-2">
+                              {isSendingBackThis ? (
+                                <div className="space-y-2">
+                                  <label
+                                    htmlFor={`send-back-reason-${log.id}`}
+                                    className="block text-xs font-medium text-foreground"
+                                  >
+                                    Reason for sending back
+                                  </label>
+                                  <textarea
+                                    id={`send-back-reason-${log.id}`}
+                                    rows={2}
+                                    maxLength={240}
+                                    value={sendBackReason}
+                                    onChange={(e) =>
+                                      setSendBackReason(e.target.value)
+                                    }
+                                    placeholder="What needs to be corrected?"
+                                    aria-invalid={
+                                      sendBackAttempted &&
+                                      Boolean(sendBackReasonError)
+                                    }
+                                    className={textareaCls}
+                                  />
+                                  {sendBackAttempted && sendBackReasonError && (
+                                    <p
+                                      role="alert"
+                                      className="text-xs text-rose-400"
+                                    >
+                                      {sendBackReasonError}
+                                    </p>
+                                  )}
+                                  <div className="flex justify-end gap-2">
+                                    <Button
+                                      variant="ghost"
+                                      onClick={() => {
+                                        setSendBackTargetId(null)
+                                        setSendBackAttempted(false)
+                                      }}
+                                    >
+                                      Cancel
+                                    </Button>
+                                    <Button
+                                      variant="danger"
+                                      onClick={() =>
+                                        handleSendBackSubmit(log.id)
+                                      }
+                                    >
+                                      Send back
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex justify-end">
+                                  <Button
+                                    variant="outline"
+                                    className="h-8 px-3 text-xs"
+                                    onClick={() => {
+                                      setSendBackTargetId(log.id)
+                                      setSendBackReason("")
+                                      setSendBackAttempted(false)
+                                    }}
+                                  >
+                                    Send back
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
+                ) : canManageAttendance &&
+                  selectedCell.dateKey <= todayKey &&
+                  !activeCellData.approvedLeave ? (
+                  <form
+                    onSubmit={handleManagerEntrySubmit}
+                    className="space-y-3 rounded-lg border border-line bg-elev/40 p-3"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        No attendance report
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Enter attendance for this scheduled day.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-foreground">
+                        Mark attendance
+                      </span>
+                      <div
+                        role="group"
+                        aria-label={`${selectedCell.crewName} attendance`}
+                        className="inline-flex rounded-lg border border-line bg-card p-0.5"
+                      >
+                        {(["Present", "Absent"] as const).map((statusOpt) => {
+                          const selected = managerAttendance === statusOpt
+                          return (
+                            <button
+                              key={statusOpt}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => setManagerAttendance(statusOpt)}
+                              className={cx(
+                                "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                                selected
+                                  ? statusOpt === "Present"
+                                    ? "bg-emerald-500/15 text-emerald-400"
+                                    : "bg-rose-500/15 text-rose-400"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {statusOpt}
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {managerAttempted && !managerAttendance && (
+                        <p role="alert" className="text-xs text-rose-400">
+                          Choose Present or Absent before saving.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="attendance-manager-reason"
+                        className="block text-xs font-medium text-foreground"
+                      >
+                        Reason for manager entry
+                      </label>
+                      <textarea
+                        id="attendance-manager-reason"
+                        rows={2}
+                        maxLength={240}
+                        value={managerReason}
+                        onChange={(e) => setManagerReason(e.target.value)}
+                        placeholder="Briefly explain why you are entering attendance."
+                        aria-invalid={
+                          (managerAttempted || Boolean(managerReason)) &&
+                          Boolean(managerReasonError)
+                        }
+                        className={textareaCls}
+                      />
+                      {(managerAttempted || Boolean(managerReason)) &&
+                        managerReasonError && (
+                          <p role="alert" className="text-xs text-rose-400">
+                            {managerReasonError}
+                          </p>
+                        )}
+                    </div>
+
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        disabled={!managerAttendance || Boolean(managerReasonError)}
+                      >
+                        Enter attendance
+                      </Button>
+                    </div>
+                  </form>
                 ) : (
                   <div className="space-y-2 rounded-lg border border-line bg-elev/40 p-3">
                     <p className="text-sm font-medium text-foreground">
                       No attendance report
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {selectedCell.dateKey <= todayKey
-                        ? "No Ground Crew attendance log has been submitted for this scheduled day. Manager-entered attendance is not yet supported in the operations store (attendance logs must be submitted by the assigned Ground Crew member)."
-                        : "Attendance can be logged by assigned Ground Crew on or after this scheduled day."}
+                      {activeCellData.approvedLeave
+                        ? "This crew member is on approved leave."
+                        : selectedCell.dateKey <= todayKey
+                          ? "No Ground Crew attendance log has been submitted for this scheduled day."
+                          : "Attendance can be logged on or after this scheduled day."}
                     </p>
                   </div>
                 )}

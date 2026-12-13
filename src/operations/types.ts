@@ -159,6 +159,14 @@ export type WorkerAssignmentRecord = {
   updatedAt: string
 }
 
+export type AttendanceDecisionHistoryEntry = {
+  action: "Submitted" | "Manager Entered" | "Sent Back"
+  actorEmail: string
+  actorName: string
+  at: string
+  note?: string
+}
+
 export type WorkerContributionLog = {
   id: string
   assignmentId: string
@@ -178,8 +186,17 @@ export type WorkerContributionLog = {
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
-  status?: "Saved" | "Submitted"
+  status?: "Saved" | "Submitted" | "Sent back"
   updatedAt?: string
+  enteredByManager?: boolean
+  managerNote?: string
+  enteredByEmail?: string
+  enteredByName?: string
+  sendBackReason?: string
+  sentBackAt?: string
+  sentBackByEmail?: string
+  sentBackByName?: string
+  decisionHistory?: AttendanceDecisionHistoryEntry[]
 }
 
 export type DailyGroupProgressReport = {
@@ -913,6 +930,7 @@ export type LeaveLetterStatus = "Waiting for checking" | "Approved" | "Declined"
 
 export type LeaveLetterRecord = {
   id: string
+  crewAccountId?: string
   crewEmail: string
   crewName: string
   requestedStart: string

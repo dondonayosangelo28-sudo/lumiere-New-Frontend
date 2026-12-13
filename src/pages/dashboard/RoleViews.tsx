@@ -53,7 +53,7 @@ export function RoleDashboard({ account, go }: { account: Account; go: (r: Route
     )
   }
 
-  const actor = { name: accountName(account), email: account.email, role: account.role }
+  const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
   return (
     <div className={account.role === 'Executive' ? 'dashboard-surfaces' : undefined}>
       <PageHeader large onHome={() => go('overview')} crumbs={['Dashboard']} title={account.role === 'Executive' ? 'Executive' : `${greeting(new Date().getHours())}, ${account.firstName}`} subtitle={`${account.role} workspace`} />
@@ -72,13 +72,13 @@ export function RoleDashboard({ account, go }: { account: Account; go: (r: Route
         const m = modules.find((item) => item.key === card.id)!
         return (
           <div className="relative h-full">
-          <button type="button" onClick={() => go(`module-${m.key}`)} className="group h-full w-full rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg">
-            <Card className="h-full p-5 transition-colors group-hover:border-fg/30">
-              <span className={cx('grid size-10 place-items-center rounded-lg bg-elev text-foreground', account.role === 'Executive' && 'dark:bg-fg/20')}><m.icon size={20} strokeWidth={1.6} aria-hidden /></span>
-              <p className="mt-4 text-[16px] font-semibold">{m.label}</p>
-              <p className="mt-1 text-[14px] leading-5 text-muted-foreground">{m.description}</p>
-            </Card>
-          </button>
+            <button type="button" onClick={() => go(`module-${m.key}`)} className="group h-full w-full rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg">
+              <Card className="h-full p-5 transition-colors group-hover:border-fg/30">
+                <span className={cx('grid size-10 place-items-center rounded-lg bg-elev text-foreground', account.role === 'Executive' && 'dark:bg-fg/20')}><m.icon size={20} strokeWidth={1.6} aria-hidden /></span>
+                <p className="mt-4 text-[16px] font-semibold">{m.label}</p>
+                <p className="mt-1 text-[14px] leading-5 text-muted-foreground">{m.description}</p>
+              </Card>
+            </button>
             <div className="absolute right-3 top-3">{handle}</div>
           </div>
         )
@@ -110,7 +110,7 @@ export function NotificationsPage({ go }: { go: (r: Route) => void }) {
 export function RoleModulePage({ account, route, go }: { account: Account; route: string; go: (r: Route) => void }) {
   const m = moduleForRoute(account.role, route)
   if (!m) return <AccessDenied go={go} />
-  const actor = { name: accountName(account), email: account.email, role: account.role }
+  const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
   if (account.role === 'Warehouse Operations Manager') {
     return (
       <WarehouseModulePage

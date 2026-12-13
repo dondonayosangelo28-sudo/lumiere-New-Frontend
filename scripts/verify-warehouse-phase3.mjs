@@ -1444,4 +1444,468 @@ assert.notEqual(cellA.state, "leave")
 assert.equal(cellB.state, "leave")
 assert.equal(cellB.approvedLeave?.id, "leave-valid-block")
 
+// -----------------------------------------------------------------------------
+// Phase 3.10: Leave Letters canonical crewAccountId link, unresolved guard,
+// atomic confirmEventCrewPlan (fail + retry), and manager attendance actions
+// -----------------------------------------------------------------------------
+console.log("Phase 3.10: Leave crewAccountId, atomic confirmEventCrewPlan, and manager attendance actions...")
+const activeCrewAccounts = store.getAvailableGroundCrewAccounts()
+assert.ok(activeCrewAccounts.length >= 1, "Expected at least one active Ground Crew account")
+const realCrew = activeCrewAccounts[0]
+
+// 1a. Valid crew approval (email-only legacy record matching exactly one account -> resolves & persists crewAccountId)
+const leaveSeedState = store.readOperationsStore()
+const pendingValidLeave = {
+  id: "leave-valid-email-only",
+  crewEmail: realCrew.email.toUpperCase(),
+  crewName: realCrew.name,
+  requestedStart: "2026-10-10",
+  requestedEnd: "2026-10-12",
+  message: "Family event",
+  status: "Waiting for checking",
+  submittedAt: "2026-10-01T08:00:00.000Z",
+}
+const pendingUnresolvedMissingEmail = {
+  id: "leave-unresolved-missing",
+  crewEmail: "",
+  crewName: realCrew.name, // Must NEVER infer from display name
+  requestedStart: "2026-10-15",
+  requestedEnd: "2026-10-16",
+  message: "Personal leave",
+  status: "Waiting for checking",
+  submittedAt: "2026-10-01T09:00:00.000Z",
+}
+const pendingUnresolvedUnknownEmail = {
+  id: "leave-unresolved-unknown",
+  crewEmail: "unknown-person@lumiere.test",
+  crewName: realCrew.name,
+  requestedStart: "2026-10-18",
+  requestedEnd: "2026-10-19",
+  message: "Medical checkup",
+  status: "Waiting for checking",
+  submittedAt: "2026-10-01T10:00:00.000Z",
+}
+localStorageMock.setItem(
+  store.OPERATIONS_STORAGE_KEY,
+  JSON.stringify({
+    ...leaveSeedState,
+    leaveLetters: [
+      pendingValidLeave,
+      pendingUnresolvedMissingEmail,
+      pendingUnresolvedUnknownEmail,
+    ],
+  }),
+)
+
+// Unresolved requests must be blocked from approval and preserved as Waiting for checking
+const unresolvedMissingRes = store.decideLeaveLetter(warehouseActor, {
+  leaveId: "leave-unresolved-missing",
+  decision: "Approved",
+  startDate: "2026-10-15",
+  endDate: "2026-10-16",
+})
+assert.equal(unresolvedMissingRes.ok, false, "Unresolved leave missing email must not approve")
+const unresolvedUnknownRes = store.decideLeaveLetter(warehouseActor, {
+  leaveId: "leave-unresolved-unknown",
+  decision: "Approved",
+  startDate: "2026-10-18",
+  endDate: "2026-10-19",
+})
+assert.equal(unresolvedUnknownRes.ok, false, "Unresolved leave with unknown email must not approve")
+
+// Duplicate email resolution must also fail
+const dupResolution = store.resolveLeaveCrewAccount(
+  { crewEmail: realCrew.email },
+  [
+    { id: "101", email: realCrew.email, name: "Dup A" },
+    { id: "102", email: realCrew.email, name: "Dup B" },
+  ],
+)
+assert.equal(dupResolution.resolved, false, "Duplicate email accounts must be treated as unresolved")
+
+// Approve valid email-only request with adjusted dates and optional note
+const validApproveRes = store.decideLeaveLetter(warehouseActor, {
+  leaveId: "leave-valid-email-only",
+  decision: "Approved",
+  startDate: "2026-10-11",
+  endDate: "2026-10-12",
+  note: "Approved for two days",
+})
+assert.equal(validApproveRes.ok, true, "Valid leave approval should succeed")
+assert.equal(validApproveRes.letter.crewAccountId, realCrew.id, "Approval must persist canonical crewAccountId")
+assert.equal(validApproveRes.letter.crewEmail, realCrew.email, "Approval must retain crewEmail")
+
+// Reload and verify persistence, Crew Schedule cell, and availability exclusion
+const afterLeaveApprove = store.readOperationsStore()
+const savedMissing = afterLeaveApprove.leaveLetters.find((l) => l.id === "leave-unresolved-missing")
+assert.equal(savedMissing?.status, "Waiting for checking", "Unresolved record must be preserved")
+const savedApproved = afterLeaveApprove.leaveLetters.find((l) => l.id === "leave-valid-email-only")
+assert.equal(savedApproved?.status, "Approved")
+assert.equal(savedApproved?.crewAccountId, realCrew.id)
+
+const resolvedApprovedLeaves = crewSchedulingUtils.getValidApprovedLeaves(
+  afterLeaveApprove.leaveLetters,
+  activeCrewAccounts,
+)
+assert.equal(resolvedApprovedLeaves.length, 1)
+assert.equal(resolvedApprovedLeaves[0].crewAccountId, realCrew.id)
+
+const leaveScheduleIdx = crewSchedulingUtils.buildCrewScheduleIndex(
+  afterLeaveApprove,
+  resolvedApprovedLeaves,
+)
+const approvedCell = crewSchedulingUtils.getIndexedScheduleCellData(
+  leaveScheduleIdx,
+  realCrew.email,
+  "2026-10-11",
+  "2026-10-11",
+  realCrew.id,
+)
+assert.equal(approvedCell.state, "leave", "Approved leave must mark Crew Schedule cell as leave")
+const unadjustedDayCell = crewSchedulingUtils.getIndexedScheduleCellData(
+  leaveScheduleIdx,
+  realCrew.email,
+  "2026-10-10",
+  "2026-10-10",
+  realCrew.id,
+)
+assert.notEqual(unadjustedDayCell.state, "leave", "Adjusted start date must not mark Oct 10 as leave")
+
+const freeDuringLeave = crewSchedulingUtils.getWholePeriodFreeCrew({
+  state: afterLeaveApprove,
+  order: {
+    eventId: "evt-leave-avail",
+    startDateTime: "2026-10-11T09:00:00+08:00",
+    endDateTime: "2026-10-12T18:00:00+08:00",
+  },
+  hasCustomAssets: false,
+  startDate: "2026-10-11",
+  deadlineDate: "2026-10-12",
+  availableCrew: activeCrewAccounts,
+  approvedLeaves: resolvedApprovedLeaves,
+})
+assert.equal(
+  freeDuringLeave.some((c) => c.id === realCrew.id),
+  false,
+  "Approved leave must exclude crew member from assignment during approved dates",
+)
+
+// Decline requires >= 3 char note
+const shortDecline = store.decideLeaveLetter(warehouseActor, {
+  leaveId: "leave-unresolved-missing",
+  decision: "Declined",
+  startDate: "2026-10-15",
+  endDate: "2026-10-16",
+  note: "no",
+})
+assert.equal(shortDecline.ok, false, "Decline must require at least 3 characters")
+
+// 2. Atomic confirmEventCrewPlan: validation rollback, storage failure rollback, retry with no duplicates
+const atomicOrderId = "evt-atomic-plan"
+const atomicJob1Id = "fab-atomic-1"
+const atomicJob2Id = "fab-atomic-2"
+const preConfirmState = store.readOperationsStore()
+localStorageMock.setItem(
+  store.OPERATIONS_STORAGE_KEY,
+  JSON.stringify({
+    ...preConfirmState,
+    orderRequests: [
+      ...preConfirmState.orderRequests,
+      {
+        eventId: atomicOrderId,
+        projectId: "proj-atomic",
+        eventTitle: "Atomic Plan Event",
+        clientName: "Test Client",
+        venue: "Manila Hall",
+        startDateTime: "2026-11-20T10:00:00+08:00",
+        endDateTime: "2026-11-20T18:00:00+08:00",
+        pax: 120,
+        status: "Pending Crew",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        stockAllocations: [],
+        customSpecs: [],
+        rentals: [],
+        crewAssignments: [],
+        eventRoster: [],
+        teamLeadHistory: [],
+        eventSchedules: [],
+        eventContributions: [],
+      },
+    ],
+    fabricationJobs: [
+      ...preConfirmState.fabricationJobs,
+      {
+        id: atomicJob1Id,
+        eventId: atomicOrderId,
+        eventTitle: "Atomic Plan Event",
+        spec: {
+          customItemId: "ci-1",
+          name: "Archway",
+          category: "Structures",
+          requestedQty: 1,
+          buildInstructions: "Build arch",
+        },
+        status: "Unassigned",
+        assignedCrewEmails: [],
+        participantEmails: [],
+        progressPercent: 0,
+        completedQty: 0,
+        materialsVerified: false,
+        linkedShiftPhotoIds: [],
+        releasedForLoading: false,
+        updatedAt: "2026-11-01T00:00:00.000Z",
+        contributions: [],
+      },
+      {
+        id: atomicJob2Id,
+        eventId: atomicOrderId,
+        eventTitle: "Atomic Plan Event",
+        spec: {
+          customItemId: "ci-2",
+          name: "Backdrop",
+          category: "Structures",
+          requestedQty: 1,
+          buildInstructions: "Build backdrop",
+        },
+        status: "Unassigned",
+        assignedCrewEmails: [],
+        participantEmails: [],
+        progressPercent: 0,
+        completedQty: 0,
+        materialsVerified: false,
+        linkedShiftPhotoIds: [],
+        releasedForLoading: false,
+        updatedAt: "2026-11-01T00:00:00.000Z",
+        contributions: [],
+      },
+    ],
+  }),
+)
+
+// 2a. Validation failure on second job must leave roster & first job untouched
+const invalidConfirm = store.confirmEventCrewPlan(warehouseActor, {
+  eventId: atomicOrderId,
+  rosterEmails: [realCrew.email],
+  onsiteLeadEmail: realCrew.email,
+  startDate: "2026-11-10",
+  deadlineDate: "2026-11-18",
+  availableProductionDays: 9,
+  jobs: [
+    {
+      jobId: atomicJob1Id,
+      estimatedHoursPerUnitOrSet: 4,
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+    {
+      jobId: atomicJob2Id,
+      estimatedHoursPerUnitOrSet: 0, // invalid!
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+  ],
+})
+assert.equal(invalidConfirm.ok, false)
+const afterInvalidConfirm = store.readOperationsStore()
+assert.equal(
+  afterInvalidConfirm.orderRequests.find((o) => o.eventId === atomicOrderId)?.eventRoster?.length,
+  0,
+  "Failed validation must not partially save roster",
+)
+assert.equal(
+  afterInvalidConfirm.fabricationJobs.find((j) => j.id === atomicJob1Id)?.productionWindow?.confirmed,
+  undefined,
+  "Failed validation must not partially confirm job 1",
+)
+
+// 2b. Storage failure during save must leave previous plan intact
+const origSetItem = localStorageMock.setItem
+localStorageMock.setItem = (key, val) => {
+  if (key === store.OPERATIONS_STORAGE_KEY) {
+    throw new Error("Simulated storage quota exceeded")
+  }
+  return origSetItem(key, val)
+}
+const failedSaveRes = store.confirmEventCrewPlan(warehouseActor, {
+  eventId: atomicOrderId,
+  rosterEmails: [realCrew.email],
+  onsiteLeadEmail: realCrew.email,
+  startDate: "2026-11-10",
+  deadlineDate: "2026-11-18",
+  availableProductionDays: 9,
+  jobs: [
+    {
+      jobId: atomicJob1Id,
+      estimatedHoursPerUnitOrSet: 4,
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+    {
+      jobId: atomicJob2Id,
+      estimatedHoursPerUnitOrSet: 6,
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+  ],
+})
+localStorageMock.setItem = origSetItem
+assert.equal(failedSaveRes.ok, false, "Storage failure must return ok: false")
+const afterFailedSave = store.readOperationsStore()
+assert.equal(
+  afterFailedSave.orderRequests.find((o) => o.eventId === atomicOrderId)?.eventRoster?.length,
+  0,
+  "Storage failure must leave previous roster intact",
+)
+assert.equal(
+  afterFailedSave.fabricationJobs.find((j) => j.id === atomicJob1Id)?.productionWindow?.confirmed,
+  undefined,
+  "Storage failure must leave previous job window intact",
+)
+
+// 2c. Retry succeeds and creates no duplicates (even if called twice)
+const retryPayload = {
+  eventId: atomicOrderId,
+  rosterEmails: [realCrew.email],
+  onsiteLeadEmail: realCrew.email,
+  startDate: "2026-11-10",
+  deadlineDate: "2026-11-18",
+  availableProductionDays: 9,
+  jobs: [
+    {
+      jobId: atomicJob1Id,
+      estimatedHoursPerUnitOrSet: 4,
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+    {
+      jobId: atomicJob2Id,
+      estimatedHoursPerUnitOrSet: 6,
+      estimateBasis: "per-unit",
+      assignmentMode: "individual",
+      participantEmails: [realCrew.email],
+      productionLeadEmail: realCrew.email,
+    },
+  ],
+}
+const retryOk = store.confirmEventCrewPlan(warehouseActor, retryPayload)
+assert.equal(retryOk.ok, true, "Retry after storage failure must succeed")
+const retryTwiceOk = store.confirmEventCrewPlan(warehouseActor, retryPayload)
+assert.equal(retryTwiceOk.ok, true, "Second confirmation must be idempotent")
+const afterRetryConfirm = store.readOperationsStore()
+const confirmedOrder = afterRetryConfirm.orderRequests.find((o) => o.eventId === atomicOrderId)
+assert.equal(confirmedOrder?.eventRoster?.length, 1, "Retry must not duplicate roster entries")
+assert.equal(confirmedOrder?.teamLeadEmail, realCrew.email)
+assert.equal(confirmedOrder?.teamLeadHistory?.length, 1, "Retry must not duplicate teamLeadHistory")
+assert.equal(
+  afterRetryConfirm.fabricationJobs.find((j) => j.id === atomicJob1Id)?.productionWindow?.confirmed,
+  true,
+)
+assert.equal(
+  afterRetryConfirm.fabricationJobs.find((j) => j.id === atomicJob2Id)?.productionWindow?.confirmed,
+  true,
+)
+
+// 3. Manager attendance actions: enterAttendanceAsManager & sendBackAttendanceReport
+const unauthorizedEntry = store.enterAttendanceAsManager(
+  { email: realCrew.email, name: realCrew.name, role: "Ground Crew" },
+  {
+    eventId: atomicOrderId,
+    jobId: atomicJob1Id,
+    crewEmail: realCrew.email,
+    crewName: realCrew.name,
+    manilaDate: "2026-11-11",
+    attendance: "Present",
+    reason: "Crew should not be allowed",
+    todayKey: "2026-11-12",
+  },
+)
+assert.equal(unauthorizedEntry.ok, false, "Non-manager must not enter manager attendance")
+
+const mgrEnterRes = store.enterAttendanceAsManager(warehouseActor, {
+  eventId: atomicOrderId,
+  jobId: atomicJob1Id,
+  crewEmail: realCrew.email,
+  crewName: realCrew.name,
+  manilaDate: "2026-11-11",
+  attendance: "Present",
+  reason: "Crew forgot mobile device on site",
+  plannedHours: 8,
+  todayKey: "2026-11-12",
+})
+assert.equal(mgrEnterRes.ok, true, "Authorized manager must be able to enter missing attendance")
+assert.equal(mgrEnterRes.log.enteredByManager, true)
+assert.equal(mgrEnterRes.log.decisionHistory?.length, 1)
+assert.equal(mgrEnterRes.log.decisionHistory?.[0]?.action, "Manager Entered")
+
+// Manager-entered report cannot be sent back
+const sendBackMgrRes = store.sendBackAttendanceReport(warehouseActor, {
+  reportId: mgrEnterRes.log.id,
+  reason: "Should not send back manager entry",
+})
+assert.equal(sendBackMgrRes.ok, false, "Manager-entered report must not be sent back")
+
+// Seed a crew-submitted report and send it back with a reason
+const stateBeforeCrewReport = store.readOperationsStore()
+const targetJob = stateBeforeCrewReport.fabricationJobs.find((j) => j.id === atomicJob2Id)
+targetJob.assignments = [
+  {
+    id: "assign-atomic-2",
+    jobId: atomicJob2Id,
+    eventId: atomicOrderId,
+    crewEmail: realCrew.email,
+    crewName: realCrew.name,
+    status: "Submitted",
+    assignedAt: "2026-11-10T08:00:00.000Z",
+    submittedAt: "2026-11-11T17:00:00.000Z",
+  },
+]
+targetJob.contributions = [
+  {
+    id: "wcl-crew-submitted-1",
+    assignmentId: "assign-atomic-2",
+    eventId: atomicOrderId,
+    jobId: atomicJob2Id,
+    crewEmail: realCrew.email,
+    crewName: realCrew.name,
+    manilaDate: "2026-11-11",
+    attendance: "Present",
+    actualProductiveHours: 7,
+    contributionSummary: "Built main frame",
+    photoUrls: [],
+    submittedByEmail: realCrew.email,
+    submittedByName: realCrew.name,
+    submittedAt: "2026-11-11T17:00:00.000Z",
+    status: "Submitted",
+  },
+]
+localStorageMock.setItem(store.OPERATIONS_STORAGE_KEY, JSON.stringify(stateBeforeCrewReport))
+
+const sendBackCrewRes = store.sendBackAttendanceReport(warehouseActor, {
+  reportId: "wcl-crew-submitted-1",
+  reason: "Please attach frame progress photo",
+})
+assert.equal(sendBackCrewRes.ok, true, "Manager must be able to send back crew-submitted report")
+assert.equal(sendBackCrewRes.log.status, "Sent back")
+assert.equal(sendBackCrewRes.log.sendBackReason, "Please attach frame progress photo")
+assert.equal(sendBackCrewRes.log.submittedByEmail, realCrew.email, "Original crew submission must be preserved")
+assert.equal(sendBackCrewRes.log.decisionHistory?.length, 2, "Decision history must include Submitted and Sent Back")
+assert.equal(sendBackCrewRes.log.decisionHistory?.[0]?.action, "Submitted")
+assert.equal(sendBackCrewRes.log.decisionHistory?.[1]?.action, "Sent Back")
+
+const afterSendBack = store.readOperationsStore()
+const reopenedAssign = afterSendBack.fabricationJobs
+  .find((j) => j.id === atomicJob2Id)
+  ?.assignments?.find((a) => a.id === "assign-atomic-2")
+assert.equal(reopenedAssign?.status, "In Progress", "Sending back must reopen Submitted assignment for resubmission")
+
 console.log("All Phase 3 Warehouse Operations & Ground Crew checks passed!")

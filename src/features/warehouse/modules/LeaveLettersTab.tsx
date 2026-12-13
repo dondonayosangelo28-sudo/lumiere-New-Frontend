@@ -8,6 +8,9 @@ import { fmtDateTime } from "../../../auth/manilaTime"
 import { textareaCls } from "../../event-manager/shared"
 import {
   decideLeaveLetter,
+  getAvailableGroundCrewAccounts,
+  resolveLeaveCrewAccount,
+  type CrewAccountRef,
   type LeaveLetterRecord,
   type LeaveLetterStatus,
   type OperationsStoreState,
@@ -19,6 +22,7 @@ import {
   getCrewBookingsForRange,
   getInitials,
   getManilaTodayKey,
+  getValidApprovedLeaves,
   inclusiveManilaDays,
   normalizeCrewEmail,
 } from "./crewSchedulingUtils"
@@ -29,13 +33,19 @@ export default function LeaveLettersTab({
   state,
   actor,
   leaveLetters: leaveLettersProp,
+  availableCrew: availableCrewProp,
 }: {
   state: OperationsStoreState
   actor?: OpsActor
   leaveLetters?: ReadonlyArray<LeaveLetterRecord>
+  availableCrew?: ReadonlyArray<CrewAccountRef>
 }) {
   const notify = useNotify()
   const leaveLetters = leaveLettersProp ?? state.leaveLetters ?? []
+  const availableCrew = useMemo(
+    () => availableCrewProp ?? getAvailableGroundCrewAccounts(),
+    [availableCrewProp],
+  )
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [sortBy, setSortBy] = useState<string>("newest")
@@ -121,12 +131,40 @@ export default function LeaveLettersTab({
       ? "Add a note of at least 3 characters to decline."
       : "")
 
+  const crewResolution = useMemo(
+    () =>
+      activeLetter
+        ? resolveLeaveCrewAccount(activeLetter, availableCrew)
+        : null,
+    [activeLetter, availableCrew],
+  )
+  const approvedLeaves = useMemo(
+    () => getValidApprovedLeaves(leaveLetters, availableCrew),
+    [availableCrew, leaveLetters],
+  )
+
   const overlappingBookings = useMemo(() => {
-    const emailKey = normalizeCrewEmail(activeLetter?.crewEmail)
+    const emailKey = crewResolution?.resolved
+      ? crewResolution.crewEmail
+      : normalizeCrewEmail(activeLetter?.crewEmail)
     if (!activeLetter || !datesValid || !emailKey) return []
-    const bookings = getCrewBookingsForRange(state, effectiveStart, effectiveEnd)
+    const bookings = getCrewBookingsForRange(
+      state,
+      effectiveStart,
+      effectiveEnd,
+      undefined,
+      approvedLeaves,
+    )
     return bookings.get(emailKey) ?? []
-  }, [activeLetter, datesValid, effectiveEnd, effectiveStart, state])
+  }, [
+    activeLetter,
+    approvedLeaves,
+    crewResolution,
+    datesValid,
+    effectiveEnd,
+    effectiveStart,
+    state,
+  ])
 
   const handleDecision = (decision: "Approved" | "Declined") => {
     if (!activeLetter || !actor) return
@@ -325,7 +363,12 @@ export default function LeaveLettersTab({
               </Button>
               <Button
                 variant="solid"
-                disabled={submitting || !actor || Boolean(dateError)}
+                disabled={
+                  submitting ||
+                  !actor ||
+                  Boolean(dateError) ||
+                  !crewResolution?.resolved
+                }
                 onClick={() => handleDecision("Approved")}
               >
                 Approve
@@ -374,6 +417,25 @@ export default function LeaveLettersTab({
             </div>
 
             <div className="space-y-4 border-t border-line pt-4">
+              {isPending && crewResolution && !crewResolution.resolved && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-foreground"
+                >
+                  <p className="font-semibold text-rose-400">
+                    Unresolved crew account link
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    {crewResolution.reason}
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    Approve is disabled until this request is linked to a
+                    verified Ground Crew account. You can still decline it with
+                    a reason.
+                  </p>
+                </div>
+              )}
+
               {/* Message */}
               <section className="space-y-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

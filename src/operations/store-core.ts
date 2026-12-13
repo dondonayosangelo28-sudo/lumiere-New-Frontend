@@ -70,6 +70,7 @@ export function getWarehouseSelectedEventId(): string | null {
 }
 
 export type OpsActor = {
+  accountId?: string | number
   email: string
   name: string
   role: string

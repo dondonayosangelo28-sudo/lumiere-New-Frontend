@@ -485,6 +485,30 @@ export function recordWorkerContributionAndHours(
     const nextStatus = payload.markContributionSubmitted ? "Submitted" : "Saved"
     let log: WorkerContributionLog
     if (existingLog) {
+      const prevHistory = existingLog.decisionHistory ?? (
+        existingLog.status === "Sent back"
+          ? [
+              {
+                action: "Submitted" as const,
+                actorEmail: existingLog.submittedByEmail,
+                actorName: existingLog.submittedByName,
+                at: existingLog.submittedAt,
+                note: existingLog.contributionSummary || undefined,
+              },
+              ...(existingLog.sentBackAt
+                ? [
+                    {
+                      action: "Sent Back" as const,
+                      actorEmail: existingLog.sentBackByEmail || "",
+                      actorName: existingLog.sentBackByName || "Warehouse Manager",
+                      at: existingLog.sentBackAt,
+                      note: existingLog.sendBackReason,
+                    },
+                  ]
+                : []),
+            ]
+          : undefined
+      )
       existingLog.shiftId = payload.shiftId ?? existingLog.shiftId
       existingLog.manilaDate = payload.manilaDate.trim()
       existingLog.attendance = payload.attendance
@@ -500,6 +524,18 @@ export function recordWorkerContributionAndHours(
       existingLog.submittedAt = now
       existingLog.updatedAt = now
       existingLog.status = nextStatus
+      if (nextStatus === "Submitted" && prevHistory) {
+        existingLog.decisionHistory = [
+          ...prevHistory,
+          {
+            action: "Submitted",
+            actorEmail,
+            actorName: actor.name,
+            at: now,
+            note: payload.contributionSummary.trim() || undefined,
+          },
+        ]
+      }
       log = existingLog
     } else {
       log = {

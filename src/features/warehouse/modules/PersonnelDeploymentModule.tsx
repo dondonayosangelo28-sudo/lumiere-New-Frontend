@@ -32,12 +32,9 @@ import {
 } from "../../../components/ui/ui"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
-  addCrewToEventRoster,
-  confirmProductionJobWindowAndEstimate,
-  designateEventTeamLead,
+  confirmEventCrewPlan,
   getAvailableGroundCrewAccounts,
   hasInSessionOperationsNavigation,
-  removeCrewFromEventRoster,
   useOperationsStore,
   validateStoreSchedulesAndWorkload,
   type EstimateBasis,
@@ -117,8 +114,8 @@ export default function PersonnelDeploymentModule({
     (l) => l.status === "Waiting for checking",
   ).length
   const approvedLeaves = useMemo(
-    () => getValidApprovedLeaves(leaveLetters),
-    [leaveLetters],
+    () => getValidApprovedLeaves(leaveLetters, availableCrew),
+    [availableCrew, leaveLetters],
   )
 
   const [topTab, setTopTab] = useState<TopTab>("planning")
@@ -745,101 +742,42 @@ export default function PersonnelDeploymentModule({
     setConfirmError(null)
     setSavingPlan(true)
     try {
-      // 1. Ensure all assigned people (production + onsite) are on the Event Crew Group roster
-      const allToRoster = new Set<string>([
-        ...uniqueEventTeamEmails,
-        ...(onsiteLeadDraft ? [onsiteLeadDraft.toLowerCase()] : []),
-      ])
-      const currentRosterSet = new Set(
-        activeRoster.map((r) => r.crewEmail.toLowerCase()),
-      )
-      for (const email of allToRoster) {
-        if (!currentRosterSet.has(email)) {
-          const name = crewNameByEmail.get(email) ?? email
-          const res = addCrewToEventRoster(actor, {
-            eventId: order.eventId,
-            crewEmail: email,
-            crewName: name,
-          })
-          if (!res.ok) {
-            setConfirmError(res.error)
-            notify(res.error)
-            return
+      const res = confirmEventCrewPlan(actor, {
+        eventId: order.eventId,
+        rosterEmails: uniqueEventTeamEmails,
+        onsiteLeadEmail: onsiteLeadDraft || undefined,
+        reason: "Confirmed in Crew & Scheduling",
+        startDate,
+        deadlineDate,
+        availableProductionDays: Math.max(1, productionDays),
+        jobs: eventJobs.map((job) => {
+          const draft = jobDrafts[job.id]
+          const preserveCompleteSet =
+            draft?.savedCompleteSetTotal !== undefined &&
+            draft.estHours === draft.initialConvertedPerItem
+          const estHours = preserveCompleteSet
+            ? draft.savedCompleteSetTotal!
+            : Number(draft?.estHours)
+          const mode =
+            (draft?.participants.length ?? 0) > 1 || (draft?.minCrew ?? 1) > 1
+              ? "group"
+              : "individual"
+          const leadEmail =
+            draft?.leadEmail || draft?.participants[0] || undefined
+          return {
+            jobId: job.id,
+            estimatedHoursPerUnitOrSet: estHours,
+            estimateBasis: preserveCompleteSet ? "complete-set" : "per-unit",
+            assignmentMode: mode,
+            participantEmails: draft?.participants ?? [],
+            productionLeadEmail: leadEmail,
           }
-        }
-      }
-
-      // 2. Designate Event Team Lead if selected
-      if (onsiteLeadDraft) {
-        const leadName =
-          crewNameByEmail.get(onsiteLeadDraft.toLowerCase()) ?? onsiteLeadDraft
-        const leadRes = designateEventTeamLead(actor, {
-          eventId: order.eventId,
-          newLeadEmail: onsiteLeadDraft,
-          newLeadName: leadName,
-          reason: "Confirmed in Crew & Scheduling",
-          updateInheritedJobLeads: true,
-        })
-        if (!leadRes.ok) {
-          setConfirmError(leadRes.error)
-          notify(leadRes.error)
-          return
-        }
-      }
-
-      // 2b. Remove any previously rostered crew no longer on the confirmed plan
-      for (const member of activeRoster) {
-        if (!allToRoster.has(member.crewEmail.toLowerCase())) {
-          const remRes = removeCrewFromEventRoster(actor, {
-            eventId: order.eventId,
-            crewEmail: member.crewEmail,
-            reason: "Updated confirmed crew assignment",
-          })
-          if (!remRes.ok) {
-            setConfirmError(remRes.error)
-            notify(remRes.error)
-            return
-          }
-        }
-      }
-
-      // 3. Confirm production window, labor estimates, participants & lead for every fabrication job
-      for (const job of eventJobs) {
-        const draft = jobDrafts[job.id]
-        const preserveCompleteSet =
-          draft?.savedCompleteSetTotal !== undefined &&
-          draft.estHours === draft.initialConvertedPerItem
-        const estHours = preserveCompleteSet
-          ? draft.savedCompleteSetTotal!
-          : Number(draft?.estHours)
-        const mode =
-          (draft?.participants.length ?? 0) > 1 || (draft?.minCrew ?? 1) > 1
-            ? "group"
-            : "individual"
-        const leadEmail =
-          draft?.leadEmail || draft?.participants[0] || undefined
-        const leadName = leadEmail
-          ? (crewNameByEmail.get(leadEmail.toLowerCase()) ?? leadEmail)
-          : undefined
-
-        const res = confirmProductionJobWindowAndEstimate(actor, {
-          jobId: job.id,
-          startDate,
-          deadlineDate,
-          availableProductionDays: Math.max(1, productionDays),
-          estimatedHoursPerUnitOrSet: estHours,
-          estimateBasis: preserveCompleteSet ? "complete-set" : "per-unit",
-          assignmentMode: mode,
-          participantEmails: draft?.participants ?? [],
-          productionLeadEmail: leadEmail,
-          productionLeadName: leadName,
-        })
-        if (!res.ok) {
-          const msg = `${job.spec.name}: ${res.error}`
-          setConfirmError(msg)
-          notify(msg)
-          return
-        }
+        }),
+      })
+      if (!res.ok) {
+        setConfirmError(res.error)
+        notify(res.error)
+        return
       }
 
       setConfirmModalOpen(false)
@@ -996,12 +934,17 @@ export default function PersonnelDeploymentModule({
       )}
 
       {topTab === "schedule" && !embedded ? (
-        <CrewScheduleTab state={state} availableCrew={availableCrew} />
+        <CrewScheduleTab
+          state={state}
+          availableCrew={availableCrew}
+          actor={actor}
+        />
       ) : topTab === "leave" && !embedded ? (
         <LeaveLettersTab
           state={state}
           actor={actor}
           leaveLetters={leaveLetters}
+          availableCrew={availableCrew}
         />
       ) : (
         <div
@@ -2466,7 +2409,11 @@ export default function PersonnelDeploymentModule({
                         )
                         const deliveryRecords = (
                           state.crewNotificationDeliveries ?? []
-                        ).filter((d) => d.eventId === order.eventId)
+                        ).filter(
+                          (d) =>
+                            d.eventId === order.eventId &&
+                            Boolean(d.deliveredAt?.trim()),
+                        )
                         const deliverySet = new Set(
                           deliveryRecords.map((d) => d.crewEmail.toLowerCase()),
                         )

@@ -44,6 +44,7 @@ export default function CrewAvailabilityModal({
   onClose: () => void
   state: OperationsStoreState
   availableCrew: ReadonlyArray<{
+    id?: string
     email: string
     name: string
   }>
@@ -68,9 +69,22 @@ export default function CrewAvailabilityModal({
   const [focusedCrewEmail, setFocusedCrewEmail] = useState<string | null>(null)
 
   const currentMonthPrefix = `${cursorYear}-${String(cursorMonth + 1).padStart(2, "0")}`
+  const crewRefs = useMemo(
+    () =>
+      availableCrew
+        .filter((c): c is { id: string; email: string; name: string } =>
+          Boolean(c.id),
+        )
+        .map((c) => ({ id: c.id, email: c.email, name: c.name })),
+    [availableCrew],
+  )
   const approvedLeaves = useMemo(
-    () => getValidApprovedLeaves(state.leaveLetters),
-    [state.leaveLetters],
+    () =>
+      getValidApprovedLeaves(
+        state.leaveLetters,
+        crewRefs.length > 0 ? crewRefs : undefined,
+      ),
+    [crewRefs, state.leaveLetters],
   )
   const gridDays = useMemo(
     () => buildMonthGrid(cursorYear, cursorMonth),
