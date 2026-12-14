@@ -437,8 +437,8 @@ assert.ok(shortfallChecklist.error.includes('DISPATCH BLOCKED (D03)'))
 // Resolve shortfall and re-verify line
 store.updateManifestLoadedQuantity(testProjectId, targetAsset, 20)
 
-// Attempt departure before checklist submitted (as Warehouse actor): must fail
-const prematureDeparture = store.confirmOutboundDeparture(warehouseManagerActor, testProjectId, {
+// Attempt departure before checklist submitted (as designated Team Lead): must fail
+const prematureDeparture = store.confirmOutboundDeparture(leadActor, testProjectId, {
   vehiclePlate: 'ABC-1234',
   driverName: 'Rogelio Cruz',
   notes: 'Truck rolled out',
@@ -450,21 +450,37 @@ assert.ok(prematureDeparture.error.includes('must submit the final Loading Check
 const validChecklist = store.submitFinalLoadingChecklist(leadActor, testProjectId, 'All items physically verified.')
 assert.equal(validChecklist.ok, true)
 
-// Non-Warehouse actor cannot confirm outbound departure
-const unauthorizedDeparture = store.confirmOutboundDeparture(leadActor, testProjectId, {
+// Other crew member and Warehouse Operations Manager cannot confirm outbound departure
+const unauthorizedCrewDeparture = store.confirmOutboundDeparture(nonLeadActor, testProjectId, {
   vehiclePlate: 'ABC-1234',
   driverName: 'Rogelio Cruz',
-  notes: 'Unauthorized departure test',
+  notes: 'Unauthorized crew departure test',
 })
-assert.equal(unauthorizedDeparture.ok, false)
+assert.equal(unauthorizedCrewDeparture.ok, false)
 
-// Warehouse Operations Manager confirms outbound departure -> succeeds once
-const departureResult = store.confirmOutboundDeparture(warehouseManagerActor, testProjectId, {
+const unauthorizedWarehouseDeparture = store.confirmOutboundDeparture(warehouseManagerActor, testProjectId, {
+  vehiclePlate: 'ABC-1234',
+  driverName: 'Rogelio Cruz',
+  notes: 'Unauthorized warehouse departure test',
+})
+assert.equal(unauthorizedWarehouseDeparture.ok, false)
+
+// Designated Team Lead confirms outbound departure -> succeeds once, repeat is idempotent
+const departureResult = store.confirmOutboundDeparture(leadActor, testProjectId, {
   vehiclePlate: 'ABC-1234',
   driverName: 'Rogelio Cruz',
   notes: 'Outbound truck en route to venue.',
 })
 assert.equal(departureResult.ok, true)
+assert.equal(departureResult.alreadyConfirmed, false)
+
+const repeatDepartureResult = store.confirmOutboundDeparture(leadActor, testProjectId, {
+  vehiclePlate: 'ABC-1234',
+  driverName: 'Rogelio Cruz',
+  notes: 'Repeat submission',
+})
+assert.equal(repeatDepartureResult.ok, true)
+assert.equal(repeatDepartureResult.alreadyConfirmed, true)
 
 const stateAfterDeparture = store.readOperationsStore()
 const departedOrder = stateAfterDeparture.orderRequests.find(o => o.eventId === testProjectId)

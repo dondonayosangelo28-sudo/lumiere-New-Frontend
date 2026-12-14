@@ -3,14 +3,12 @@ import {
   ArrowLeft,
   PackageCheck,
   Plus,
-  Truck,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
 import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
 import {
   advanceDispatchBatchStage,
   cancelDispatchBatch,
-  confirmOutboundDeparture,
   createDispatchBatch,
   getEventDispatchBatchBalances,
   getEventManifestLines,
@@ -139,15 +137,8 @@ export default function DispatchReturnsModule({
     setSelectedEventId(initialEventId)
     setWorkspaceBatchId(null)
     setCreateBatchDir(null)
-    setConfirmDepartureOpen(false)
     setReconcileReturnsOpen(false)
   }, [initialEventId, navUpdatedAt])
-
-  // Outbound departure modal state
-  const [confirmDepartureOpen, setConfirmDepartureOpen] = useState(false)
-  const [vehiclePlate, setVehiclePlate] = useState("NGA-4821 (Lumière Box Truck 02)")
-  const [driverName, setDriverName] = useState("R. Santos")
-  const [departureNotes, setDepartureNotes] = useState("")
 
   // Return count reconciliation modal state
   const [reconcileReturnsOpen, setReconcileReturnsOpen] = useState(false)
@@ -299,7 +290,6 @@ export default function DispatchReturnsModule({
     }
     setWorkspaceBatchId(null)
     setCreateBatchDir(null)
-    setDepartureNotes("")
   }
 
   const order = state.orderRequests.find((candidate) => candidate.eventId === (embedded ? initialEventId : selectedEventId))
@@ -482,18 +472,6 @@ export default function DispatchReturnsModule({
               actions={!order.warehouseClosed && (
                 <>
                   {prepareManifestAction}
-                  {actor.role === "Warehouse Operations Manager" &&
-                    !order.outboundDeparture &&
-                    Boolean(order.loadingChecklist) && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        icon={Truck}
-                        onClick={() => setConfirmDepartureOpen(true)}
-                      >
-                        Confirm Departure
-                      </Button>
-                    )}
                   {actor.role === "Warehouse Operations Manager" &&
                     uncertainReturnLines.length > 0 && (
                       <Button
@@ -731,66 +709,6 @@ export default function DispatchReturnsModule({
             </div>
           </>
         )}
-      </Modal>
-
-      {/* Confirm Outbound Departure Modal */}
-      <Modal
-        open={confirmDepartureOpen}
-        onClose={() => setConfirmDepartureOpen(false)}
-        title={`Confirm Outbound Departure — ${order.eventTitle}`}
-        panelClassName="max-w-lg"
-      >
-        <div className="space-y-3 text-xs">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Vehicle Plate / Truck ID">
-              <Input
-                value={vehiclePlate}
-                onChange={(e) => setVehiclePlate(e.target.value)}
-                placeholder="Vehicle plate / truck ID"
-              />
-            </Field>
-            <Field label="Driver Name">
-              <Input
-                value={driverName}
-                onChange={(e) => setDriverName(e.target.value)}
-                placeholder="Driver name"
-              />
-            </Field>
-          </div>
-          <Field label="Gate Clearance Remarks">
-            <Input
-              value={departureNotes}
-              onChange={(e) => setDepartureNotes(e.target.value)}
-              placeholder="Outbound gate clearance remarks…"
-            />
-          </Field>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setConfirmDepartureOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              icon={Truck}
-              onClick={() => {
-                const res = confirmOutboundDeparture(actor, order.eventId, {
-                  vehiclePlate,
-                  driverName,
-                  notes: departureNotes,
-                })
-                notifyMutationResult(
-                  notify,
-                  res,
-                  res.ok && res.alreadyConfirmed
-                    ? `Outbound departure for ${order.eventTitle} was already confirmed.`
-                    : `Confirmed outbound vehicle departure for ${order.eventTitle}.`,
-                )
-                if (res.ok) setConfirmDepartureOpen(false)
-              }}
-            >
-              Confirm Departure
-            </Button>
-          </div>
-        </div>
       </Modal>
 
       {/* Return Count Reconciliation Modal */}

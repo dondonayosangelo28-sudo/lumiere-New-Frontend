@@ -512,13 +512,28 @@ const loadChecklistRes = store.submitFinalLoadingChecklist(
 )
 assert.equal(loadChecklistRes.ok, true)
 
-// Warehouse confirms outbound departure -> loaded quantities lock for Ground Crew
-const depRes = store.confirmOutboundDeparture(warehouseActor, evt.eventId, {
+// Other crew member and Warehouse cannot confirm outbound departure; designated Team Lead confirms -> loaded quantities lock
+const otherCrewDep = store.confirmOutboundDeparture(alexActor, evt.eventId, {
+  vehiclePlate: "ABC-1234",
+  driverName: "Marco Santos",
+  notes: "Unauthorized crew attempt.",
+})
+assert.equal(otherCrewDep.ok, false)
+
+const depRes = store.confirmOutboundDeparture(jordanActor, evt.eventId, {
   vehiclePlate: "ABC-1234",
   driverName: "Marco Santos",
   notes: "Departed warehouse on schedule.",
 })
 assert.equal(depRes.ok, true)
+
+const repeatDepRes = store.confirmOutboundDeparture(jordanActor, evt.eventId, {
+  vehiclePlate: "ABC-1234",
+  driverName: "Marco Santos",
+  notes: "Repeat submission.",
+})
+assert.equal(repeatDepRes.ok, true)
+assert.equal(repeatDepRes.alreadyConfirmed, true)
 const postDepLoadEdit = store.updateManifestLoadedQuantity(
   evt.eventId,
   firstLine.sourceId,

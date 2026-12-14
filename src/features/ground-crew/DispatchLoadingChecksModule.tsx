@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react"
-import { ClipboardCheck, ShieldAlert } from "lucide-react"
+import { ClipboardCheck, ShieldAlert, Truck } from "lucide-react"
 import { Badge, Button, Card, Input, PageHeader } from "../../components/ui/ui"
 import { fmtStamp } from "../event-manager/shared"
 import {
+  confirmOutboundDeparture,
   getEventManifestLines,
   setOperationsNavigationContext,
   submitFinalLoadingChecklist,
@@ -40,6 +41,9 @@ export default function DispatchLoadingChecksModule({
         : relevantOrders[0]?.eventId) || "",
   )
   const [checklistNotes, setChecklistNotes] = useState("")
+  const [vehiclePlate, setVehiclePlate] = useState("")
+  const [driverName, setDriverName] = useState("")
+  const [departureNotes, setDepartureNotes] = useState("")
 
   useEffect(() => {
     if (initialEventId && relevantOrders.some((o) => o.eventId === initialEventId)) {
@@ -187,7 +191,7 @@ export default function DispatchLoadingChecksModule({
                   Departed Warehouse {fmtStamp(order.outboundDeparture.confirmedAt)}
                 </Badge>
               ) : (
-                <Badge tone="warning">Awaiting Warehouse Departure</Badge>
+                <Badge tone="warning">Awaiting Outbound Departure</Badge>
               )}
               {order.loadingChecklist && (
                 <Badge tone="success">
@@ -215,7 +219,7 @@ export default function DispatchLoadingChecksModule({
                 notifyMutationResult(
                   notify,
                   res,
-                  "Final Loading Checklist submitted! Vehicle is now cleared for Warehouse outbound departure.",
+                  "Final Loading Checklist submitted! Confirm outbound departure below when ready to leave.",
                 )
               }}
             >
@@ -228,6 +232,89 @@ export default function DispatchLoadingChecksModule({
               </span>
             )}
           </div>
+        </div>
+
+        {/* Team Lead Outbound Departure Confirmation */}
+        <div className="border-t border-line pt-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-bold text-foreground">
+                Confirm outbound departure
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                Only the designated Team Lead can confirm departure after submitting the final
+                loading checklist and passing verification checks.
+              </p>
+            </div>
+            {order.outboundDeparture && (
+              <Badge tone="success">
+                Confirmed by {order.outboundDeparture.confirmedByName} at{" "}
+                {fmtStamp(order.outboundDeparture.confirmedAt)}
+              </Badge>
+            )}
+          </div>
+
+          {order.outboundDeparture ? (
+            <div className="rounded-xl border border-line bg-elev/20 p-3.5 text-xs text-muted-foreground space-y-1">
+              <div>
+                Vehicle:{" "}
+                <strong className="text-foreground">
+                  {order.outboundDeparture.vehiclePlate || "Not specified"}
+                </strong>{" "}
+                · Driver:{" "}
+                <strong className="text-foreground">
+                  {order.outboundDeparture.driverName || "Not specified"}
+                </strong>
+              </div>
+              {order.outboundDeparture.notes && (
+                <div>Notes: “{order.outboundDeparture.notes}”</div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  value={vehiclePlate}
+                  disabled={Boolean(order.warehouseClosed)}
+                  onChange={(e) => setVehiclePlate(e.target.value)}
+                  placeholder="Vehicle plate / truck ID"
+                />
+                <Input
+                  value={driverName}
+                  disabled={Boolean(order.warehouseClosed)}
+                  onChange={(e) => setDriverName(e.target.value)}
+                  placeholder="Driver name"
+                />
+              </div>
+              <Input
+                value={departureNotes}
+                disabled={Boolean(order.warehouseClosed)}
+                onChange={(e) => setDepartureNotes(e.target.value)}
+                placeholder="Outbound departure notes (optional)"
+              />
+              <Button
+                type="button"
+                icon={Truck}
+                disabled={Boolean(order.warehouseClosed)}
+                onClick={() => {
+                  const res = confirmOutboundDeparture(actor, order.eventId, {
+                    vehiclePlate,
+                    driverName,
+                    notes: departureNotes,
+                  })
+                  notifyMutationResult(
+                    notify,
+                    res,
+                    res.ok && res.alreadyConfirmed
+                      ? "Outbound departure was already confirmed."
+                      : "Outbound departure confirmed.",
+                  )
+                }}
+              >
+                Confirm Outbound Departure (Team Lead)
+              </Button>
+            </div>
+          )}
         </div>
       </Card>
     </div>

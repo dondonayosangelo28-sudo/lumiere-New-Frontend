@@ -683,12 +683,20 @@ for (const l of manifestAfterLoad) {
   assert.equal(l.returnCounted, false, "Loading checklist must leave items as Not counted yet")
 }
 
-// Non-Warehouse actor cannot confirm outbound departure
+// Non-Team-Lead crew member and Warehouse Operations Manager cannot confirm outbound departure
 assert.equal(
-  store.confirmOutboundDeparture(jordanActor, p4EventId, {
+  store.confirmOutboundDeparture(alexActor, p4EventId, {
     vehiclePlate: "ABC-908",
     driverName: "D. Lim",
-    notes: "Unauthorized actor",
+    notes: "Other crew member",
+  }).ok,
+  false,
+)
+assert.equal(
+  store.confirmOutboundDeparture(warehouseActor, p4EventId, {
+    vehiclePlate: "ABC-908",
+    driverName: "D. Lim",
+    notes: "Warehouse manager",
   }).ok,
   false,
 )
@@ -698,7 +706,7 @@ const dispatchedBefore = invBeforeDeparture.dispatchedStock
 const allocatedBefore = invBeforeDeparture.allocatedStock
 
 assert.equal(
-  store.confirmOutboundDeparture(warehouseActor, p4EventId, {
+  store.confirmOutboundDeparture(jordanActor, p4EventId, {
     vehiclePlate: "ABC-908",
     driverName: "D. Lim",
     notes: "Departed at 14:00",
@@ -709,8 +717,8 @@ const invAfterFirstDeparture = store.readOperationsStore().inventory.find((i) =>
 assert.equal(invAfterFirstDeparture.dispatchedStock, dispatchedBefore + 10)
 assert.equal(invAfterFirstDeparture.allocatedStock, allocatedBefore - 10)
 
-// Repeated departure confirmation must be idempotent without re-updating inventory
-const repeatDeparture = store.confirmOutboundDeparture(warehouseActor, p4EventId, {
+// Repeated departure confirmation by Team Lead must be idempotent without re-updating inventory
+const repeatDeparture = store.confirmOutboundDeparture(jordanActor, p4EventId, {
   vehiclePlate: "ABC-908",
   driverName: "D. Lim",
   notes: "Retry click",

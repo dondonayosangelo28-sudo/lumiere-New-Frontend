@@ -196,9 +196,9 @@ export function submitFinalLoadingChecklist(
 }
 
 /**
- * D03 & Scenario 3 — Warehouse Operations Manager confirms Outbound Departure:
- * - Authorized ONLY for Warehouse Operations Manager.
- * - Enforces Loading Checklist, non-empty manifest, full loaded quantities, and legacy migration-review gates.
+ * D03 & Scenario 3 — Event Team Lead confirms Outbound Departure:
+ * - Authorized ONLY for the designated Event Team Lead.
+ * - Enforces Loading Checklist, non-empty manifest, full loaded quantities, and verification gates.
  * - Idempotent: repeated confirmations preserve the existing departure confirmation and never re-decrement allocated
  *   stock or re-increment dispatched stock.
  */
@@ -209,18 +209,18 @@ export function confirmOutboundDeparture(
 ):
   | { ok: true; alreadyConfirmed?: boolean }
   | { ok: false; error: string } {
-  if (actor.role !== "Warehouse Operations Manager") {
-    return {
-      ok: false,
-      error: "Only the Warehouse Operations Manager can confirm outbound vehicle departure.",
-    }
-  }
-
   let eventLabel = eventId
   const res = mutateOperationsStore((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
+
+    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+      return {
+        ok: false,
+        error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) can confirm outbound departure for this event.`,
+      }
+    }
 
     if (order.outboundDeparture) {
       return { ok: true, alreadyConfirmed: true }
@@ -329,7 +329,7 @@ export function confirmOutboundDeparture(
   if (res.ok && !res.alreadyConfirmed) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Warehouse Operations Manager",
+      fallbackRole: "Ground Crew",
       action: "Dispatch batch stage updated",
       target: { type: "order", id: eventId, label: eventLabel },
       description: `Confirmed outbound departure for ${eventLabel}.`,
@@ -1310,7 +1310,7 @@ export function advanceDispatchBatchStage(
   if (res.ok) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Warehouse Operations Manager",
+      fallbackRole: "Ground Crew",
       action: "Dispatch batch stage updated",
       target: { type: "dispatch", id: payload.batchId, label: batchLabel },
       description: `Moved dispatch batch ${batchLabel} from ${prevStage} to ${payload.nextStage}.`,
