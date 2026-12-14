@@ -238,6 +238,40 @@ export function validateWarehouseInventoryItemInput(
   }
 }
 
+export function addWarehouseInventoryCategory(
+  rawName: string,
+  defaultCategories: string[] = [],
+): { ok: true; category: string } | { ok: false; error: string } {
+  const trimmed = rawName.trim()
+  if (!trimmed) {
+    return { ok: false, error: "Enter a category name." }
+  }
+
+  try {
+    return mutateOperationsStore((draft) => {
+      const normalized = trimmed.toLowerCase()
+      const existing = [
+        ...defaultCategories,
+        ...(draft.customInventoryCategories ?? []),
+        ...draft.inventory.map((item) => item.category),
+      ]
+      if (existing.some((cat) => cat.trim().toLowerCase() === normalized)) {
+        return { ok: false as const, error: "That category already exists." }
+      }
+      draft.customInventoryCategories = [
+        ...(draft.customInventoryCategories ?? []),
+        trimmed,
+      ]
+      return { ok: true as const, category: trimmed }
+    })
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not save category.",
+    }
+  }
+}
+
 export function createWarehouseInventoryItem(
   payload: WarehouseInventoryItemInput,
 ):

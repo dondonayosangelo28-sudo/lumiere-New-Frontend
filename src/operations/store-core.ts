@@ -238,6 +238,11 @@ export function migrateOperationsStore(
     crewNotificationDeliveries: Array.isArray(rawState.crewNotificationDeliveries)
       ? rawState.crewNotificationDeliveries
       : undefined,
+    customInventoryCategories: Array.isArray(rawState.customInventoryCategories)
+      ? rawState.customInventoryCategories.filter(
+          (c): c is string => typeof c === "string" && c.trim().length > 0,
+        )
+      : [],
     inventory: Array.isArray(rawState.inventory) ? rawState.inventory : [],
     orderRequests: Array.isArray(rawState.orderRequests)
       ? rawState.orderRequests

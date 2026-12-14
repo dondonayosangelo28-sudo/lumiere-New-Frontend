@@ -40,6 +40,7 @@ import {
   textareaCls,
 } from "../../event-manager/shared"
 import {
+  addWarehouseInventoryCategory,
   createAcquisitionOrder,
   createWarehouseInventoryItem,
   deleteWarehouseInventoryItem,
@@ -54,6 +55,8 @@ import {
 } from "../../../operations/store"
 import { useNotify } from "../warehouse-shared"
 import AssetDetailsModal from "./AssetDetailsModal"
+
+const ADD_CATEGORY_OPTION = "__add_category__"
 
 const INVENTORY_CATEGORY_OPTIONS = [
   "Florals",
@@ -223,6 +226,9 @@ export default function AssetInventoryModule({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deleteError, setDeleteError] = useState("")
   const [deleting, setDeleting] = useState(false)
+  const [addingCategory, setAddingCategory] = useState(false)
+  const [newCategoryName, setNewCategoryName] = useState("")
+  const [newCategoryError, setNewCategoryError] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const supplierOptions = getVendorSelectOptions(
@@ -231,11 +237,17 @@ export default function AssetInventoryModule({
   )
   const categories = [
     "All",
-    ...Array.from(new Set(state.inventory.map((i) => i.category))),
+    ...Array.from(
+      new Set([
+        ...state.inventory.map((i) => i.category),
+        ...(state.customInventoryCategories ?? []),
+      ]),
+    ),
   ]
   const modalCategories = Array.from(
     new Set([
       ...INVENTORY_CATEGORY_OPTIONS,
+      ...(state.customInventoryCategories ?? []),
       ...state.inventory.map((i) => i.category),
     ]),
   )
@@ -308,6 +320,9 @@ export default function AssetInventoryModule({
     setSavedStudioSnapshot(null)
     setErrors({})
     setSubmitError("")
+    setAddingCategory(false)
+    setNewCategoryName("")
+    setNewCategoryError("")
     setAddModalOpen(true)
   }
 
@@ -339,6 +354,9 @@ export default function AssetInventoryModule({
     setSavedStudioSnapshot(null)
     setErrors({})
     setSubmitError("")
+    setAddingCategory(false)
+    setNewCategoryName("")
+    setNewCategoryError("")
     setAddModalOpen(true)
   }
 
@@ -346,6 +364,25 @@ export default function AssetInventoryModule({
     if (submittingRef.current || studioSession) return
     setAddModalOpen(false)
     setEditingAssetId(null)
+    setAddingCategory(false)
+    setNewCategoryName("")
+    setNewCategoryError("")
+  }
+
+  const handleSaveCategory = () => {
+    const res = addWarehouseInventoryCategory(
+      newCategoryName,
+      INVENTORY_CATEGORY_OPTIONS,
+    )
+    if (!res.ok) {
+      setNewCategoryError(res.error)
+      return
+    }
+    updateField("category", res.category)
+    setAddingCategory(false)
+    setNewCategoryName("")
+    setNewCategoryError("")
+    notify(`Added category "${res.category}".`)
   }
 
   const updateField = <K extends keyof NewItemDraft>(
@@ -822,7 +859,15 @@ export default function AssetInventoryModule({
                       aria-describedby={
                         errors.category ? "inv-err-category" : undefined
                       }
-                      onChange={(e) => updateField("category", e.target.value)}
+                      onChange={(e) => {
+                        if (e.target.value === ADD_CATEGORY_OPTION) {
+                          setAddingCategory(true)
+                          setNewCategoryName("")
+                          setNewCategoryError("")
+                          return
+                        }
+                        updateField("category", e.target.value)
+                      }}
                       className={cx(
                         fieldCls,
                         "appearance-none pr-9",
@@ -835,6 +880,7 @@ export default function AssetInventoryModule({
                           {cat}
                         </option>
                       ))}
+                      <option value={ADD_CATEGORY_OPTION}>+ Add category</option>
                     </Dropdown>
                     <ChevronDown
                       size={16}
@@ -843,6 +889,64 @@ export default function AssetInventoryModule({
                     />
                   </div>
                 </Field>
+                {addingCategory && (
+                  <div className="mt-2 space-y-1.5 rounded-lg border border-line bg-elev/30 p-2.5">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={newCategoryName}
+                        onChange={(e) => {
+                          setNewCategoryName(e.target.value)
+                          if (newCategoryError) setNewCategoryError("")
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            handleSaveCategory()
+                          } else if (e.key === "Escape") {
+                            e.preventDefault()
+                            setAddingCategory(false)
+                            setNewCategoryName("")
+                            setNewCategoryError("")
+                          }
+                        }}
+                        placeholder="New category name"
+                        aria-label="New category name"
+                        aria-invalid={!!newCategoryError || undefined}
+                        aria-describedby={
+                          newCategoryError ? "inv-err-new-category" : undefined
+                        }
+                        className={cx(
+                          "h-9! text-xs!",
+                          newCategoryError && "border-red-400",
+                        )}
+                        autoFocus
+                      />
+                      <Button
+                        type="button"
+                        onClick={handleSaveCategory}
+                        className="h-9 shrink-0 px-3 text-xs"
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setAddingCategory(false)
+                          setNewCategoryName("")
+                          setNewCategoryError("")
+                        }}
+                        className="h-9 shrink-0 px-3 text-xs"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                    <FieldError
+                      id="inv-err-new-category"
+                      text={newCategoryError}
+                    />
+                  </div>
+                )}
                 <FieldError id="inv-err-category" text={errors.category} />
               </div>
 

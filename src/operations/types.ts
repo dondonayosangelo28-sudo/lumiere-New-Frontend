@@ -967,6 +967,7 @@ export type OperationsStoreState = {
   cancelledEvents?: CancelledEventAuditRecord[]
   leaveLetters?: LeaveLetterRecord[]
   crewNotificationDeliveries?: CrewNotificationDeliveryRecord[]
+  customInventoryCategories?: string[]
   inventory: WarehouseInventoryItem[]
   orderRequests: WarehouseOrderRequest[]
   fabricationJobs: FabricationJob[]
