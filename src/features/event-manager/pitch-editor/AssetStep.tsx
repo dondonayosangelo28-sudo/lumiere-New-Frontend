@@ -126,6 +126,11 @@ export function AssetStep({
   const warehouseOrder = savedId
     ? opsState.orderRequests.find((o) => o.eventId === savedId)
     : undefined
+  const fabricationStatus = new Map(
+    opsState.fabricationJobs
+      .filter((job) => job.eventId === warehouseOrder?.eventId)
+      .map((job) => [job.customItemId, job.status]),
+  )
   const customItems = brief.customItems ?? []
   const setCustomItems = (next: CustomItemRequirement[]) => update({ customItems: next })
   const [newCustomOpen, setNewCustomOpen] = useState(false)
@@ -283,7 +288,9 @@ export function AssetStep({
           <StepHead
             eyebrow="03 / The practical magic"
             title="The pieces behind the picture."
-            description="Read-only availability previews. Stock is reserved only after client approval."
+            description={warehouseOrder
+              ? "See what Warehouse allocated after approval and what still needs to be sourced."
+              : "Preview stock availability. Approval automatically allocates available stock."}
           />
           {!datesKnown && (
             <p className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground">
@@ -324,11 +331,11 @@ export function AssetStep({
             </div>
           )}
 
-          <div className="em-req" role="table" aria-label="Asset requirements and sample stock availability">
+          <div className="em-req" role="table" aria-label="Asset requirements and stock availability">
             <div className="em-req-head" role="row">
               <span role="columnheader">Asset</span>
               <span role="columnheader">{readOnly ? "Approved requested" : "Requested"}</span>
-              <span role="columnheader">Available</span>
+              <span role="columnheader">{warehouseOrder ? "Allocated" : "Available"}</span>
               <span role="columnheader">Deficit</span>
               <span role="columnheader" className="sr-only">
                 Actions
@@ -348,10 +355,15 @@ export function AssetStep({
                 const av = avail.find((x) => x.assetId === a.id)
                 const whLine = warehouseOrder?.stockLines.find((s) => s.assetId === a.id)
                 const approvedQty = whLine?.approvedRequestedQty ?? r.quantity
-                const warning = av ? stockWarning(a.id, r.quantity, av.available) : null
-                const short = av && r.quantity > av.available ? r.quantity - av.available : 0
+                const warning = !warehouseOrder && av ? stockWarning(a.id, r.quantity, av.available) : null
+                const short = warehouseOrder
+                  ? whLine?.deficitQty ?? 0
+                  : av ? Math.max(0, r.quantity - av.available) : 0
+                const awaitingAllocation = Boolean(
+                  warehouseOrder && !short && (whLine?.allocatedQty ?? 0) < approvedQty,
+                )
                 const confirmedRequest =
-                  !!av &&
+                  !warehouseOrder && !!av &&
                   !!warning &&
                   r.stockConfirmation === stockConfirmationKey(brief, a.id, r.quantity, av.available)
                 return (
@@ -368,8 +380,7 @@ export function AssetStep({
                           {a.name}
                         </span>
                         <span className="block text-[12px] text-muted-foreground tabular-nums">
-                          {a.category} · {a.stock} in stock
-                          {readOnly && whLine ? ` · Warehouse allocated: ${whLine.allocatedQty}/${approvedQty}` : ""}
+                          {a.category}{!warehouseOrder && ` · ${a.stock} in stock`}
                         </span>
                         {!!r.boardQuantity && <span className="block text-xs text-muted-foreground">{r.boardQuantity} used on mood board</span>}
                       </span>
@@ -395,15 +406,17 @@ export function AssetStep({
                     </span>
                     <span role="cell" className="tabular-nums">
                       <span className="em-req-label" aria-hidden>
-                        Available{" "}
+                        {warehouseOrder ? "Allocated" : "Available"}{" "}
                       </span>
-                      {av ? av.available : "—"}
+                      {warehouseOrder ? whLine?.allocatedQty ?? 0 : av?.available ?? "—"}
                     </span>
                     <span role="cell" className="em-req-deficit">
                       <span className="em-req-label" aria-hidden>
                         Deficit{" "}
                       </span>
-                      {short ? (
+                      {awaitingAllocation ? (
+                        <Badge tone="neutral">Awaiting allocation</Badge>
+                      ) : short ? (
                         <>
                           <Badge tone="danger">Short by {short}</Badge>
                           {confirmedRequest ? (
@@ -769,6 +782,9 @@ export function AssetStep({
                             <Badge tone="info">
                               {readOnly ? `Approved qty: ${ci.quantity}` : `Qty: ${ci.quantity}`}
                             </Badge>
+                            {fabricationStatus.has(ci.id) && (
+                              <Badge tone="neutral">{fabricationStatus.get(ci.id)}</Badge>
+                            )}
                           </div>
                           <div className="mt-1.5 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
                             <span>
@@ -823,7 +839,7 @@ export function AssetStep({
           <StepHead
             eyebrow="The extras"
             title="Rentals & technical services"
-            description="Record rental suppliers, requested quantities, and view Warehouse supplier confirmation status."
+            description="Record rental suppliers, requested quantities, and notes for this event."
           />
           {!readOnly && (
             <>

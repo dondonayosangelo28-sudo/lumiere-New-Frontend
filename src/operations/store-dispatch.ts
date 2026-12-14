@@ -1,6 +1,6 @@
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
-import { getEventManifestLines, getTripItemDamageSummary, mutateOperationsStore, type OpsActor } from "./store-core"
+import { getEventManifestLines, getStockLinePlannedLoadQty, getTripItemDamageSummary, mutateOperationsStore, type OpsActor } from "./store-core"
 import type {
   DispatchBatchDirection,
   DispatchBatchItem,
@@ -84,7 +84,8 @@ export function updateManifestLoadedQuantity(
     }
     if (!line) return { ok: false, error: "Manifest line item not found." }
 
-    const planned = line.releasedForLoadQty > 0 ? line.releasedForLoadQty : line.allocatedQty
+    const planned = getStockLinePlannedLoadQty(line)
+    if (planned <= 0) return { ok: false, error: "Warehouse has not released this item for loading." }
     const clamped = Math.max(0, Math.min(planned, loadedQty))
     line.loadedQty = clamped
     line.loadingVerified = clamped === planned
@@ -92,7 +93,7 @@ export function updateManifestLoadedQuantity(
 
     // If any line now has a shortfall, invalidate any premature loadingChecklist clearance
     const anyShortfall = order.stockLines.some((s) => {
-      const p = s.releasedForLoadQty > 0 ? s.releasedForLoadQty : s.allocatedQty
+      const p = getStockLinePlannedLoadQty(s)
       return p > 0 && s.loadedQty < p
     })
     if (anyShortfall) {
@@ -145,6 +146,10 @@ export function submitFinalLoadingChecklist(
         ok: false,
         error: `LOADING SIGN-OFF BLOCKED: Warehouse must review and resolve legacy verification evidence before new loading sign-off can proceed for: ${detail}.`,
       }
+    }
+
+    if (order.stockLines.some((line) => line.requiresWarehouseRelease && line.allocatedQty > line.releasedForLoadQty)) {
+      return { ok: false, error: "Warehouse must release the remaining allocated stock before loading sign-off." }
     }
 
     const shortfalls = lines.filter((l) => l.loadedQty < l.plannedQty)
@@ -244,6 +249,10 @@ export function confirmOutboundDeparture(
         ok: false,
         error: `DISPATCH BLOCKED: Warehouse must resolve legacy verification review before outbound departure can be confirmed for: ${detail}.`,
       }
+    }
+
+    if (order.stockLines.some((line) => line.requiresWarehouseRelease && line.allocatedQty > line.releasedForLoadQty)) {
+      return { ok: false, error: "Warehouse must release the remaining allocated stock before departure." }
     }
 
     const shortfalls = lines.filter((l) => l.loadedQty < l.plannedQty)

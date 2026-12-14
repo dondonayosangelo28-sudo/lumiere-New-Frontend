@@ -8,8 +8,57 @@ import type {
   StockAllocationLine,
   WarehouseOrderRequest,
 } from "./types"
-import { mutateOperationsStore } from "./store-core"
+import { mutateOperationsStore, type OpsActor } from "./store-core"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+
+function reserveApprovedStock(
+  draft: OperationsStoreState,
+  order: WarehouseOrderRequest,
+  line: StockAllocationLine,
+) {
+  const inventory = draft.inventory.find((item) => item.assetId === line.assetId)
+  const previous = line.allocatedQty
+  const available = inventory ? Math.max(0, inventory.availableStock) : 0
+  const requested = Math.max(0, line.approvedRequestedQty)
+  line.allocatedQty = Math.min(requested, previous + available)
+  line.deficitQty = requested - line.allocatedQty
+  line.requiresWarehouseRelease = true
+
+  if (inventory) {
+    const nextAllocated = Math.max(0, inventory.allocatedStock + line.allocatedQty - previous)
+    inventory.availableStock = Math.max(0, available - (nextAllocated - inventory.allocatedStock))
+    inventory.allocatedStock = nextAllocated
+  }
+
+  const deficit = draft.deficitQueue.find((entry) =>
+    entry.eventId === order.eventId && entry.assetId === line.assetId && entry.status !== "Fulfilled",
+  )
+  if (deficit) {
+    deficit.requiredQty = line.approvedRequestedQty
+    deficit.shortageQty = line.deficitQty
+    deficit.initialShortageQty = Math.max(deficit.initialShortageQty ?? 0, line.deficitQty)
+    if (line.deficitQty === 0) {
+      deficit.status = "Fulfilled"
+      deficit.resolvedAt = new Date().toISOString()
+    }
+  } else if (line.deficitQty > 0) {
+    draft.deficitQueue.unshift({
+      id: `DEF-${encodeURIComponent(order.eventId)}-${encodeURIComponent(line.assetId)}-${Date.now()}`,
+      eventId: order.eventId,
+      eventTitle: order.eventTitle,
+      assetId: line.assetId,
+      assetCode: line.assetCode,
+      assetName: line.name,
+      category: line.category,
+      requiredQty: line.approvedRequestedQty,
+      shortageQty: line.deficitQty,
+      initialShortageQty: line.deficitQty,
+      urgency: line.deficitQty >= 10 ? "High" : "Standard",
+      status: "Open",
+      createdAt: new Date().toISOString(),
+    })
+  }
+}
 
 /**
  * D01 & D02 & Scenario 9:
@@ -90,8 +139,12 @@ export function publishApprovedEventToWarehouse(
       existingOrder.customSpecs = customSpecs
       existingOrder.rentals = mapRentals(existingOrder.rentals)
 
-      // Sync any new stock lines without duplicating existing allocations
-      for (const req of brief.requirements) {
+      // Keep the quantities used by an active loading or dispatch plan intact.
+      const canReviseAllocations = !existingOrder.warehouseClosed &&
+        !existingOrder.outboundDeparture && !existingOrder.manifestPrepared &&
+        !existingOrder.loadingChecklist && !(existingOrder.dispatchBatches?.length) &&
+        !existingOrder.stockLines.some((line) => line.loadedQty > 0 || line.releasedForLoadQty > 0)
+      for (const req of canReviseAllocations ? brief.requirements : []) {
         const cat = catalogAssets.find((a) => a.id === req.assetId)
         const inv = draft.inventory.find((i) => i.assetId === req.assetId)
         const existingLine = existingOrder.stockLines.find((s) => s.assetId === req.assetId)
@@ -113,6 +166,20 @@ export function publishApprovedEventToWarehouse(
             loadingVerified: false,
             returnedQty: 0,
           })
+        }
+      }
+      if (canReviseAllocations) {
+        const requestedAssets = new Set(brief.requirements.map((req) => req.assetId))
+        for (const line of existingOrder.stockLines) {
+          if (line.category === "Custom Fabrication" || requestedAssets.has(line.assetId)) continue
+          line.approvedRequestedQty = 0
+          reserveApprovedStock(draft, existingOrder, line)
+        }
+        existingOrder.stockLines = existingOrder.stockLines.filter((line) =>
+          line.category === "Custom Fabrication" || requestedAssets.has(line.assetId),
+        )
+        for (const line of existingOrder.stockLines) {
+          if (line.category !== "Custom Fabrication") reserveApprovedStock(draft, existingOrder, line)
         }
       }
 
@@ -234,6 +301,9 @@ export function publishApprovedEventToWarehouse(
     }
 
     draft.orderRequests.unshift(newOrder)
+    for (const line of stockLines) {
+      if (line.category !== "Custom Fabrication") reserveApprovedStock(draft, newOrder, line)
+    }
 
     // Create linked production jobs for any custom items (start Unassigned without auto demo crew)
     for (const spec of customSpecs) {
@@ -428,6 +498,44 @@ export function allocateAllStockForEvent(eventId: string): { allocatedLines: num
     order.manifestPreparedAt = new Date().toISOString()
     order.manifestPreparedBy = "Warehouse Operations Manager"
     return { allocatedLines, deficitsCreated }
+  })
+}
+
+export function getStockLinesPendingRelease(order: WarehouseOrderRequest) {
+  return order.stockLines.filter((line) =>
+    line.category !== "Custom Fabrication" &&
+    (line.allocatedQty > line.releasedForLoadQty ||
+      (!line.requiresWarehouseRelease && !order.manifestPrepared && line.approvedRequestedQty > 0)),
+  )
+}
+
+export function prepareStockManifest(
+  actor: OpsActor,
+  eventId: string,
+): { ok: true } | { ok: false; error: string } {
+  if (actor.role !== "Warehouse Operations Manager") {
+    return { ok: false, error: "Only Warehouse can release stock for loading." }
+  }
+  return mutateOperationsStore((draft) => {
+    const order = draft.orderRequests.find((item) => item.eventId === eventId)
+    if (!order || order.warehouseClosed || order.outboundDeparture ||
+      order.dispatchBatches?.some((batch) => batch.departedAt)) {
+      return { ok: false, error: "This event can no longer release stock for loading." }
+    }
+    const pending = getStockLinesPendingRelease(order)
+    if (pending.length === 0) return { ok: true }
+    for (const line of pending) {
+      // Older approved orders may still be awaiting their first allocation.
+      if (!line.requiresWarehouseRelease && !order.manifestPrepared && line.releasedForLoadQty === 0) {
+        reserveApprovedStock(draft, order, line)
+      }
+      line.releasedForLoadQty = line.allocatedQty
+    }
+    order.loadingChecklist = undefined
+    order.manifestPrepared = true
+    order.manifestPreparedAt = new Date().toISOString()
+    order.manifestPreparedBy = actor.name
+    return { ok: true }
   })
 }
 

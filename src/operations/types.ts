@@ -295,6 +295,7 @@ export type StockAllocationLine = {
   deficitQty: number
   /** Quantity released onto Dispatch Manifest */
   releasedForLoadQty: number
+  requiresWarehouseRelease?: boolean
   /** Quantity physically counted by Ground Crew during Dispatch Loading */
   loadedQty: number
   /** Quantity already transferred from allocatedStock to dispatchedStock */

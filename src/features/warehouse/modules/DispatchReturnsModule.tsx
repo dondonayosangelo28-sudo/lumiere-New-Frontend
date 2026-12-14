@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  PackageCheck,
   Plus,
   ShieldAlert,
   Truck,
@@ -19,12 +20,13 @@ import {
   getEventDispatchBatchBalances,
   getEventManifestLines,
   getOperationsPersistenceWarning,
+  getStockLinesPendingRelease,
   isBatchOutboundInTransit,
   isBatchReturnInTransit,
   isBatchReturnPhase,
   OPERATIONS_PERSISTENCE_WARNING_TEXT,
+  prepareStockManifest,
   reconcileLegacyReturnManually,
-  resolveRentalDiscrepancy,
   retryPersistOperationsStore,
   setOperationsNavigationContext,
   setWarehouseSelectedEventId,
@@ -37,10 +39,9 @@ import {
 import type {
   DispatchBatchDirection,
   DispatchBatchRecord,
-  IssueResolutionType,
 } from "../../../operations/types"
 import { deriveAssetUsageHistoryFromStore } from "./asset-history"
-import { RESOLUTION_OPTIONS, notifyMutationResult, useNotify } from "../warehouse-shared"
+import { notifyMutationResult, useNotify } from "../warehouse-shared"
 
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import DispatchWorkspace, { DispatchDirectory, parseManilaDateTime, type DispatchSelection } from "./DispatchWorkspace"
@@ -166,11 +167,9 @@ export default function DispatchReturnsModule({
   const [driverName, setDriverName] = useState("R. Santos")
   const [departureNotes, setDepartureNotes] = useState("")
 
-  // Returns, rental discrepancy, & closeout state
+  // Return closeout notes
   const [closeoutNotes, setCloseoutNotes] = useState("")
-  const [resDrafts, setResDrafts] = useState<
-    Record<string, { type: IssueResolutionType; notes: string }>
-  >({})
+
   const [legacyReconDrafts, setLegacyReconDrafts] = useState<
     Record<string, { qty: string; reason: string }>
   >({})
@@ -304,7 +303,6 @@ export default function DispatchReturnsModule({
     setCreateBatchDir(null)
     setDepartureNotes("")
     setCloseoutNotes("")
-    setResDrafts({})
   }
 
   const order = state.orderRequests.find((candidate) => candidate.eventId === (embedded ? initialEventId : selectedEventId))
@@ -318,6 +316,22 @@ export default function DispatchReturnsModule({
   }
 
   const manifestLines = getEventManifestLines(state, order.eventId)
+  const prepareManifestAction = actor.role === "Warehouse Operations Manager" &&
+    !order.warehouseClosed && !order.outboundDeparture &&
+    !order.dispatchBatches?.some((batch) => batch.departedAt) &&
+    getStockLinesPendingRelease(order).length > 0 && (
+      <Button
+        type="button"
+        variant="outline"
+        icon={PackageCheck}
+        onClick={() => {
+          const result = prepareStockManifest(actor, order.eventId)
+          notifyMutationResult(notify, result, "Manifest updated.")
+        }}
+      >
+        Prepare Manifest
+      </Button>
+    )
   const totalPlanned = manifestLines.reduce((sum, l) => sum + l.plannedQty, 0)
   const totalLoaded = manifestLines.reduce((sum, l) => sum + l.loadedQty, 0)
   const outboundReturnLines = manifestLines.filter((l) => l.loadedQty > 0)
@@ -345,12 +359,6 @@ export default function DispatchReturnsModule({
     eventIncidents.find(
       (r) => r.resolutionStatus !== "Resolved" || r.needsWarehouseInventoryReconciliation,
     ) ?? eventIncidents[0]
-  const openRentalDiscCount = order.rentals.filter(
-    (r) =>
-      (r.venueReceipt?.hasDiscrepancy && r.venueReceipt.resolutionStatus !== "Resolved") ||
-      (r.supplierReturn?.hasDiscrepancy && r.supplierReturn.resolutionStatus !== "Resolved"),
-  ).length
-
   const dutyAssignments = order.eventAssignments ?? []
   const dutySchedules = order.eventSchedules ?? []
   const dutyContributions = order.eventContributions ?? []
@@ -813,23 +821,10 @@ export default function DispatchReturnsModule({
                     External Rental Delivery &amp; Venue Receipts ({order.rentals.length})
                   </h3>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    Supplier e-letter confirmations and direct-to-venue receipts recorded for{" "}
+                    Direct-to-venue receipts recorded for{" "}
                     {order.eventTitle}.
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  icon={ArrowRight}
-                  onClick={() =>
-                    onNavigate("module-events", {
-                      eventId: order.eventId,
-                      subView: "orders",
-                    })
-                  }
-                >
-                  Manage Rental E-Letters in Events
-                </Button>
               </div>
 
               {order.rentals.length === 0 ? (
@@ -990,8 +985,7 @@ export default function DispatchReturnsModule({
                   </h3>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Warehouse can close accountability only after Team Lead Return Checklist
-                    submission and documented resolution of every missing/damage report and rental
-                    discrepancy.
+                    submission, recorded rental handbacks, and documented resolution of missing or damaged warehouse assets.
                   </p>
                 </div>
                 <Badge tone={order.warehouseClosed ? "success" : "warning"}>
@@ -1214,11 +1208,11 @@ export default function DispatchReturnsModule({
                 </Button>
               </div>
 
-              {/* Rental Handbacks & Discrepancy Settlement */}
+              {/* Rental Handback Records */}
               {order.rentals.length > 0 && (
                 <div className="space-y-3 border-t border-line pt-4 text-xs">
                   <h4 className="text-sm font-bold text-foreground">
-                    External Rental Handback &amp; Reconciliation ({order.rentals.length})
+                    External Rental Handbacks ({order.rentals.length})
                   </h4>
                   {order.rentals.map((r) => {
                     const receiptDisc =
@@ -1227,11 +1221,6 @@ export default function DispatchReturnsModule({
                     const returnDisc =
                       r.supplierReturn?.hasDiscrepancy &&
                       r.supplierReturn.resolutionStatus !== "Resolved"
-                    const key = `rnt-dr-${r.id}`
-                    const draftRes = resDrafts[key] ?? {
-                      type: "Supplier Settled",
-                      notes: "",
-                    }
                     return (
                       <div
                         key={r.id}
@@ -1253,8 +1242,8 @@ export default function DispatchReturnsModule({
                             {!r.supplierReturn
                               ? "Awaiting Handback Check"
                               : receiptDisc || returnDisc
-                                ? "Unresolved Discrepancy"
-                                : "Rental Reconciled"}
+                                ? "Discrepancy Reported"
+                                : "Handback Recorded"}
                           </Badge>
                         </div>
                         <div className="text-muted-foreground">
@@ -1263,77 +1252,6 @@ export default function DispatchReturnsModule({
                             ? `${r.supplierReturn.handedBackQty} handed back, ${r.supplierReturn.missingQty} missing, ${r.supplierReturn.damagedQty} damaged (${r.supplierReturn.discrepancyNotes})`
                             : "Not yet recorded by Event Team Lead"}
                         </div>
-                        {(receiptDisc || returnDisc) && !order.warehouseClosed && (
-                          <div className="grid gap-2 sm:grid-cols-[190px_minmax(0,1fr)_auto] items-center border-t border-line pt-2.5">
-                            <select
-                              aria-label="Rental discrepancy resolution"
-                              className="h-9 rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                              value={draftRes.type}
-                              onChange={(e) =>
-                                setResDrafts({
-                                  ...resDrafts,
-                                  [key]: {
-                                    ...draftRes,
-                                    type: e.target.value as IssueResolutionType,
-                                  },
-                                })
-                              }
-                            >
-                              {RESOLUTION_OPTIONS.map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt}
-                                </option>
-                              ))}
-                            </select>
-                            <Input
-                              value={draftRes.notes}
-                              onChange={(e) =>
-                                setResDrafts({
-                                  ...resDrafts,
-                                  [key]: { ...draftRes, notes: e.target.value },
-                                })
-                              }
-                              placeholder="Document supplier settlement details…"
-                            />
-                            <Button
-                              type="button"
-                              onClick={() => {
-                                let latestRes: { ok: boolean; error?: string; savedToStorage?: boolean } = {
-                                  ok: true,
-                                }
-                                if (receiptDisc) {
-                                  latestRes = resolveRentalDiscrepancy(actor, {
-                                    eventId: order.eventId,
-                                    rentalId: r.id,
-                                    stage: "receipt",
-                                    resolutionType: draftRes.type,
-                                    resolutionNotes: draftRes.notes,
-                                  })
-                                  if (!latestRes.ok) {
-                                    notifyMutationResult(notify, latestRes, "")
-                                    return
-                                  }
-                                }
-                                if (returnDisc) {
-                                  latestRes = resolveRentalDiscrepancy(actor, {
-                                    eventId: order.eventId,
-                                    rentalId: r.id,
-                                    stage: "return",
-                                    resolutionType: draftRes.type,
-                                    resolutionNotes: draftRes.notes,
-                                  })
-                                }
-                                notifyMutationResult(
-                                  notify,
-                                  latestRes,
-                                  `Resolved rental discrepancy for ${r.vendorName}.`,
-                                )
-                              }}
-                            >
-                              Resolve Discrepancy
-                            </Button>
-                          </div>
-                        )}
                       </div>
                     )
                   })}
@@ -1354,9 +1272,6 @@ export default function DispatchReturnsModule({
                   </Badge>
                   <Badge tone={pendingReconCount === 0 ? "success" : "danger"}>
                     Pending Inventory Reconciliations: {pendingReconCount}
-                  </Badge>
-                  <Badge tone={openRentalDiscCount === 0 ? "success" : "danger"}>
-                    Open Rental Discrepancies: {openRentalDiscCount}
                   </Badge>
                 </div>
                 {pendingReconCount > 0 && !order.warehouseClosed && (
@@ -1434,7 +1349,10 @@ export default function DispatchReturnsModule({
                 </button>
               }
               actions={!order.warehouseClosed && (
-                <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
+                <>
+                  {prepareManifestAction}
+                  <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
+                </>
               )}
             />
           </div>
@@ -1464,12 +1382,13 @@ export default function DispatchReturnsModule({
                   {
                     key: "returns",
                     label: "Returns, Damage & Closeout",
-                    count: openEventIncidentsCount + openRentalDiscCount + pendingReconCount,
+                    count: openEventIncidentsCount + pendingReconCount,
                   },
                 ]}
               />
               {!order.warehouseClosed && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {prepareManifestAction}
                   <Button type="button" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>
                     New Outbound
                   </Button>

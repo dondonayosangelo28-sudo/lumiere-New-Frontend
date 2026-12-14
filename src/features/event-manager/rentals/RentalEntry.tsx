@@ -45,14 +45,6 @@ export default function RentalEntry({
             {contact ? ` · ${contact}` : ""}
             {bookingReference ? ` · Booking ref: ${bookingReference}` : ""}
           </div>
-          {readOnly && warehouseRental?.supplierAcceptance && (
-            <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-              <span>
-                Accepted via {warehouseRental.supplierAcceptance.evidenceType} (
-                {warehouseRental.supplierAcceptance.referenceOrUrl})
-              </span>
-            </div>
-          )}
         </div>
         {!readOnly && (
           <div className="flex shrink-0 items-center gap-2">

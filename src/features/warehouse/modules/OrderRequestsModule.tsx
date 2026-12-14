@@ -6,24 +6,19 @@ import {
   Box,
   Calendar,
   CalendarDays,
-  CheckCircle2,
-  ClipboardCheck,
-  FileCheck2,
   FileText,
   Hammer,
   Layers,
   MapPin,
-  PackageCheck,
   Palette,
   Search,
   ShieldCheck,
-  ShoppingCart,
   Truck,
   UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react"
-import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
+import { Badge, Button, Card, Input, PageHeader, cx } from "../../../components/ui/ui"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
   FALLBACK_COVER,
@@ -31,27 +26,15 @@ import {
   fmtStamp,
   pitchCover,
   registeredPitchTheme,
-  TabBar,
-  textareaCls,
   themeByName,
 } from "../../event-manager/shared"
 import { newBrief, type Brief, type Pin } from "../../event-manager/model"
 import MoodBoardCanvas from "../../event-manager/mood-board/MoodBoardCanvas"
 import { resolveOrderMoodBoardId } from "../../event-manager/mood-board/board-comments"
 import {
-  allocateAllStockForEvent,
-  allocateStockForOrderLine,
   calculateGuestBasedEventStaffing,
-  calculateJobEstimatedLaborHours,
-  closeWarehouseEventAccountability,
   computeWarehouseOverviewData,
-  confirmOutboundDeparture,
-  createAcquisitionOrder,
   getEventManifestLines,
-  recordRentalSupplierAcceptance,
-  resolveFieldIncidentReport,
-  resolveRentalDiscrepancy,
-  saveRentalELetterAndBookingRef,
   setOperationsNavigationContext,
   useOperationsStore,
   setWarehouseSelectedEventId,
@@ -59,11 +42,8 @@ import {
   type OpsActor,
 } from "../../../operations/store"
 import type {
-  IssueResolutionType,
-  RentalSupplierAcceptance,
   WarehouseOrderRequest,
 } from "../../../operations/types"
-import { useNotify, RESOLUTION_OPTIONS } from "../warehouse-shared"
 import CustomFabricationModule from "./CustomFabricationModule"
 import DamageMissingReportsModule from "./DamageMissingReportsModule"
 import DispatchReturnsModule from "./DispatchReturnsModule"
@@ -227,7 +207,6 @@ export default function OrderRequestsModule({
   actor,
   onNavigate,
   initialEventId,
-  initialSubTab,
 }: {
   actor: OpsActor
   onNavigate: (
@@ -235,19 +214,15 @@ export default function OrderRequestsModule({
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
   initialEventId?: string
-  initialSubTab?: "allocation" | "custom" | "rentals" | "reconciliation"
 }) {
   const state = useOperationsStore()
-  const notify = useNotify()
   const [selectedEventId, setSelectedEventId] = useState<string>(() => {
     if (initialEventId && state.orderRequests.some((o) => o.eventId === initialEventId)) {
       return initialEventId
     }
     return ""
   })
-  const [workspaceTab, setWorkspaceTab] = useState<EventWorkspaceTab>(() =>
-    initialSubTab ? "assets" : "overview",
-  )
+  const [workspaceTab, setWorkspaceTab] = useState<EventWorkspaceTab>("overview")
   const [embeddedJobId, setEmbeddedJobId] = useState<string | undefined>(undefined)
   const [embeddedReportId, setEmbeddedReportId] = useState<string | undefined>(undefined)
   const [embeddedDispatchSubView, setEmbeddedDispatchSubView] = useState<
@@ -255,10 +230,6 @@ export default function OrderRequestsModule({
   >(undefined)
   const [listQuery, setListQuery] = useState("")
   const [listStatusFilter, setListStatusFilter] = useState<string>("All")
-  const [subTab, setSubTab] = useState<"allocation" | "custom" | "rentals" | "reconciliation">(
-    () => initialSubTab ?? "allocation",
-  )
-
   useEffect(() => {
     if (initialEventId && state.orderRequests.some((o) => o.eventId === initialEventId)) {
       setSelectedEventId(initialEventId)
@@ -266,13 +237,6 @@ export default function OrderRequestsModule({
       setSelectedEventId("")
     }
   }, [initialEventId, state.orderRequests])
-
-  useEffect(() => {
-    if (initialSubTab) {
-      setSubTab(initialSubTab)
-      setWorkspaceTab("assets")
-    }
-  }, [initialSubTab])
 
   const overviewData = useMemo(() => computeWarehouseOverviewData(state), [state])
   const order = selectedEventId
@@ -290,29 +254,6 @@ export default function OrderRequestsModule({
     setBoardSelectedPinId(null)
     setBoardFullScreen(false)
   }, [order?.eventId])
-
-  // Dispatch outbound form state
-  const [vehiclePlate, setVehiclePlate] = useState("NGA-4821 (Lumière Box Truck 02)")
-  const [driverName, setDriverName] = useState("R. Santos")
-  const [departureNotes, setDepartureNotes] = useState("")
-
-  // Rental E-Letter & Confirmation state
-  const [activeRentalId, setActiveRentalId] = useState<string>("")
-  const [bookingRefInput, setBookingRefInput] = useState("")
-  const [deliveryLocInput, setDeliveryLocInput] = useState("")
-  const [deliveryArrInput, setDeliveryArrInput] = useState("")
-  const [returnArrInput, setReturnArrInput] = useState("")
-  const [directToVenueInput, setDirectToVenueInput] = useState(true)
-  const [acceptanceType, setAcceptanceType] =
-    useState<RentalSupplierAcceptance["evidenceType"]>("Accepted E-Letter")
-  const [acceptanceRef, setAcceptanceRef] = useState("")
-  const [acceptanceNotes, setAcceptanceNotes] = useState("")
-
-  // Closeout state
-  const [closeoutNotes, setCloseoutNotes] = useState("")
-  const [inlineResolutions, setInlineResolutions] = useState<
-    Record<string, { type: IssueResolutionType; notes: string }>
-  >({})
 
   if (state.orderRequests.length === 0) {
     return (
@@ -539,9 +480,9 @@ export default function OrderRequestsModule({
   }
 
   const manifestLines = getEventManifestLines(state, order.eventId)
-  const shortfalls = manifestLines.filter((l) => l.loadedQty < l.plannedQty)
   const eventIncidents = state.incidentReports.filter((r) => r.eventId === order.eventId)
   const eventFabJobs = state.fabricationJobs.filter((j) => j.eventId === order.eventId)
+  const stockAssets = order.stockLines.filter((line) => line.category !== "Custom Fabrication")
   const eventDeficits = state.deficitQueue.filter((d) => d.eventId === order.eventId)
   const guestStaffing = calculateGuestBasedEventStaffing(order.pax)
   const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
@@ -551,28 +492,6 @@ export default function OrderRequestsModule({
       : order.teamLeadEmail
         ? `${order.teamLeadName || order.teamLeadEmail} (Needs confirmation)`
         : "Not selected"
-
-  const openRentalEditor = (rentalId: string) => {
-    const r = order.rentals.find((x) => x.id === rentalId)
-    if (!r) return
-    setActiveRentalId(rentalId)
-    setBookingRefInput(r.bookingReference || "")
-    setDeliveryLocInput(r.eLetter?.deliveryLocation || `Direct-to-Venue — ${order.venue}`)
-    setDeliveryArrInput(
-      r.eLetter?.deliveryArrangements ||
-      `Supplier delivers directly to ${order.venue} before ingress; Ground Crew Team Lead verifies receipt at Venue Arrival.`,
-    )
-    setReturnArrInput(
-      r.eLetter?.returnArrangements ||
-      "Supplier pickup at venue post-event strike; Team Lead verifies handback count and condition.",
-    )
-    setDirectToVenueInput(r.directToVenue ?? true)
-    setAcceptanceRef(r.supplierAcceptance?.referenceOrUrl || `ACK-${r.bookingReference || "2026-01"}`)
-    setAcceptanceNotes(
-      r.supplierAcceptance?.notes ||
-      "Supplier signed and returned the rental e-letter confirming items, quantities, and direct-to-venue schedule.",
-    )
-  }
 
   const eventSummary = overviewData.eventSummaries.find(
     (s) => s.eventId === order.eventId,
@@ -615,7 +534,7 @@ export default function OrderRequestsModule({
       key: "assets",
       label: "Assets",
       icon: Box,
-      count: order.stockLines.length + order.customSpecs.length + order.rentals.length,
+      count: stockAssets.length + order.customSpecs.length + order.rentals.length,
     },
     { key: "crew", label: "Crew & Scheduling", icon: Users, count: activeRoster.length },
     { key: "production", label: "Production", icon: Hammer, count: eventFabJobs.length },
@@ -675,7 +594,6 @@ export default function OrderRequestsModule({
         return
       case "module-events":
         setWorkspaceTab("assets")
-        setSubTab("allocation")
         return
       default:
         onNavigate(route, ctx)
@@ -692,7 +610,6 @@ export default function OrderRequestsModule({
                 type="button"
                 onClick={() => {
                   setSelectedEventId("")
-                  setActiveRentalId("")
                   setWarehouseSelectedEventId("")
                   setOperationsNavigationContext({ eventId: undefined }, { merge: true })
                 }}
@@ -1026,1329 +943,135 @@ export default function OrderRequestsModule({
             )
           }
 
-          {/* TAB 3: ASSETS (Stock Allocation, Custom Assets, Rentals, Closeout) */}
           {
             workspaceTab === "assets" && (
-              <div className="space-y-6">
-                <Card className="p-4 sm:p-5">
-                  <TabBar
-                    label="Events fulfillment subviews"
-                    idPrefix="wh-order"
-                    value={subTab}
-                    onChange={setSubTab}
-                    tabs={[
-                      {
-                        key: "allocation",
-                        label: "Approved Stock & Event Deficits",
-                        count: order.stockLines.filter((s) => s.category !== "Custom Fabrication").length + eventDeficits.filter((d) => d.status !== "Fulfilled").length,
-                      },
-                      {
-                        key: "custom",
-                        label: "Approved Custom Assets",
-                        count: Math.max(order.customSpecs.length, eventFabJobs.length),
-                      },
-                      {
-                        key: "rentals",
-                        label: "External Rentals",
-                        count: order.rentals.length,
-                      },
-                      {
-                        key: "reconciliation",
-                        label: "Returns & Closeout",
-                        count: eventIncidents.filter((i) => i.resolutionStatus !== "Resolved").length,
-                      },
-                    ]}
-                  />
+              <div className="dashboard-surfaces space-y-6">
+                <Card className="p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-foreground">Stock Assets</h3>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Available stock is allocated at event approval. Shortages appear in Replenishment.
+                      </p>
+                    </div>
+                    {openEventDeficits.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => onNavigate("module-replenishment-deficits", { eventId: order.eventId })}
+                      >
+                        Open Replenishment
+                      </Button>
+                    )}
+                  </div>
+                  {stockAssets.length === 0 ? (
+                    <p className="mt-4 text-sm text-muted-foreground">No stock assets requested for this event.</p>
+                  ) : (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full min-w-[32rem] text-left text-sm">
+                        <thead className="border-b border-line text-xs text-muted-foreground">
+                          <tr>
+                            <th scope="col" className="py-3 pr-4 font-medium">Asset</th>
+                            <th scope="col" className="py-3 pr-4 font-medium">Approved requested</th>
+                            <th scope="col" className="py-3 pr-4 font-medium">Allocated</th>
+                            <th scope="col" className="py-3 font-medium">Deficit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {stockAssets.map((line) => (
+                            <tr key={line.assetId}>
+                              <th scope="row" className="py-3 pr-4 text-left font-medium">
+                                <div className="flex items-center gap-3">
+                                  <Visual src={line.image} label={line.name} icon={Box} className="size-10 shrink-0 rounded-md" />
+                                  <div>
+                                    <div>{line.name}</div>
+                                    <div className="text-xs font-normal text-muted-foreground">{line.assetCode} · {line.category}</div>
+                                  </div>
+                                </div>
+                              </th>
+                              <td className="py-3 pr-4 tabular-nums">{line.approvedRequestedQty} {line.unit}</td>
+                              <td className="py-3 pr-4 tabular-nums">{line.allocatedQty}</td>
+                              <td className="py-3">
+                                {line.deficitQty > 0 ? (
+                                  <Badge tone="danger">Short by {line.deficitQty}</Badge>
+                                ) : line.allocatedQty < line.approvedRequestedQty ? (
+                                  <Badge tone="neutral">Awaiting allocation</Badge>
+                                ) : (
+                                  <span className="text-muted-foreground">None</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </Card>
 
-                {/* SUBTAB 1: STOCK ALLOCATION & DISPATCH MANIFEST */}
-                {subTab === "allocation" && (
-                  <div className="space-y-6">
-                    <Card className="p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                          <h3 className="text-base font-bold text-foreground">
-                            Asset plan
-                          </h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Approved requested quantities, Warehouse allocated quantities, and Ground Crew
-                            actual loaded quantities are tracked distinctly. Shortages automatically sync to
-                            Deficit Queue.
-                          </p>
-                        </div>
-                        {!order.warehouseClosed && (
-                          <Button
-                            type="button"
-                            icon={PackageCheck}
-                            onClick={() => {
-                              const res = allocateAllStockForEvent(order.eventId)
-                              notify(
-                                `Allocated stock across ${res.allocatedLines} lines (${res.deficitsCreated} shortage entries queued) and prepared dispatch manifest.`,
-                              )
-                            }}
-                          >
-                            Allocate All Available Stock & Prepare Manifest
-                          </Button>
-                        )}
-                      </div>
-
-                      <div className="mt-4 overflow-x-auto">
-                        <table className="w-full text-left text-sm">
-                          <thead>
-                            <tr className="border-b border-line text-xs uppercase tracking-wider text-muted-foreground">
-                              <th className="py-3 pr-4">Asset</th>
-                              <th className="py-3 pr-4">Whse Available</th>
-                              <th className="py-3 pr-4">Approved Requested</th>
-                              <th className="py-3 pr-4">Allocated Qty</th>
-                              <th className="py-3 pr-4">Actual Loaded Qty</th>
-                              <th className="py-3 pr-4">Returned Qty</th>
-                              <th className="py-3 text-right">Allocation Action</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-line">
-                            {order.stockLines.map((line) => {
-                              const inv = state.inventory.find((i) => i.assetId === line.assetId)
-                              const isCustom = line.category === "Custom Fabrication"
-                              return (
-                                <tr key={line.assetId}>
-                                  <td className="py-3.5 pr-4">
-                                    <div className="flex items-center gap-3">
-                                      <Visual
-                                        src={line.image}
-                                        label={line.name}
-                                        className="size-10 shrink-0 rounded-md"
-                                      />
-                                      <div>
-                                        <div className="font-semibold text-foreground">{line.name}</div>
-                                        <div className="text-xs text-muted-foreground">
-                                          {line.assetCode} · {line.category}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </td>
-                                  <td className="py-3.5 pr-4 tabular-nums text-xs">
-                                    {isCustom ? (
-                                      <Badge tone="info">Ready to Load (Custom)</Badge>
-                                    ) : inv ? (
-                                      <span>
-                                        <strong>{inv.availableStock}</strong> free / {inv.totalStock} total
-                                      </span>
-                                    ) : (
-                                      "—"
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 pr-4 font-semibold tabular-nums">
-                                    {line.approvedRequestedQty} {line.unit}
-                                  </td>
-                                  <td className="py-3.5 pr-4 tabular-nums">
-                                    <div className="flex items-center gap-2">
-                                      <Input
-                                        type="number"
-                                        min={0}
-                                        max={line.approvedRequestedQty}
-                                        disabled={order.warehouseClosed || isCustom}
-                                        value={line.allocatedQty}
-                                        onChange={(e) => {
-                                          const res = allocateStockForOrderLine(
-                                            order.eventId,
-                                            line.assetId,
-                                            Number(e.target.value),
-                                            true,
-                                          )
-                                          if (!res.ok) notify(res.error)
-                                        }}
-                                        className="w-20"
-                                      />
-                                      {line.deficitQty > 0 && (
-                                        <Badge tone="danger">Deficit: {line.deficitQty}</Badge>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td className="py-3.5 pr-4 tabular-nums">
-                                    <Badge
-                                      tone={
-                                        line.loadedQty >= line.allocatedQty && line.allocatedQty > 0
-                                          ? "success"
-                                          : "warning"
-                                      }
-                                    >
-                                      {line.loadedQty} / {line.allocatedQty} loaded
-                                    </Badge>
-                                  </td>
-                                  <td className="py-3.5 pr-4 tabular-nums text-xs">
-                                    {line.returnedQty} / {line.loadedQty} returned
-                                  </td>
-                                  <td className="py-3.5 text-right">
-                                    {!isCustom && !order.warehouseClosed && (
-                                      <Button
-                                        type="button"
-                                        variant="outline"
-                                        onClick={() => {
-                                          const res = allocateStockForOrderLine(
-                                            order.eventId,
-                                            line.assetId,
-                                            line.approvedRequestedQty,
-                                            true,
-                                          )
-                                          if (!res.ok) notify(res.error)
-                                          else notify(`Allocated ${line.approvedRequestedQty} for ${line.name}.`)
-                                        }}
-                                      >
-                                        Allocate full ({line.approvedRequestedQty})
-                                      </Button>
-                                    )}
-                                  </td>
-                                </tr>
-                              )
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </Card>
-
-                    {/* Event Stock Deficits & Shortage Fulfillment inside Approved Stock & Event Deficits */}
-                    <Card className="p-6 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                          <h3 className="text-base font-bold text-foreground">
-                            Event Stock Deficits ({eventDeficits.filter((d) => d.status !== "Fulfilled").length} open)
-                          </h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Shortages generated when approved stock requirements exceed available warehouse stock. Fulfill shortages via acquisition or open Acquisitions &amp; Replenishment.
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          icon={ShoppingCart}
-                          onClick={() =>
-                            onNavigate("module-replenishment-deficits", {
-                              eventId: order.eventId,
-                              subView: "acquisitions",
-                            })
-                          }
-                        >
-                          Open Replenishment → Acquisitions
-                        </Button>
-                      </div>
-
-                      {eventDeficits.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">
-                          No stock deficits recorded for {order.eventTitle}.
-                        </p>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left text-sm">
-                            <thead>
-                              <tr className="border-b border-line text-xs uppercase tracking-wider text-muted-foreground">
-                                <th className="py-2.5 pr-4">Deficit ID</th>
-                                <th className="py-2.5 pr-4">Asset</th>
-                                <th className="py-2.5 pr-4">Shortage Qty</th>
-                                <th className="py-2.5 pr-4">Urgency</th>
-                                <th className="py-2.5 pr-4">Status</th>
-                                <th className="py-2.5 text-right">Fulfillment Action</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-line">
-                              {eventDeficits.map((d) => (
-                                <tr key={d.id}>
-                                  <td className="py-3 pr-4 font-mono text-xs">{d.id}</td>
-                                  <td className="py-3 pr-4 font-semibold">
-                                    {d.assetName}{" "}
-                                    <span className="text-xs text-muted-foreground">({d.assetCode})</span>
-                                  </td>
-                                  <td className="py-3 pr-4 font-bold tabular-nums text-danger">
-                                    {d.shortageQty}
-                                  </td>
-                                  <td className="py-3 pr-4">
-                                    <Badge
-                                      tone={
-                                        d.urgency === "Critical" || d.urgency === "High"
-                                          ? "danger"
-                                          : "warning"
-                                      }
-                                    >
-                                      {d.urgency}
-                                    </Badge>
-                                  </td>
-                                  <td className="py-3 pr-4">
-                                    <Badge tone={d.status === "Fulfilled" ? "success" : "info"}>
-                                      {d.status}
-                                    </Badge>
-                                  </td>
-                                  <td className="py-3 text-right">
-                                    {d.status !== "Fulfilled" && (
-                                      <Button
-                                        type="button"
-                                        variant="outline"
-                                        onClick={() => {
-                                          const res = createAcquisitionOrder({
-                                            deficitId: d.id,
-                                            eventId: d.eventId,
-                                            assetId: d.assetId,
-                                            supplierName: "Manila Event Supply Co.",
-                                            quantity: d.shortageQty,
-                                            unitCost: 1500,
-                                            actorName: actor.name,
-                                            receiveImmediately: true,
-                                          })
-                                          if (!res.ok) notify(res.error)
-                                          else
-                                            notify(
-                                              `Acquired ${d.shortageQty} × ${d.assetName}, received into stock, and fulfilled deficit ${d.id}.`,
-                                            )
-                                        }}
-                                      >
-                                        Acquire &amp; Fulfill ({d.shortageQty})
-                                      </Button>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </Card>
-
-                    {/* Custom Fabrication Summary inside Order Request */}
-                    <Card className="p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                          <h3 className="text-base font-bold text-foreground">
-                            Approved Custom Assets ({eventFabJobs.length})
-                          </h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Client-approved custom specifications are read-only. Open the Approved Custom Assets tab or Production to review build progress.
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setSubTab("custom")}
-                          >
-                            View Approved Custom Specs
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            icon={Hammer}
-                            onClick={() =>
-                              onNavigate("module-production", {
-                                eventId: order.eventId,
-                                subView: "production",
-                              })
-                            }
-                          >
-                            Open in Production
-                          </Button>
-                        </div>
-                      </div>
-                    </Card>
-
-                    {/* D03 Outbound Dispatch Clearance & Departure Confirmation */}
-                    <Card className="p-6">
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div>
-                          <h3 className="text-base font-bold text-foreground">
-                            Dispatch manifest
-                          </h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            A shortfall on any planned line blocks departure. The vehicle is cleared to leave
-                            only after every planned item is loaded in its full planned quantity and the Team
-                            Lead submits the final Loading Checklist.
-                          </p>
-                        </div>
-                        <Badge
-                          tone={
-                            order.outboundDeparture
-                              ? "success"
-                              : order.loadingChecklist && shortfalls.length === 0
-                                ? "info"
-                                : "warning"
-                          }
-                        >
-                          {order.outboundDeparture
-                            ? "Outbound Departure Confirmed"
-                            : order.loadingChecklist && shortfalls.length === 0
-                              ? "Cleared for Departure"
-                              : "Blocked — Awaiting Full Load & Team Lead Checklist"}
-                        </Badge>
-                      </div>
-
-                      {shortfalls.length > 0 && (
-                        <div className="mt-4 rounded-xl border border-danger/30 bg-danger/10 p-4 text-xs text-danger">
-                          <div className="font-bold">
-                            Departure blocked · {shortfalls.length} items below plan
-                          </div>
-                          <ul className="mt-1 list-disc pl-5 space-y-0.5">
-                            {shortfalls.map((s) => (
-                              <li key={s.lineId}>
-                                <strong>{s.name}</strong>: Planned {s.plannedQty}, Physically Loaded{" "}
-                                {s.loadedQty} (Shortfall of {s.shortfallQty}). Load remaining items and have
-                                Ground Crew recheck.
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      <div className="mt-4 grid gap-4 md:grid-cols-2">
-                        <div className="rounded-xl border border-line bg-fg/[0.02] p-4 text-xs space-y-2">
-                          <div className="font-semibold text-foreground">
-                            1. Team Lead Final Loading Checklist Status
-                          </div>
-                          {order.loadingChecklist ? (
-                            <div className="space-y-1 text-muted-foreground">
-                              <div>
-                                <Badge tone="success">Submitted</Badge> by{" "}
-                                <strong className="text-foreground">
-                                  {order.loadingChecklist.submittedByName}
-                                </strong>{" "}
-                                ({order.loadingChecklist.submittedByEmail})
-                              </div>
-                              <div>Timestamp: {fmtStamp(order.loadingChecklist.submittedAt)}</div>
-                              <div>Notes: “{order.loadingChecklist.notes}”</div>
-                            </div>
-                          ) : (
-                            <div className="text-muted-foreground">
-                              Pending submission by current Team Lead (
-                              <strong className="text-foreground">
-                                {order.teamLeadName || "Unassigned"}
-                              </strong>
-                              ) in Ground Crew → Dispatch Loading Checks.
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="rounded-xl border border-line bg-fg/[0.02] p-4 text-xs space-y-3">
-                          <div className="font-semibold text-foreground">
-                            2. Warehouse Outbound Departure Confirmation
-                          </div>
-                          {order.outboundDeparture ? (
-                            <div className="space-y-1 text-muted-foreground">
-                              <div>
-                                <Badge tone="success">Departed</Badge> Confirmed by{" "}
-                                <strong className="text-foreground">
-                                  {order.outboundDeparture.confirmedByName}
-                                </strong>{" "}
-                                at {fmtStamp(order.outboundDeparture.confirmedAt)}
-                              </div>
-                              <div>
-                                Vehicle: <strong className="text-foreground">{order.outboundDeparture.vehiclePlate}</strong>{" "}
-                                · Driver: <strong className="text-foreground">{order.outboundDeparture.driverName}</strong>
-                              </div>
-                              <div>Notes: “{order.outboundDeparture.notes}”</div>
-                            </div>
-                          ) : (
-                            <div className="space-y-3">
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                <Input
-                                  value={vehiclePlate}
-                                  onChange={(e) => setVehiclePlate(e.target.value)}
-                                  placeholder="Vehicle plate / truck ID"
-                                />
-                                <Input
-                                  value={driverName}
-                                  onChange={(e) => setDriverName(e.target.value)}
-                                  placeholder="Driver name"
-                                />
-                              </div>
-                              <Input
-                                value={departureNotes}
-                                onChange={(e) => setDepartureNotes(e.target.value)}
-                                placeholder="Gate clearance notes…"
-                              />
-                              <Button
-                                type="button"
-                                icon={Truck}
-                                disabled={!order.loadingChecklist || shortfalls.length > 0}
-                                onClick={() => {
-                                  const res = confirmOutboundDeparture(actor, order.eventId, {
-                                    vehiclePlate,
-                                    driverName,
-                                    notes: departureNotes,
-                                  })
-                                  if (!res.ok) notify(res.error)
-                                  else notify("Outbound vehicle departure confirmed.")
-                                }}
-                              >
-                                Confirm Outbound Vehicle Departure
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </Card>
+                <Card className="p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-foreground">Custom Fabrication</h3>
+                      <p className="mt-1 text-xs text-muted-foreground">Approved custom pieces and their production status.</p>
+                    </div>
+                    {eventFabJobs.length > 0 && (
+                      <Button type="button" variant="outline" icon={Hammer} onClick={() => setWorkspaceTab("production")}>
+                        Open in Production
+                      </Button>
+                    )}
                   </div>
-                )}
-
-                {/* SUBTAB: APPROVED CUSTOM ASSETS (READ-ONLY SPECIFICATIONS) */}
-                {subTab === "custom" && (
-                  <div className="space-y-6">
-                    <Card className="p-6 space-y-4">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-bold text-foreground">
-                              Approved Custom Assets — {order.eventTitle}
-                            </h3>
-                            <Badge tone="neutral">Client-Approved Read-Only Specifications</Badge>
-                          </div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Custom-asset specifications use client-approved quantities, dimensions, materials,
-                            colors, finish, and build instructions. Post-approval specification revisions are
-                            outside Warehouse scope.
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          icon={Hammer}
-                          onClick={() =>
-                            onNavigate("module-production", {
-                              eventId: order.eventId,
-                              subView: "production",
-                            })
-                          }
-                        >
-                          Open All in Production ({eventFabJobs.length})
-                        </Button>
-                      </div>
-
-                      {eventFabJobs.length === 0 && order.customSpecs.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">
-                          No custom-fabricated assets were requested on this approved event.
-                        </p>
-                      ) : (
-                        <div className="space-y-4">
-                          {eventFabJobs.map((job) => {
-                            const estHours =
-                              job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
-                            const laborCalc = calculateJobEstimatedLaborHours({
-                              requestedQty: job.spec.requestedQty,
-                              estimatedHoursPerUnitOrSet: estHours,
-                              estimateBasis: job.estimateBasis ?? job.spec.estimateBasis,
-                            })
-                            const win = job.productionWindow
-                            const winConfigured =
-                              Boolean(win?.confirmed) &&
-                              Boolean(win?.startDate) &&
-                              Boolean(win?.deadlineDate) &&
-                              Number(win?.availableProductionDays) > 0
-
-                            return (
-                              <div
-                                key={job.id}
-                                className="rounded-xl border border-line bg-fg/[0.02] p-5 space-y-4"
-                              >
-                                <div className="flex flex-wrap items-start justify-between gap-3">
-                                  <div>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="font-mono text-xs text-muted-foreground">
-                                        {job.id}
-                                      </span>
-                                      <Badge
-                                        tone={
-                                          job.status === "Ready to Load"
-                                            ? "success"
-                                            : job.status === "Awaiting Verification"
-                                              ? "info"
-                                              : "warning"
-                                        }
-                                      >
-                                        {job.status}
-                                      </Badge>
-                                      {job.releasedForLoading && (
-                                        <Badge tone="info">Released to Dispatch Manifest</Badge>
-                                      )}
-                                    </div>
-                                    <h4 className="mt-1.5 text-base font-bold text-foreground">
-                                      {job.spec.name}
-                                    </h4>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      icon={Hammer}
-                                      onClick={() =>
-                                        onNavigate("module-production", {
-                                          eventId: order.eventId,
-                                          jobId: job.id,
-                                          subView: "production",
-                                        })
-                                      }
-                                      className="h-8 px-3 text-xs"
-                                    >
-                                      Open Job in Production
-                                    </Button>
-                                    {job.status === "Awaiting Verification" && (
-                                      <Button
-                                        type="button"
-                                        icon={ClipboardCheck}
-                                        onClick={() =>
-                                          onNavigate("module-verification", {
-                                            eventId: order.eventId,
-                                            jobId: job.id,
-                                            subView: "verification",
-                                          })
-                                        }
-                                        className="h-8 px-3 text-xs"
-                                      >
-                                        Inspect in Verification
-                                      </Button>
-                                    )}
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      icon={Users}
-                                      onClick={() =>
-                                        onNavigate("module-crew-scheduling", {
-                                          eventId: order.eventId,
-                                          jobId: job.id,
-                                          subView: "crew",
-                                        })
-                                      }
-                                      className="h-8 px-3 text-xs"
-                                    >
-                                      Schedule Crew
-                                    </Button>
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-col gap-4 sm:flex-row">
-                                  <Visual
-                                    src={job.spec.referenceImages[0] || "/event-manager-images/garden.jpg"}
-                                    label={job.spec.name}
-                                    className="size-24 shrink-0 rounded-lg"
-                                  />
-                                  <dl className="grid flex-1 gap-2.5 text-xs sm:grid-cols-3">
-                                    <div>
-                                      <dt className="text-muted-foreground">Client-Approved Quantity</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {job.spec.requestedQty}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt className="text-muted-foreground">Dimensions</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {job.spec.dimensions}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt className="text-muted-foreground">Materials</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {job.spec.materials}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt className="text-muted-foreground">Colors</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {job.spec.colors}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt className="text-muted-foreground">Finish</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {job.spec.finish}
-                                      </dd>
-                                    </div>
-                                    <div>
-                                      <dt className="text-muted-foreground">Estimated Labor &amp; Window</dt>
-                                      <dd className="mt-0.5 font-semibold text-foreground">
-                                        {laborCalc.ok
-                                          ? `${laborCalc.totalEstimatedLaborHours} person-hrs`
-                                          : "Estimate not configured"}{" "}
-                                        ·{" "}
-                                        {winConfigured
-                                          ? `${win!.startDate} → ${win!.deadlineDate}`
-                                          : "Window not configured"}
-                                      </dd>
-                                    </div>
-                                    <div className="sm:col-span-3 border-t border-line pt-2">
-                                      <dt className="font-semibold text-foreground">
-                                        Approved Build &amp; Assembly Instructions
-                                      </dt>
-                                      <dd className="mt-0.5 text-muted-foreground">
-                                        {job.spec.buildInstructions}
-                                      </dd>
-                                    </div>
-                                  </dl>
-                                </div>
+                  {order.customSpecs.length === 0 ? (
+                    <p className="mt-4 text-sm text-muted-foreground">No custom fabrication items requested for this event.</p>
+                  ) : (
+                    <ul className="mt-4 divide-y divide-line">
+                      {order.customSpecs.map((spec) => {
+                        const job = eventFabJobs.find((candidate) => candidate.customItemId === spec.id)
+                        return (
+                          <li key={spec.id} className="flex items-start gap-3 py-3">
+                            <Visual src={spec.referenceImages[0]} label={spec.name} icon={Hammer} className="size-12 shrink-0 rounded-md" />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                                <span>{spec.name}</span>
+                                <Badge tone="info">{spec.requestedQty} requested</Badge>
+                                {job && <Badge tone="neutral">{job.status}</Badge>}
                               </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </Card>
+                              <p className="mt-1 text-xs text-muted-foreground">{[spec.dimensions, spec.materials, spec.colors, spec.finish].filter(Boolean).join(" · ")}</p>
+                              <p className="mt-1 text-xs text-muted-foreground">{spec.buildInstructions}</p>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </Card>
+
+                <Card className="p-6 sm:p-8">
+                  <div className="mb-7">
+                    <p className="text-[11px] font-semibold uppercase text-muted-foreground">The extras</p>
+                    <h3 className="mt-2.5 text-base font-semibold text-foreground">Rentals &amp; technical services</h3>
+                    <p className="mt-1.5 text-[13px] text-foreground">Rental suppliers, booking references, and notes recorded for this event.</p>
                   </div>
-                )}
-
-                {/* SUBTAB 2: RENTALS, E-LETTER & SUPPLIER CONFIRMATION (D07 & D08) */}
-                {subTab === "rentals" && (
-                  <div className="space-y-6">
-                    <Card className="p-6">
-                      <h3 className="text-base font-bold text-foreground">
-                        Event rentals
-                      </h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Recording a booking reference keeps the rental in{" "}
-                        <strong className="text-foreground">Pending Confirmation</strong>. Mark the rental{" "}
-                        <strong className="text-foreground">Confirmed</strong> only after recording explicit
-                        supplier acceptance of the e-letter terms. Direct-to-venue rentals are verified at the
-                        venue and on supplier handback by the Ground Crew Team Lead.
-                      </p>
-
-                      {order.rentals.length === 0 ? (
-                        <p className="mt-4 text-sm text-muted-foreground">
-                          No rentals registered for this event.
-                        </p>
-                      ) : (
-                        <div className="mt-4 space-y-4">
-                          {order.rentals.map((r) => {
-                            const isEditing = activeRentalId === r.id
-                            return (
-                              <div
-                                key={r.id}
-                                className="rounded-xl border border-line bg-fg/[0.02] p-5 space-y-4"
-                              >
-                                <div className="flex flex-wrap items-start justify-between gap-4">
-                                  <div>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="text-base font-bold text-foreground">
-                                        {r.vendorName}
-                                      </span>
-                                      <Badge
-                                        tone={r.confirmationStatus === "Confirmed" ? "success" : "warning"}
-                                      >
-                                        {r.confirmationStatus}
-                                      </Badge>
-                                      {r.directToVenue && (
-                                        <Badge tone="info">Direct to venue</Badge>
-                                      )}
-                                    </div>
-                                    <div className="mt-1 text-sm text-foreground">
-                                      Item: <strong>{r.itemName}</strong> · Approved Requested Quantity:{" "}
-                                      <strong className="tabular-nums">{r.ApprovedRequestedQty}</strong>
-                                    </div>
-                                    <div className="mt-1 text-xs text-muted-foreground">
-                                      Category: {r.category} · Contact: {r.contact} · Booking Reference:{" "}
-                                      <strong className="text-foreground">
-                                        {r.bookingReference || "Not recorded yet"}
-                                      </strong>
-                                    </div>
-                                  </div>
-                                  {!order.warehouseClosed && (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      icon={FileText}
-                                      onClick={() =>
-                                        isEditing ? setActiveRentalId("") : openRentalEditor(r.id)
-                                      }
-                                    >
-                                      {isEditing
-                                        ? "Close E-Letter & Confirmation Panel"
-                                        : "Manage E-Letter & Supplier Confirmation"}
-                                    </Button>
-                                  )}
-                                </div>
-
-                                {/* E-Letter & Supplier Acceptance Summary */}
-                                <div className="grid gap-3 md:grid-cols-3 text-xs">
-                                  <div className="rounded-lg border border-line bg-card p-3 space-y-1">
-                                    <div className="font-semibold text-foreground">
-                                      1. Rental E-Letter & Booking Ref
-                                    </div>
-                                    {r.eLetter ? (
-                                      <>
-                                        <div>
-                                          Prepared by <strong>{r.eLetter.preparedByName}</strong> (
-                                          {fmtStamp(r.eLetter.preparedAt)})
-                                        </div>
-                                        <div className="text-muted-foreground">
-                                          Delivery: {r.eLetter.deliveryLocation}
-                                        </div>
-                                        <div className="text-muted-foreground">
-                                          Return: {r.eLetter.returnArrangements}
-                                        </div>
-                                      </>
-                                    ) : (
-                                      <div className="text-muted-foreground">E-Letter not prepared yet.</div>
-                                    )}
-                                  </div>
-
-                                  <div className="rounded-lg border border-line bg-card p-3 space-y-1">
-                                    <div className="font-semibold text-foreground">
-                                      2. Supplier confirmation
-                                    </div>
-                                    {r.supplierAcceptance ? (
-                                      <>
-                                        <div>
-                                          <Badge tone="success">{r.supplierAcceptance.evidenceType}</Badge>{" "}
-                                          Ref: <strong>{r.supplierAcceptance.referenceOrUrl}</strong>
-                                        </div>
-                                        <div className="text-muted-foreground">
-                                          {r.supplierAcceptance.notes}
-                                        </div>
-                                        <div className="text-muted-foreground">
-                                          Recorded by {r.supplierAcceptance.recordedByName} at{" "}
-                                          {fmtStamp(r.supplierAcceptance.recordedAt)}
-                                        </div>
-                                      </>
-                                    ) : (
-                                      <div className="text-muted-foreground">
-                                        Awaiting explicit supplier acceptance. Status remains{" "}
-                                        <strong>Pending Confirmation</strong> even when booking reference is
-                                        set.
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  <div className="rounded-lg border border-line bg-card p-3 space-y-1">
-                                    <div className="font-semibold text-foreground">
-                                      3. Venue receipt and return
-                                    </div>
-                                    {r.venueReceipt ? (
-                                      <div>
-                                        Venue Receipt: <strong>{r.venueReceipt.deliveredQty}</strong>/
-                                        {r.ApprovedRequestedQty} delivered (Verified by{" "}
-                                        {r.venueReceipt.verifiedByName})
-                                        {r.venueReceipt.hasDiscrepancy && (
-                                          <span className="ml-1 text-danger">
-                                            · Discrepancy: {r.venueReceipt.discrepancyNotes}
-                                          </span>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="text-muted-foreground">
-                                        Venue receipt not yet recorded by Team Lead.
-                                      </div>
-                                    )}
-                                    {r.supplierReturn ? (
-                                      <div className="mt-1">
-                                        Supplier Return: <strong>{r.supplierReturn.handedBackQty}</strong>{" "}
-                                        handed back (Missing: {r.supplierReturn.missingQty}, Damaged:{" "}
-                                        {r.supplierReturn.damagedQty}) — Verified by{" "}
-                                        {r.supplierReturn.verifiedByName}
-                                      </div>
-                                    ) : (
-                                      <div className="text-muted-foreground">
-                                        Supplier post-event return not yet recorded by Team Lead.
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Interactive E-Letter & Supplier Acceptance Editor */}
-                                {isEditing && (
-                                  <div className="grid gap-5 border-t border-line pt-4 lg:grid-cols-2">
-                                    <div className="space-y-3 rounded-xl border border-line bg-card p-4">
-                                      <div className="text-sm font-bold text-foreground">
-                                        Step A — Prepare Rental E-Letter & Booking Reference
-                                      </div>
-                                      <p className="text-xs text-muted-foreground">
-                                        Saving a booking reference and e-letter keeps the status as{" "}
-                                        <strong>Pending Confirmation</strong> until supplier acceptance is
-                                        recorded in Step B.
-                                      </p>
-                                      <Field label="Supplier Booking Reference">
-                                        <Input
-                                          value={bookingRefInput}
-                                          onChange={(e) => setBookingRefInput(e.target.value)}
-                                          placeholder="e.g. SNG-2026-8841"
-                                        />
-                                      </Field>
-                                      <Field label="Delivery Location">
-                                        <Input
-                                          value={deliveryLocInput}
-                                          onChange={(e) => setDeliveryLocInput(e.target.value)}
-                                        />
-                                      </Field>
-                                      <Field label="Delivery Arrangements">
-                                        <textarea
-                                          className={textareaCls}
-                                          rows={2}
-                                          value={deliveryArrInput}
-                                          onChange={(e) => setDeliveryArrInput(e.target.value)}
-                                        />
-                                      </Field>
-                                      <Field label="Return Arrangements">
-                                        <textarea
-                                          className={textareaCls}
-                                          rows={2}
-                                          value={returnArrInput}
-                                          onChange={(e) => setReturnArrInput(e.target.value)}
-                                        />
-                                      </Field>
-                                      <Button
-                                        type="button"
-                                        variant="outline"
-                                        icon={FileText}
-                                        onClick={() => {
-                                          const res = saveRentalELetterAndBookingRef(actor, {
-                                            eventId: order.eventId,
-                                            rentalId: r.id,
-                                            bookingReference: bookingRefInput,
-                                            deliveryLocation: deliveryLocInput,
-                                            deliveryArrangements: deliveryArrInput,
-                                            returnArrangements: returnArrInput,
-                                            directToVenue: directToVenueInput,
-                                          })
-                                          if (!res.ok) notify(res.error)
-                                          else
-                                            notify(
-                                              `Saved Rental E-Letter and Booking Ref (${bookingRefInput || "none"}). Status remains Pending Confirmation until supplier acceptance is recorded.`,
-                                            )
-                                        }}
-                                      >
-                                        Save E-Letter & Booking Reference
-                                      </Button>
-                                    </div>
-
-                                    <div className="space-y-3 rounded-xl border border-line bg-card p-4">
-                                      <div className="text-sm font-bold text-foreground">
-                                        Step B — Record Explicit Supplier Acceptance (Marks Confirmed)
-                                      </div>
-                                      <p className="text-xs text-muted-foreground">
-                                        Requires an accepted e-letter, written confirmation of its terms, or a
-                                        signed agreement. Updates both Warehouse and Event Manager views to{" "}
-                                        <strong>Confirmed</strong>.
-                                      </p>
-                                      <Field label="Supplier Acceptance Evidence Type">
-                                        <select
-                                          className="h-10 w-full rounded-md border border-fg/[0.06] bg-fg/[0.08] px-3 text-sm text-foreground"
-                                          value={acceptanceType}
-                                          onChange={(e) =>
-                                            setAcceptanceType(
-                                              e.target.value as RentalSupplierAcceptance["evidenceType"],
-                                            )
-                                          }
-                                        >
-                                          <option value="Accepted E-Letter">Accepted E-Letter</option>
-                                          <option value="Written Confirmation">
-                                            Written Confirmation of Terms
-                                          </option>
-                                          <option value="Signed Agreement">Signed Agreement</option>
-                                        </select>
-                                      </Field>
-                                      <Field label="Accepted E-Letter / Agreement Reference">
-                                        <Input
-                                          value={acceptanceRef}
-                                          onChange={(e) => setAcceptanceRef(e.target.value)}
-                                          placeholder="e.g. ACK-SNG-2026-8841-SIGNED.pdf"
-                                        />
-                                      </Field>
-                                      <Field label="Supplier Response Notes">
-                                        <textarea
-                                          className={textareaCls}
-                                          rows={2}
-                                          value={acceptanceNotes}
-                                          onChange={(e) => setAcceptanceNotes(e.target.value)}
-                                        />
-                                      </Field>
-                                      <Button
-                                        type="button"
-                                        icon={FileCheck2}
-                                        onClick={() => {
-                                          const res = recordRentalSupplierAcceptance(actor, {
-                                            eventId: order.eventId,
-                                            rentalId: r.id,
-                                            evidenceType: acceptanceType,
-                                            referenceOrUrl: acceptanceRef,
-                                            notes: acceptanceNotes,
-                                          })
-                                          if (!res.ok) notify(res.error)
-                                          else {
-                                            notify(
-                                              `Supplier acceptance recorded for ${r.vendorName}. Rental is now Confirmed in Warehouse and Event Manager views.`,
-                                            )
-                                            setActiveRentalId("")
-                                          }
-                                        }}
-                                      >
-                                        Record Supplier Acceptance & Mark Confirmed
-                                      </Button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </Card>
-                  </div>
-                )}
-
-                {/* SUBTAB 3: RETURN SIGN-OFF & EVENT CLOSEOUT (D05) */}
-                {subTab === "reconciliation" && (
-                  <div className="space-y-6">
-                    <Card className="p-6">
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div>
-                          <h3 className="text-base font-bold text-foreground">
-                            Return reconciliation
-                          </h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Warehouse can close accountability for the event only after the Team Lead submits
-                            the Return Checklist and every missing item, damage report, and rental return
-                            discrepancy has a documented resolution.
+                  {order.rentals.length > 0 ? (
+                    <ul className="divide-y divide-line">
+                      {order.rentals.map((rental) => (
+                        <li key={rental.id} className="py-4">
+                          <p className="break-words text-sm font-medium text-foreground">{rental.vendorName || rental.itemName}</p>
+                          <p className="mt-1 break-words text-xs text-muted-foreground">
+                            {rental.category}
+                            {rental.bookingReference ? ` · Booking ref: ${rental.bookingReference}` : ""}
                           </p>
-                        </div>
-                        <Badge tone={order.warehouseClosed ? "success" : "warning"}>
-                          {order.warehouseClosed
-                            ? `Closed by ${order.closedByName} (${fmtStamp(order.closedAt!)})`
-                            : "Warehouse Accountability Open"}
-                        </Badge>
-                      </div>
-
-                      {/* Checkpoint Summary */}
-                      <div className="mt-4 grid gap-3 md:grid-cols-4 text-xs">
-                        <div className="rounded-lg border border-line bg-fg/[0.02] p-3">
-                          <div className="font-semibold text-foreground">1. Dispatch Loading</div>
-                          {order.loadingChecklist ? (
-                            <div className="mt-1 text-muted-foreground">
-                              Submitted by{" "}
-                              <strong className="text-foreground">
-                                {order.loadingChecklist.submittedByName}
-                              </strong>{" "}
-                              at {fmtStamp(order.loadingChecklist.submittedAt)}
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-muted-foreground">Not submitted yet</div>
+                          {rental.notes?.trim() && (
+                            <p className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-elev px-3 py-2.5 text-xs leading-relaxed text-foreground">
+                              {rental.notes}
+                            </p>
                           )}
-                        </div>
-                        <div className="rounded-lg border border-line bg-fg/[0.02] p-3">
-                          <div className="font-semibold text-foreground">2. Venue Arrival</div>
-                          {order.venueArrival ? (
-                            <div className="mt-1 text-muted-foreground">
-                              Photo confirmed by{" "}
-                              <strong className="text-foreground">
-                                {order.venueArrival.submittedByName}
-                              </strong>{" "}
-                              at {fmtStamp(order.venueArrival.submittedAt)}
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-muted-foreground">Not confirmed yet</div>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-line bg-fg/[0.02] p-3">
-                          <div className="font-semibold text-foreground">4. Warehouse Arrival</div>
-                          {order.warehouseArrival ? (
-                            <div className="mt-1 text-muted-foreground">
-                              Photo confirmed by{" "}
-                              <strong className="text-foreground">
-                                {order.warehouseArrival.submittedByName}
-                              </strong>{" "}
-                              at {fmtStamp(order.warehouseArrival.submittedAt)}
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-muted-foreground">Not confirmed yet</div>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-line bg-fg/[0.02] p-3">
-                          <div className="font-semibold text-foreground">Final Return Checklist</div>
-                          {order.returnChecklist ? (
-                            <div className="mt-1 text-muted-foreground">
-                              Submitted by{" "}
-                              <strong className="text-foreground">
-                                {order.returnChecklist.submittedByName}
-                              </strong>{" "}
-                              at {fmtStamp(order.returnChecklist.submittedAt)}
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-muted-foreground">Pending Team Lead submission</div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Missing & Damage Reports for this Event */}
-                      <div className="mt-6">
-                        <h4 className="text-sm font-bold text-foreground">
-                          Field Damage Reports & Missing Item Reports ({eventIncidents.length})
-                        </h4>
-                        {eventIncidents.length === 0 ? (
-                          <p className="mt-2 text-xs text-muted-foreground">
-                            No damage or missing item reports filed for this event.
-                          </p>
-                        ) : (
-                          <div className="mt-3 space-y-3">
-                            {eventIncidents.map((inc) => {
-                              const draftRes = inlineResolutions[inc.id] ?? {
-                                type: "Recovered",
-                                notes: "",
-                              }
-                              return (
-                                <div
-                                  key={inc.id}
-                                  className="rounded-xl border border-line bg-fg/[0.02] p-4 text-xs"
-                                >
-                                  <div className="flex flex-wrap items-start justify-between gap-3">
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <Badge tone={inc.reportType === "Damage" ? "danger" : "warning"}>
-                                          {inc.reportType} Report
-                                        </Badge>
-                                        <Badge tone="neutral">Checkpoint: {inc.checkpoint}</Badge>
-                                        <span className="font-bold text-sm text-foreground">
-                                          {inc.itemName} (×{inc.quantity})
-                                        </span>
-                                        <Badge
-                                          tone={inc.resolutionStatus === "Resolved" ? "success" : "danger"}
-                                        >
-                                          {inc.resolutionStatus}
-                                        </Badge>
-                                      </div>
-                                      <p className="mt-1 text-muted-foreground">
-                                        Description: “{inc.description}” · Filed by{" "}
-                                        <strong className="text-foreground">{inc.submittedByName}</strong> at{" "}
-                                        {fmtStamp(inc.submittedAt)}
-                                      </p>
-                                      {inc.resolutionStatus === "Resolved" && (
-                                        <p className="mt-1 text-foreground">
-                                          <strong>Resolution ({inc.resolutionType}):</strong>{" "}
-                                          {inc.resolutionNotes} — Signed off by {inc.resolvedByName}
-                                        </p>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {inc.resolutionStatus !== "Resolved" && !order.warehouseClosed && (
-                                    <div className="mt-3 grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)_auto] items-center border-t border-line pt-3">
-                                      <select
-                                        className="h-9 rounded-md border border-fg/[0.06] bg-fg/[0.08] px-2.5 text-xs text-foreground"
-                                        value={draftRes.type}
-                                        onChange={(e) =>
-                                          setInlineResolutions({
-                                            ...inlineResolutions,
-                                            [inc.id]: {
-                                              ...draftRes,
-                                              type: e.target.value as IssueResolutionType,
-                                            },
-                                          })
-                                        }
-                                      >
-                                        {RESOLUTION_OPTIONS.map((opt) => (
-                                          <option key={opt} value={opt}>
-                                            {opt}
-                                          </option>
-                                        ))}
-                                      </select>
-                                      <Input
-                                        value={draftRes.notes}
-                                        onChange={(e) =>
-                                          setInlineResolutions({
-                                            ...inlineResolutions,
-                                            [inc.id]: { ...draftRes, notes: e.target.value },
-                                          })
-                                        }
-                                        placeholder="Document resolution (e.g. item recovered, repair order #41, approved write-off)…"
-                                      />
-                                      <Button
-                                        type="button"
-                                        onClick={() => {
-                                          const res = resolveFieldIncidentReport(actor, inc.id, {
-                                            resolutionType: draftRes.type,
-                                            resolutionNotes: draftRes.notes,
-                                          })
-                                          if (!res.ok) notify(res.error)
-                                          else notify(`Resolved ${inc.reportType} report for ${inc.itemName}.`)
-                                        }}
-                                      >
-                                        Record Resolution
-                                      </Button>
-                                    </div>
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Rental Return Discrepancies */}
-                      <div className="mt-6">
-                        <h4 className="text-sm font-bold text-foreground">
-                          Rental reconciliation
-                        </h4>
-                        <div className="mt-3 space-y-3">
-                          {order.rentals.map((r) => {
-                            const receiptDisc =
-                              r.venueReceipt?.hasDiscrepancy &&
-                              r.venueReceipt.resolutionStatus !== "Resolved"
-                            const returnDisc =
-                              r.supplierReturn?.hasDiscrepancy &&
-                              r.supplierReturn.resolutionStatus !== "Resolved"
-                            const key = `rnt-res-${r.id}`
-                            const draftRes = inlineResolutions[key] ?? {
-                              type: "Supplier Settled",
-                              notes: "",
-                            }
-                            return (
-                              <div
-                                key={r.id}
-                                className="rounded-xl border border-line bg-fg/[0.02] p-4 text-xs space-y-2"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-sm text-foreground">
-                                    {r.vendorName} — {r.itemName} (Requested: {r.ApprovedRequestedQty})
-                                  </span>
-                                  <Badge
-                                    tone={
-                                      !r.supplierReturn
-                                        ? "warning"
-                                        : receiptDisc || returnDisc
-                                          ? "danger"
-                                          : "success"
-                                    }
-                                  >
-                                    {!r.supplierReturn
-                                      ? "Awaiting Team Lead Return Check"
-                                      : receiptDisc || returnDisc
-                                        ? "Unresolved Discrepancy"
-                                        : "Rental Return Reconciled"}
-                                  </Badge>
-                                </div>
-                                <div className="text-muted-foreground">
-                                  Venue Receipt:{" "}
-                                  {r.venueReceipt
-                                    ? `${r.venueReceipt.deliveredQty} delivered (${r.venueReceipt.discrepancyNotes}) — Verified by ${r.venueReceipt.verifiedByName}`
-                                    : "Not recorded yet"}
-                                </div>
-                                <div className="text-muted-foreground">
-                                  Supplier Return:{" "}
-                                  {r.supplierReturn
-                                    ? `${r.supplierReturn.handedBackQty} handed back, ${r.supplierReturn.missingQty} missing, ${r.supplierReturn.damagedQty} damaged (${r.supplierReturn.discrepancyNotes}) — Verified by ${r.supplierReturn.verifiedByName}`
-                                    : "Not recorded yet"}
-                                </div>
-                                {r.supplierReturn?.resolutionStatus === "Resolved" && (
-                                  <div className="text-foreground">
-                                    <strong>Return Discrepancy Resolution ({r.supplierReturn.resolutionType}):</strong>{" "}
-                                    {r.supplierReturn.resolutionNotes} (by {r.supplierReturn.resolvedByName})
-                                  </div>
-                                )}
-                                {(receiptDisc || returnDisc) && !order.warehouseClosed && (
-                                  <div className="grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)_auto] items-center border-t border-line pt-3">
-                                    <select
-                                      className="h-9 rounded-md border border-fg/[0.06] bg-fg/[0.08] px-2.5 text-xs text-foreground"
-                                      value={draftRes.type}
-                                      onChange={(e) =>
-                                        setInlineResolutions({
-                                          ...inlineResolutions,
-                                          [key]: {
-                                            ...draftRes,
-                                            type: e.target.value as IssueResolutionType,
-                                          },
-                                        })
-                                      }
-                                    >
-                                      {RESOLUTION_OPTIONS.map((opt) => (
-                                        <option key={opt} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </select>
-                                    <Input
-                                      value={draftRes.notes}
-                                      onChange={(e) =>
-                                        setInlineResolutions({
-                                          ...inlineResolutions,
-                                          [key]: { ...draftRes, notes: e.target.value },
-                                        })
-                                      }
-                                      placeholder="Document supplier settlement or recovery…"
-                                    />
-                                    <Button
-                                      type="button"
-                                      onClick={() => {
-                                        if (receiptDisc) {
-                                          resolveRentalDiscrepancy(actor, {
-                                            eventId: order.eventId,
-                                            rentalId: r.id,
-                                            stage: "receipt",
-                                            resolutionType: draftRes.type,
-                                            resolutionNotes: draftRes.notes,
-                                          })
-                                        }
-                                        if (returnDisc) {
-                                          resolveRentalDiscrepancy(actor, {
-                                            eventId: order.eventId,
-                                            rentalId: r.id,
-                                            stage: "return",
-                                            resolutionType: draftRes.type,
-                                            resolutionNotes: draftRes.notes,
-                                          })
-                                        }
-                                        notify(`Resolved rental discrepancy for ${r.vendorName}.`)
-                                      }}
-                                    >
-                                      Resolve Rental Discrepancy
-                                    </Button>
-                                  </div>
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Separate Ground Crew Task Completion vs Warehouse Event Closeout */}
-                      <div className="mt-6 border-t border-line pt-5">
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-muted-foreground">
-                            Ground Crew Task Completion (tracked separately from Warehouse Closeout):{" "}
-                            <strong className="text-foreground">
-                              {order.crewAssignments.filter((a) => a.taskStatus === "Completed").length}/
-                              {order.crewAssignments.length} tasks completed
-                            </strong>
-                          </span>
-                        </div>
-                        {order.warehouseClosed ? (
-                          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-foreground">
-                            <div className="font-bold text-[#4ade80]">
-                              Warehouse Accountability Closed for {order.eventTitle}
-                            </div>
-                            <div className="mt-1">
-                              Closed by <strong>{order.closedByName}</strong> ({order.closedByEmail}) at{" "}
-                              {fmtStamp(order.closedAt!)}
-                            </div>
-                            <div className="mt-1 text-muted-foreground">Notes: “{order.closeoutNotes}”</div>
-                          </div>
-                        ) : (
-                          <div className="space-y-3">
-                            <Field label="Warehouse Event Closeout Sign-off Notes">
-                              <textarea
-                                className={textareaCls}
-                                rows={2}
-                                value={closeoutNotes}
-                                onChange={(e) => setCloseoutNotes(e.target.value)}
-                                placeholder="Final reconciliation remarks before closing warehouse accountability for this event…"
-                              />
-                            </Field>
-                            <Button
-                              type="button"
-                              icon={CheckCircle2}
-                              onClick={() => {
-                                const res = closeWarehouseEventAccountability(
-                                  actor,
-                                  order.eventId,
-                                  closeoutNotes,
-                                )
-                                if (!res.ok) notify(res.error)
-                                else notify(`Event ${order.eventTitle} reconciled and closed.`)
-                              }}
-                            >
-                              Sign Off Return & Close Warehouse Event Accountability
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    </Card>
-                  </div>
-                )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No rental suppliers discussed yet.</p>
+                  )}
+                </Card>
               </div>
             )
           }

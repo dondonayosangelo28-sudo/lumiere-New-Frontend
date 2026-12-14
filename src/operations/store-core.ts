@@ -16,6 +16,7 @@ import type {
   MigrationReviewFlag,
   MigrationReviewFlagCode,
   OperationsStoreState,
+  StockAllocationLine,
   WarehouseInventoryItem,
   WarehouseOrderRequest,
 } from "./types"
@@ -1270,6 +1271,12 @@ export function getOrderLineDispatchedQty(
   return Math.min(line.loadedQty, batchDispatched)
 }
 
+export function getStockLinePlannedLoadQty(stock: StockAllocationLine): number {
+  return stock.requiresWarehouseRelease || stock.releasedForLoadQty > 0
+    ? stock.releasedForLoadQty
+    : stock.allocatedQty
+}
+
 export function getEventManifestLines(
   state: OperationsStoreState,
   eventId: string,
@@ -1281,10 +1288,7 @@ export function getEventManifestLines(
 
   for (const stock of order.stockLines) {
     if (stock.category === "Custom Fabrication") continue
-    const planned =
-      stock.releasedForLoadQty > 0
-        ? stock.releasedForLoadQty
-        : stock.allocatedQty
+    const planned = getStockLinePlannedLoadQty(stock)
     if (planned > 0) {
       lines.push({
         lineId: `stk-${stock.assetId}`,

@@ -920,7 +920,7 @@ export function createAcquisitionOrder(payload: {
         if (line && line.deficitQty > 0) {
           const addAlloc = Math.min(line.deficitQty, inv.availableStock)
           line.allocatedQty += addAlloc
-          line.releasedForLoadQty = line.allocatedQty
+          if (!line.requiresWarehouseRelease) line.releasedForLoadQty = line.allocatedQty
           line.deficitQty = Math.max(
             0,
             line.approvedRequestedQty - line.allocatedQty,
@@ -1050,7 +1050,7 @@ export function receiveAcquisitionOrder(
         if (line && line.deficitQty > 0 && inv.availableStock > 0) {
           const addAlloc = Math.min(line.deficitQty, inv.availableStock)
           line.allocatedQty += addAlloc
-          line.releasedForLoadQty = line.allocatedQty
+          if (!line.requiresWarehouseRelease) line.releasedForLoadQty = line.allocatedQty
           line.deficitQty = Math.max(
             0,
             line.approvedRequestedQty - line.allocatedQty,

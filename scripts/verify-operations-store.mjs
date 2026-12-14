@@ -129,6 +129,12 @@ assert.equal(firstPublish.eventId, testProjectId)
 assert.equal(firstPublish.stockLines.length, 2)
 assert.equal(firstPublish.customSpecs.length, 1)
 assert.equal(firstPublish.rentals.length, 1)
+assert.deepEqual(
+  Array.from(firstPublish.stockLines, (line) => line.allocatedQty),
+  [15, 20],
+  'Approval must allocate available stock immediately',
+)
+assert.equal(store.getEventManifestLines(store.readOperationsStore(), testProjectId).length, 0)
 
 // Check fabrication job created with status "Unassigned" and NOT in deficit queue
 const stateAfterPublish = store.readOperationsStore()
@@ -571,17 +577,7 @@ const resolveIncident = store.resolveFieldIncidentReport(warehouseManagerActor, 
 })
 assert.equal(resolveIncident.ok, true)
 
-// Resolve rental discrepancy
-const resolveRental = store.resolveRentalDiscrepancy(warehouseManagerActor, {
-  eventId: testProjectId,
-  rentalId,
-  stage: 'receipt',
-  resolutionType: 'Supplier Credited',
-  resolutionNotes: 'Supplier delivered replacement power cable before soundcheck.',
-})
-assert.equal(resolveRental.ok, true)
-
-// Now closeout succeeds
+// Rental discrepancies remain on record and supplier settlement is handled outside Warehouse closeout.
 const closeoutFinal = store.closeWarehouseEventAccountability(warehouseManagerActor, testProjectId, 'All items returned and accounted for; damages resolved.')
 assert.equal(closeoutFinal.ok, true)
 
@@ -589,6 +585,9 @@ const stateFinal = store.readOperationsStore()
 const closedOrder = stateFinal.orderRequests.find(o => o.eventId === testProjectId)
 assert.ok(closedOrder?.closedAt)
 assert.equal(closedOrder?.closedByEmail, warehouseManagerActor.email)
+const rentalReceiptAfterClose = closedOrder.rentals.find((rental) => rental.id === rentalId)?.venueReceipt
+assert.equal(rentalReceiptAfterClose?.hasDiscrepancy, true)
+assert.notEqual(rentalReceiptAfterClose?.resolutionStatus, 'Resolved')
 
 // Repeated closeout preserves metadata and leaves inventory untouched
 const invAfterClose1 = JSON.parse(JSON.stringify(stateFinal.inventory))
@@ -740,6 +739,57 @@ const retryCreate = store.createWarehouseInventoryItem(failPayload)
 assert.equal(retryCreate.ok, true, 'Retry after storage recovery must succeed')
 assert.equal(store.readOperationsStore().inventory.length, invCountBeforeFail + 1)
 assert.equal(catalog.some(a => a.id === retryCreate.item.assetId && a.name === 'Crystal Candelabra Tall'), true)
+
+console.log('Test 13: Partial stock at approval, safe retry, and explicit manifest release...')
+const partialAssetId = retryCreate.item.assetId
+const partialProject = {
+  ...sampleProject,
+  id: 'approval-with-stock-shortage',
+  brief: {
+    ...sampleProject.brief,
+    requirements: [{ assetId: partialAssetId, quantity: 22 }],
+    customItems: [],
+    rentals: [],
+  },
+}
+for (let attempt = 0; attempt < 2; attempt++) {
+  const order = store.publishApprovedEventToWarehouse(partialProject, eventManagerActor)
+  assert.equal(order.stockLines[0].allocatedQty, 18)
+  assert.equal(order.stockLines[0].deficitQty, 4)
+  assert.equal(order.stockLines[0].releasedForLoadQty, 0)
+}
+const pendingStockState = store.readOperationsStore()
+const pendingInventory = pendingStockState.inventory.find((item) => item.assetId === partialAssetId)
+assert.equal(pendingInventory.allocatedStock, 18)
+assert.equal(pendingInventory.availableStock, 0)
+const shortages = pendingStockState.deficitQueue.filter((entry) => entry.eventId === partialProject.id)
+assert.equal(shortages.length, 1)
+assert.equal(shortages[0].shortageQty, 4)
+assert.equal(store.getEventManifestLines(pendingStockState, partialProject.id).length, 0)
+assert.equal(store.updateManifestLoadedQuantity(partialProject.id, partialAssetId, 1).ok, false)
+assert.equal(store.prepareStockManifest(eventManagerActor, partialProject.id).ok, false)
+assert.equal(store.prepareStockManifest(warehouseManagerActor, partialProject.id).ok, true)
+assert.equal(store.prepareStockManifest(warehouseManagerActor, partialProject.id).ok, true)
+const releasedLines = store.getEventManifestLines(store.readOperationsStore(), partialProject.id)
+assert.equal(releasedLines.length, 1)
+assert.equal(releasedLines[0].plannedQty, 18)
+assert.equal(releasedLines[0].loadedQty, 0)
+const topUp = store.createAcquisitionOrder({
+  eventId: partialProject.id,
+  assetId: partialAssetId,
+  deficitId: shortages[0].id,
+  supplierName: 'Grand Pacific Furnishings',
+  quantity: 4,
+  unitCost: 120,
+  actorName: warehouseManagerActor.name,
+  receiveImmediately: true,
+})
+assert.equal(topUp.ok, true)
+const stateAfterTopUp = store.readOperationsStore()
+assert.equal(stateAfterTopUp.orderRequests.find((order) => order.eventId === partialProject.id).stockLines[0].allocatedQty, 22)
+assert.equal(store.getEventManifestLines(stateAfterTopUp, partialProject.id)[0].plannedQty, 18)
+assert.equal(store.prepareStockManifest(warehouseManagerActor, partialProject.id).ok, true)
+assert.equal(store.getEventManifestLines(store.readOperationsStore(), partialProject.id)[0].plannedQty, 22)
 
 console.log('All Operations Store verification checks passed successfully!')
 mockWin.removeEventListener('lumiere:operations-store-updated', onUpdate)

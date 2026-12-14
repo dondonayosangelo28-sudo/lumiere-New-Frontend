@@ -1119,7 +1119,7 @@ export function reconcileLegacyIncidentInventory(
  * 1. The Team Lead's final Return Checklist has been submitted.
  * 2. All outbound manifest items have verified return counts.
  * 3. All Missing Item Reports and Damage Reports for the event have a documented resolution.
- * 4. All direct-to-venue rental return confirmations and discrepancies are resolved.
+ * 4. The Team Lead has recorded rental handbacks.
  * Idempotent: repeated calls return `{ ok: true, alreadyClosed: true }` preserving original closeout
  * metadata, inventory state, and external API side effects.
  */
@@ -1228,19 +1228,6 @@ export function closeWarehouseEventAccountability(
       }
     }
 
-    const unresolvedRentalDiscrepancies = order.rentals.filter(
-      (r) =>
-        (r.venueReceipt?.hasDiscrepancy && r.venueReceipt.resolutionStatus !== "Resolved") ||
-        (r.supplierReturn?.hasDiscrepancy && r.supplierReturn.resolutionStatus !== "Resolved"),
-    )
-    if (unresolvedRentalDiscrepancies.length > 0) {
-      const names = unresolvedRentalDiscrepancies.map((r) => `${r.vendorName} (${r.itemName})`).join(", ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): Document a resolution for all rental delivery/return discrepancies before closing the event: ${names}.`,
-      }
-    }
-
     const activeTrips = (order.dispatchBatches ?? []).filter(
       (b) => !b.deletedAt && b.stage !== "Cancelled",
     )
@@ -1287,7 +1274,7 @@ export function closeWarehouseEventAccountability(
     order.closedAt = now
     order.closeoutNotes =
       closeoutNotes.trim() ||
-      "All outbound manifest returns, field incidents, and rental returns reconciled and signed off."
+      "Outbound manifest returns and field incidents reconciled. Rental handbacks recorded."
 
     // Return remaining un-transferred outbound stock to available warehouse inventory
     for (const line of order.stockLines) {
