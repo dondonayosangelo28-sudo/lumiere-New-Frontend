@@ -40,9 +40,9 @@ export type StatusFilter = "all" | Project["status"]
 
 // Event Pitches status row; "For presentation" is the existing ready status.
 const statusTabs: { key: StatusFilter; label: string }[] = [
-  { key: "all", label: "All pitches" },
+  { key: "all", label: "All Pitches" },
   { key: "draft", label: "Drafts" },
-  { key: "ready", label: "For presentation" },
+  { key: "ready", label: "For Presentation" },
   { key: "approved", label: "Approved" },
 ]
 

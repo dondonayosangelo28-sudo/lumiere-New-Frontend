@@ -1264,7 +1264,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                         {assignedRecords.length > 0
                           ? `${assignedRecords.length} assignment(s)`
                           : legacyCrewAssignments.length > 0
-                            ? `${legacyCrewAssignments.length} legacy assignment(s)`
+                            ? `${legacyCrewAssignments.length} assignment(s)`
                             : "Not configured"}
                       </div>
                     </div>

@@ -110,9 +110,9 @@ export function deriveAssetUsageHistoryFromStore(
       let dispatchSummary = `Requested ${line.approvedRequestedQty} · Allocated ${line.allocatedQty} · Loaded ${knownLoadedQty ?? "Unknown"} · Returned ${knownReturnedQty ?? "Not counted"} ${unit}`
 
       if (line.legacyReturnUncertain) {
-        statusLabel = "Returned (Uncertain Legacy Count)"
+        statusLabel = "Return Count Needs Review"
         statusTone = "warning"
-        dispatchSummary = `Requested ${line.approvedRequestedQty} · Allocated ${line.allocatedQty} · Loaded ${knownLoadedQty ?? "Unknown"} · Returned Uncertain (Legacy 0 unverified) ${unit}`
+        dispatchSummary = `Requested ${line.approvedRequestedQty} · Allocated ${line.allocatedQty} · Loaded ${knownLoadedQty ?? "Unknown"} · Returned Needs Review (0 unverified) ${unit}`
       } else if (knownLoadedQty === null && line.returnedQty > 0) {
         statusLabel = "Returned (Loaded Qty Unknown)"
         statusTone = "warning"

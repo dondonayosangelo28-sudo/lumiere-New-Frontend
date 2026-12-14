@@ -712,7 +712,7 @@ export function computeWarehouseOverviewData(
               status: "not-configured",
               activeRosterCount: 0,
               displayLabel: hasLegacyUnconfirmedCrew
-                ? "Not configured (legacy assignment needs roster confirmation)"
+                ? "Not configured (assignment needs roster confirmation)"
                 : "Not configured",
               hasLegacyUnconfirmedCrew,
             }
@@ -773,7 +773,7 @@ export function computeWarehouseOverviewData(
           plannedFabricationHours: 0,
           plannedEventAndCoordinationHours: 0,
           displayLabel: hasLegacyFreeTextSchedule
-            ? "Not configured (legacy text schedule requires Asia/Manila times)"
+            ? "Not configured (text schedule requires Asia/Manila times)"
             : "Not configured",
           hasLegacyFreeTextSchedule,
         }
@@ -1157,7 +1157,7 @@ export function computeWarehouseOverviewData(
     actionQueue.push({
       id: `act-flag-${eventId || "global"}-${job?.id || "evt"}-${flag.id}`,
       category: "legacy-review-flag",
-      categoryLabel: "Legacy Review Required",
+      categoryLabel: "Verification Required",
       severity: flag.blockingActions.length > 0 ? "danger" : "warning",
       title: `${job ? job.spec.name : eventTitle} — ${flag.code.replace(/_/g, " ")}`,
       description: flag.message,

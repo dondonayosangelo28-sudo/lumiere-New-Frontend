@@ -912,9 +912,9 @@ export default function PersonnelDeploymentModule({
           className="security-tabs mb-4! bg-panel"
         >
           {([
-            { key: "planning", label: "Event planning" },
-            { key: "schedule", label: "Crew schedule" },
-            { key: "leave", label: "Leave letters" },
+            { key: "planning", label: "Event Planning" },
+            { key: "schedule", label: "Crew Schedule" },
+            { key: "leave", label: "Leave Letters" },
           ] as const).map((t) => {
             const active = topTab === t.key
             return (

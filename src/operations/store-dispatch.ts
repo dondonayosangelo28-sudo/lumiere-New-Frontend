@@ -1,6 +1,13 @@
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
-import { getEventManifestLines, getStockLinePlannedLoadQty, getTripItemDamageSummary, mutateOperationsStore, type OpsActor } from "./store-core"
+import {
+  getEventManifestLines,
+  getStockLinePlannedLoadQty,
+  getTripItemDamageSummary,
+  mutateOperationsStore,
+  tryAutoCompleteWarehouseDispatch,
+  type OpsActor,
+} from "./store-core"
 import type {
   DispatchBatchDirection,
   DispatchBatchItem,
@@ -88,6 +95,7 @@ export function updateManifestLoadedQuantity(
     if (planned <= 0) return { ok: false, error: "Warehouse has not released this item for loading." }
     const clamped = Math.max(0, Math.min(planned, loadedQty))
     line.loadedQty = clamped
+    line.loadingCounted = true
     line.loadingVerified = clamped === planned
     if (notes !== undefined) line.notes = notes
 
@@ -140,11 +148,11 @@ export function submitFinalLoadingChecklist(
     const legacyBlocked = lines.filter((l) => l.blockedByLegacyReview)
     if (legacyBlocked.length > 0) {
       const detail = legacyBlocked
-        .map((l) => `${l.name} (${l.legacyReviewReason || "pending Warehouse migration review"})`)
+        .map((l) => `${l.name} (${l.legacyReviewReason || "Verification Required"})`)
         .join("; ")
       return {
         ok: false,
-        error: `LOADING SIGN-OFF BLOCKED: Warehouse must review and resolve legacy verification evidence before new loading sign-off can proceed for: ${detail}.`,
+        error: `LOADING SIGN-OFF BLOCKED: Warehouse must complete Verification Required review before loading sign-off can proceed for: ${detail}.`,
       }
     }
 
@@ -243,11 +251,11 @@ export function confirmOutboundDeparture(
     const legacyBlocked = lines.filter((l) => l.blockedByLegacyReview)
     if (legacyBlocked.length > 0) {
       const detail = legacyBlocked
-        .map((l) => `${l.name} (${l.legacyReviewReason || "pending Warehouse migration review"})`)
+        .map((l) => `${l.name} (${l.legacyReviewReason || "Verification Required"})`)
         .join("; ")
       return {
         ok: false,
-        error: `DISPATCH BLOCKED: Warehouse must resolve legacy verification review before outbound departure can be confirmed for: ${detail}.`,
+        error: `DISPATCH BLOCKED: Warehouse must complete Verification Required review before outbound departure can be confirmed for: ${detail}.`,
       }
     }
 
@@ -822,7 +830,7 @@ export function reconcileLegacyReturnTotal(
     if (!allTripsCounted) {
       return {
         ok: false,
-        error: "Record verified return counts for every trip carrying this asset before replacing the legacy total.",
+        error: "Record verified return counts for every trip carrying this asset before replacing the recorded total.",
       }
     }
 
@@ -866,6 +874,7 @@ export function reconcileLegacyReturnTotal(
     stockLine.returnCounted = true
     stockLine.legacyReturnUncertain = false
     stockLine.legacyEventReturnedQty = undefined
+    tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const }
   })
   void eventLabel
@@ -881,14 +890,14 @@ export function reconcileLegacyReturnManually(
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
-      error: "Only the Warehouse Operations Manager can perform manual legacy return reconciliation.",
+      error: "Only the Warehouse Operations Manager can perform manual return count reconciliation.",
     }
   }
   if (!Number.isInteger(payload.verifiedQty) || payload.verifiedQty < 0) {
     return { ok: false, error: "Verified return quantity must be a whole number (0 or greater)." }
   }
   if (!payload.reason.trim()) {
-    return { ok: false, error: "Enter a documented reason for manual legacy return reconciliation." }
+    return { ok: false, error: "Enter a documented reason for manual return count reconciliation." }
   }
   let eventLabel = eventId
   const res = mutateOperationsStore((draft) => {
@@ -943,6 +952,7 @@ export function reconcileLegacyReturnManually(
     stockLine.returnCounted = true
     stockLine.legacyReturnUncertain = false
     stockLine.legacyEventReturnedQty = undefined
+    tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const }
   })
   void eventLabel
@@ -1226,7 +1236,7 @@ export function advanceDispatchBatchStage(
         if (line.legacyReturnUncertain) {
           return {
             ok: false,
-            error: `Item "${item.name}" has an uncertain legacy return count that must be reconciled first.`,
+            error: `Item "${item.name}" has a return count that needs review and must be reconciled first.`,
           }
         }
         if (!item.returnCounted) {
@@ -1290,6 +1300,7 @@ export function advanceDispatchBatchStage(
       batch.returnDepartedAt = batch.returnDepartedAt || now
       batch.departedAt = batch.departedAt || now
       batch.updatedAt = now
+      tryAutoCompleteWarehouseDispatch(draft, order, actor)
       return { ok: true }
     }
 
@@ -1382,6 +1393,7 @@ export function cancelDispatchBatch(
     batch.cancelReason = payload.reason?.trim() || `Cancelled by ${actor.name}`
     if (payload.deleteFromDispatch) batch.deletedAt = batch.cancelledAt
     batch.updatedAt = batch.cancelledAt
+    tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const }
   })
   if (res.ok) {

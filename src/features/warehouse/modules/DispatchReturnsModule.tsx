@@ -1,20 +1,15 @@
 import { useEffect, useState } from "react"
 import {
   ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
   PackageCheck,
   Plus,
-  ShieldAlert,
   Truck,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
 import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
-import { TabBar, Visual, fmtStamp, textareaCls } from "../../event-manager/shared"
 import {
   advanceDispatchBatchStage,
   cancelDispatchBatch,
-  closeWarehouseEventAccountability,
   confirmOutboundDeparture,
   createDispatchBatch,
   getEventDispatchBatchBalances,
@@ -40,7 +35,6 @@ import type {
   DispatchBatchDirection,
   DispatchBatchRecord,
 } from "../../../operations/types"
-import { deriveAssetUsageHistoryFromStore } from "./asset-history"
 import { notifyMutationResult, useNotify } from "../warehouse-shared"
 
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
@@ -117,22 +111,12 @@ function openManifestPrintWindow(title: string, subtitle: string, rows: { code: 
   w.print()
 }
 
-export type DispatchSubTabKey = "manifest" | "transport" | "returns"
-
-function mapSubViewToTab(subView?: WarehouseSubView): DispatchSubTabKey {
-  if (subView === "transport") return "transport"
-  if (subView === "returns" || subView === "incidents") return "returns"
-  return "manifest"
-}
-
 export default function DispatchReturnsModule({
   actor,
   initialEventId,
-  initialSubView,
   navUpdatedAt,
   embedded = false,
   onNavigate,
-  onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -147,31 +131,26 @@ export default function DispatchReturnsModule({
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
+  void onNavigate
 
   const [selectedEventId, setSelectedEventId] = useState(initialEventId)
-  const [activeTab, setActiveTab] = useState<DispatchSubTabKey>(() =>
-    mapSubViewToTab(initialSubView),
-  )
 
   useEffect(() => {
     setSelectedEventId(initialEventId)
     setWorkspaceBatchId(null)
     setCreateBatchDir(null)
+    setConfirmDepartureOpen(false)
+    setReconcileReturnsOpen(false)
   }, [initialEventId, navUpdatedAt])
 
-  useEffect(() => {
-    if (initialSubView) {
-      setActiveTab(mapSubViewToTab(initialSubView))
-    }
-  }, [initialSubView])
-  // Outbound departure inputs
+  // Outbound departure modal state
+  const [confirmDepartureOpen, setConfirmDepartureOpen] = useState(false)
   const [vehiclePlate, setVehiclePlate] = useState("NGA-4821 (Lumière Box Truck 02)")
   const [driverName, setDriverName] = useState("R. Santos")
   const [departureNotes, setDepartureNotes] = useState("")
 
-  // Return closeout notes
-  const [closeoutNotes, setCloseoutNotes] = useState("")
-
+  // Return count reconciliation modal state
+  const [reconcileReturnsOpen, setReconcileReturnsOpen] = useState(false)
   const [legacyReconDrafts, setLegacyReconDrafts] = useState<
     Record<string, { qty: string; reason: string }>
   >({})
@@ -197,16 +176,27 @@ export default function DispatchReturnsModule({
   if (!embedded && !selectedEventId) {
     for (const candidate of state.orderRequests) {
       const lines = getEventManifestLines(state, candidate.eventId)
-      const hasShortfall = lines.some((line) => line.loadedQty < line.plannedQty || line.blockedByLegacyReview)
+      const awaitingLoading =
+        !candidate.warehouseClosed &&
+        lines.length > 0 &&
+        !lines.some((line) => line.loadingCounted)
+      const hasLoadingShortfall = lines.some(
+        (line) => line.loadingCounted && line.loadedQty < line.plannedQty,
+      )
+      const hasVerificationRequired = lines.some((line) => line.blockedByLegacyReview)
+      const hasCloseoutShortfall = lines.some(
+        (line) => line.loadedQty < line.plannedQty || line.blockedByLegacyReview,
+      )
       const hasIncident = state.incidentReports.some(
         (report) => report.eventId === candidate.eventId && report.resolutionStatus !== "Resolved",
       )
       if (reconcileFilter === "reconciled") {
-        if (hasShortfall || hasIncident || !candidate.warehouseClosed) continue
+        if (hasCloseoutShortfall || hasIncident || !candidate.warehouseClosed) continue
       } else if (candidate.warehouseClosed) {
         continue
       }
-      if (reconcileFilter === "attention" && !hasShortfall && !hasIncident) continue
+      const needsAttention = hasLoadingShortfall || hasVerificationRequired
+      if (reconcileFilter === "attention" && !needsAttention) continue
 
       const matchesEvent = (candidate.eventTitle + " " + candidate.id + " " + candidate.venue)
         .toLowerCase().includes(normalizedQuery)
@@ -234,10 +224,16 @@ export default function DispatchReturnsModule({
 
       const isFilteringBatches = stageFilter !== "all" || directionFilter !== "all"
       if (!matchingBatches.length && (isFilteringBatches || !matchesEvent)) continue
-      const needsAttention = hasShortfall || hasIncident
       const planned = lines.reduce((total, line) => total + line.plannedQty, 0)
       const loaded = lines.reduce((total, line) => total + Math.min(line.loadedQty, line.plannedQty), 0)
-      eventEntries.push({ order: candidate, needsAttention, loadingPercent: planned ? Math.round(loaded / planned * 100) : 0 })
+      eventEntries.push({
+        order: candidate,
+        needsAttention,
+        awaitingLoading,
+        hasLoadingShortfall,
+        hasVerificationRequired,
+        loadingPercent: planned ? Math.round(loaded / planned * 100) : 0,
+      })
     }
     const todayDay = manilaDayNumber(new Date())
     eventEntries.sort((a, b) => compareEventProximity(a.order.startDateTime, b.order.startDateTime, todayDay))
@@ -304,7 +300,6 @@ export default function DispatchReturnsModule({
     setWorkspaceBatchId(null)
     setCreateBatchDir(null)
     setDepartureNotes("")
-    setCloseoutNotes("")
   }
 
   const order = state.orderRequests.find((candidate) => candidate.eventId === (embedded ? initialEventId : selectedEventId))
@@ -334,36 +329,10 @@ export default function DispatchReturnsModule({
         Prepare Manifest
       </Button>
     )
-  const totalPlanned = manifestLines.reduce((sum, l) => sum + l.plannedQty, 0)
-  const totalLoaded = manifestLines.reduce((sum, l) => sum + l.loadedQty, 0)
-  const outboundReturnLines = manifestLines.filter((l) => l.loadedQty > 0)
-  const uncountedReturnLines = outboundReturnLines.filter(
-    (l) => !l.returnCounted || l.legacyReturnUncertain,
+  const uncertainReturnLines = manifestLines.filter(
+    (l) => l.loadedQty > 0 && l.legacyReturnUncertain,
   )
-  const totalReturned = manifestLines.reduce(
-    (sum, l) =>
-      sum + ((l.returnCounted || l.returnedQty > 0) && !l.legacyReturnUncertain ? l.returnedQty : 0),
-    0,
-  )
-  const loadingProgressPct =
-    totalPlanned > 0 ? Math.min(100, Math.round((totalLoaded / totalPlanned) * 100)) : 0
-  const shortfalls = manifestLines.filter((l) => l.loadedQty < l.plannedQty)
-  const legacyBlockedLines = manifestLines.filter((l) => l.blockedByLegacyReview)
 
-  const eventIncidents = state.incidentReports.filter((r) => r.eventId === order.eventId)
-  const openEventIncidentsCount = eventIncidents.filter(
-    (r) => r.resolutionStatus !== "Resolved",
-  ).length
-  const pendingReconCount = eventIncidents.filter(
-    (r) => r.needsWarehouseInventoryReconciliation === true,
-  ).length
-  const firstActionableIncident =
-    eventIncidents.find(
-      (r) => r.resolutionStatus !== "Resolved" || r.needsWarehouseInventoryReconciliation,
-    ) ?? eventIncidents[0]
-  const dutyAssignments = order.eventAssignments ?? []
-  const dutySchedules = order.eventSchedules ?? []
-  const dutyContributions = order.eventContributions ?? []
   const eventBatches = (order.dispatchBatches ?? []).filter((batch) => !batch.deletedAt)
   const selectedBatch = eventBatches.find((batch) => batch.id === workspaceBatchId)
   const eventBalances = getEventDispatchBatchBalances(state, order.eventId)
@@ -495,857 +464,6 @@ export default function DispatchReturnsModule({
     />
   )
 
-  const renderEventManifestAndReturnsControls = (sectionFilter?: "manifest" | "transport" | "returns") => {
-    const showTab = sectionFilter ?? activeTab
-    return (
-      <>
-        {/* ─── SUBVIEW A: EVENT MANIFEST & LOADING ─── */}
-        {showTab === "manifest" && (
-          <div className="space-y-6">
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-base font-bold text-foreground">
-                    Combined Dispatch Manifest &amp; Loading Progress ({manifestLines.length} lines)
-                  </h3>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Combines allocated stock lines and verified <strong>Ready to Load</strong> custom
-                    assets without duplicate lines or stale quantities. Planned, loaded, and returned
-                    counts remain distinct.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="info">
-                    Loaded: {totalLoaded} / {totalPlanned} ({loadingProgressPct}%)
-                  </Badge>
-                  {legacyBlockedLines.length > 0 && (
-                    <Badge tone="danger">
-                      {legacyBlockedLines.length} Legacy Review Blocker(s)
-                    </Badge>
-                  )}
-                </div>
-              </div>
-
-              {/* Loading Progress Bar */}
-              <div className="space-y-1">
-                <div
-                  role="progressbar"
-                  aria-label="Manifest loading progress"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={loadingProgressPct}
-                  className="h-2 w-full overflow-hidden rounded-full bg-elev"
-                >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${shortfalls.length === 0 && totalPlanned > 0
-                      ? "bg-emerald-500"
-                      : "bg-amber-500"
-                      }`}
-                    style={{ width: `${loadingProgressPct}%` }}
-                  />
-                </div>
-              </div>
-
-              {legacyBlockedLines.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 p-4 text-xs">
-                  <div className="space-y-1 text-danger">
-                    <div className="flex items-center gap-1.5 font-bold">
-                      <ShieldAlert className="size-4 shrink-0" />
-                      <span>
-                        New Loading Sign-Off Blocked Pending Warehouse Migration Review (
-                        {legacyBlockedLines.length})
-                      </span>
-                    </div>
-                    <ul className="list-disc pl-5 space-y-0.5 text-foreground">
-                      {legacyBlockedLines.map((l) => (
-                        <li key={l.lineId}>
-                          <strong>{l.name}:</strong> {l.legacyReviewReason || "Unresolved legacy review"}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      onNavigate("module-crew-scheduling", {
-                        eventId: order.eventId,
-                        subView: "crew",
-                      })
-                    }
-                  >
-                    Resolve in Crew &amp; Scheduling
-                  </Button>
-                </div>
-              )}
-
-              {manifestLines.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No stock allocations or verified Ready to Load custom items are released onto the
-                  manifest yet.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-line uppercase tracking-wider text-muted-foreground">
-                        <th className="py-2.5 pr-3">Item &amp; Source</th>
-                        <th className="py-2.5 pr-3 text-right">Req.</th>
-                        <th className="py-2.5 pr-3 text-right">Alloc.</th>
-                        <th className="py-2.5 pr-3 text-right">Planned</th>
-                        <th className="py-2.5 pr-3 text-right">Loaded</th>
-                        <th className="py-2.5 pr-3 text-right">Shortfall</th>
-                        <th className="py-2.5 pr-3 text-right">Returned</th>
-                        <th className="py-2.5">Gate / Line Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {manifestLines.map((line) => {
-                        const stockRec = order.stockLines.find((s) => s.assetId === line.sourceId)
-                        return (
-                          <tr key={line.lineId}>
-                            <td className="py-3 pr-3">
-                              <div className="font-semibold text-foreground">{line.name}</div>
-                              <div className="text-muted-foreground">
-                                <span className="font-mono">{line.code}</span> ·{" "}
-                                {line.sourceType === "custom" ? "Custom Fabrication" : "Stock Asset"}
-                              </div>
-                            </td>
-                            <td className="py-3 pr-3 text-right tabular-nums">
-                              {stockRec?.approvedRequestedQty ?? line.plannedQty}
-                            </td>
-                            <td className="py-3 pr-3 text-right tabular-nums">
-                              {stockRec?.allocatedQty ?? line.plannedQty}
-                            </td>
-                            <td className="py-3 pr-3 text-right font-semibold tabular-nums">
-                              {line.plannedQty} {line.unit}
-                            </td>
-                            <td className="py-3 pr-3 text-right font-semibold tabular-nums text-foreground">
-                              {line.loadedQty}
-                            </td>
-                            <td className="py-3 pr-3 text-right font-bold tabular-nums text-danger">
-                              {line.shortfallQty}
-                            </td>
-                            <td className="py-3 pr-3 text-right tabular-nums">
-                              {line.returnedQty}
-                            </td>
-                            <td className="py-3">
-                              {line.blockedByLegacyReview ? (
-                                <Badge tone="danger">Blocked: Legacy Review</Badge>
-                              ) : line.shortfallQty > 0 ? (
-                                <Badge tone="warning">
-                                  Loading Shortfall ({line.shortfallQty})
-                                </Badge>
-                              ) : (
-                                <Badge tone="success">Full Load Verified</Badge>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Team Lead Sign-off + Warehouse Outbound Departure */}
-              <div className="grid gap-4 border-t border-line pt-4 md:grid-cols-2 text-xs">
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-2">
-                  <div className="font-semibold text-foreground">
-                    1. Team Lead Final Loading Checklist (Ground Crew Ownership)
-                  </div>
-                  {order.loadingChecklist ? (
-                    <div className="space-y-1 text-muted-foreground">
-                      <div>
-                        <Badge tone="success">Submitted</Badge> by{" "}
-                        <strong className="text-foreground">
-                          {order.loadingChecklist.submittedByName}
-                        </strong>{" "}
-                        ({order.loadingChecklist.submittedByEmail})
-                      </div>
-                      <div>Timestamp: {fmtStamp(order.loadingChecklist.submittedAt)}</div>
-                      <div>Notes: “{order.loadingChecklist.notes}”</div>
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground">
-                      Only the designated Event Team Lead (
-                      <strong className="text-foreground">
-                        {order.teamLeadName || "Not selected"}
-                      </strong>
-                      ) can submit the Loading Checklist once shortfalls and legacy blockers are 0.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-3">
-                  <div className="font-semibold text-foreground">
-                    2. Warehouse Outbound Vehicle Departure Confirmation
-                  </div>
-                  {order.outboundDeparture ? (
-                    <div className="space-y-1 text-muted-foreground">
-                      <div>
-                        <Badge tone="success">Outbound Departure Confirmed</Badge> by{" "}
-                        <strong className="text-foreground">
-                          {order.outboundDeparture.confirmedByName}
-                        </strong>{" "}
-                        at {fmtStamp(order.outboundDeparture.confirmedAt)}
-                      </div>
-                      <div>
-                        Vehicle:{" "}
-                        <strong className="text-foreground">
-                          {order.outboundDeparture.vehiclePlate}
-                        </strong>{" "}
-                        · Driver:{" "}
-                        <strong className="text-foreground">
-                          {order.outboundDeparture.driverName}
-                        </strong>
-                      </div>
-                      <div>Notes: “{order.outboundDeparture.notes}”</div>
-                    </div>
-                  ) : embedded ? (
-                    <p className="text-muted-foreground">
-                      Outbound departure is not yet confirmed. Manage dispatch departures in the dedicated Dispatch &amp; Returns module.
-                    </p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <Input
-                          value={vehiclePlate}
-                          onChange={(e) => setVehiclePlate(e.target.value)}
-                          placeholder="Vehicle plate / truck ID"
-                        />
-                        <Input
-                          value={driverName}
-                          onChange={(e) => setDriverName(e.target.value)}
-                          placeholder="Driver name"
-                        />
-                      </div>
-                      <Input
-                        value={departureNotes}
-                        onChange={(e) => setDepartureNotes(e.target.value)}
-                        placeholder="Outbound gate clearance remarks…"
-                      />
-                      <Button
-                        type="button"
-                        icon={Truck}
-                        disabled={
-                          !order.loadingChecklist ||
-                          shortfalls.length > 0 ||
-                          legacyBlockedLines.length > 0
-                        }
-                        onClick={() => {
-                          const res = confirmOutboundDeparture(actor, order.eventId, {
-                            vehiclePlate,
-                            driverName,
-                            notes: departureNotes,
-                          })
-                          notifyMutationResult(
-                            notify,
-                            res,
-                            res.ok && res.alreadyConfirmed
-                              ? `Outbound departure for ${order.eventTitle} was already confirmed earlier.`
-                              : `Confirmed outbound vehicle departure for ${order.eventTitle}.`,
-                          )
-                        }}
-                      >
-                        Confirm Outbound Departure
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </Card>
-          </div>
-        )}
-
-        {/* ─── SUBVIEW B: TRANSPORT, SETUP & DISMANTLING ─── */}
-        {showTab === "transport" && (
-          <div className="space-y-6">
-            {/* Checkpoint Records (Factual Only — No Fabricated Timestamps) */}
-            <Card className="p-6 space-y-4">
-              <h3 className="text-base font-bold text-foreground">
-                Transport &amp; Venue Arrival Checkpoints (Factual Records)
-              </h3>
-              <div className="grid gap-4 md:grid-cols-2 text-xs">
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-1.5">
-                  <div className="font-semibold text-foreground">Outbound Warehouse Departure</div>
-                  {order.outboundDeparture ? (
-                    <div className="space-y-1 text-muted-foreground">
-                      <div>
-                        <Badge tone="success">Confirmed</Badge> by{" "}
-                        <strong className="text-foreground">
-                          {order.outboundDeparture.confirmedByName}
-                        </strong>{" "}
-                        at {fmtStamp(order.outboundDeparture.confirmedAt)}
-                      </div>
-                      <div>
-                        Vehicle: {order.outboundDeparture.vehiclePlate} · Driver:{" "}
-                        {order.outboundDeparture.driverName}
-                      </div>
-                      <div>Notes: “{order.outboundDeparture.notes}”</div>
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground">
-                      Not departed yet (pending Team Lead loading checklist and Warehouse gate release).
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-1.5">
-                  <div className="font-semibold text-foreground">Venue Arrival Confirmation</div>
-                  {order.venueArrival ? (
-                    <div className="flex items-start gap-3">
-                      <Visual
-                        src={order.venueArrival.photoUrl}
-                        label="Venue arrival photo"
-                        className="size-16 shrink-0 rounded-md"
-                      />
-                      <div className="space-y-1 text-muted-foreground">
-                        <div>
-                          <Badge tone="success">Arrived at Venue</Badge> by{" "}
-                          <strong className="text-foreground">
-                            {order.venueArrival.submittedByName}
-                          </strong>{" "}
-                          at {fmtStamp(order.venueArrival.submittedAt)}
-                        </div>
-                        <div>Notes: “{order.venueArrival.notes}”</div>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground">
-                      Venue arrival photo not yet recorded by Event Team Lead.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </Card>
-
-            {/* Direct-to-Venue Rental Delivery & Receipts */}
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold text-foreground">
-                    External Rental Delivery &amp; Venue Receipts ({order.rentals.length})
-                  </h3>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    Direct-to-venue receipts recorded for{" "}
-                    {order.eventTitle}.
-                  </p>
-                </div>
-              </div>
-
-              {order.rentals.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  No external supplier rentals attached to this event.
-                </p>
-              ) : (
-                <div className="space-y-3 text-xs">
-                  {order.rentals.map((r) => (
-                    <div
-                      key={r.id}
-                      className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-foreground">
-                          {r.vendorName} — {r.itemName} (Qty {r.ApprovedRequestedQty})
-                        </span>
-                        <Badge
-                          tone={r.confirmationStatus === "Confirmed" ? "success" : "warning"}
-                        >
-                          {r.confirmationStatus}
-                        </Badge>
-                      </div>
-                      <div className="text-muted-foreground">
-                        Booking Ref:{" "}
-                        <strong className="text-foreground">
-                          {r.bookingReference || "Not entered"}
-                        </strong>{" "}
-                        · Delivery Mode:{" "}
-                        <strong className="text-foreground">
-                          {r.directToVenue ? "Direct-to-Venue" : "Via Warehouse"}
-                        </strong>
-                      </div>
-                      <div className="text-muted-foreground">
-                        Venue Receipt:{" "}
-                        {r.venueReceipt
-                          ? `${r.venueReceipt.deliveredQty}/${r.ApprovedRequestedQty} delivered — Verified by ${r.venueReceipt.verifiedByName} (${fmtStamp(r.venueReceipt.verifiedAt)})`
-                          : "Not yet confirmed at venue"}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-
-            {/* Per-Duty Setup, Event Support & Dismantling Assignments + Schedules */}
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold text-foreground">
-                    Per-Duty Event Operations: Loading, Setup, Event Support &amp; Dismantling
-                  </h3>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    Each operational duty retains its own assignment ID, phase, instructions, linked
-                    Asia/Manila schedules, progress, and independent completion status.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    onNavigate("module-crew-scheduling", {
-                      eventId: order.eventId,
-                      subView: "crew",
-                    })
-                  }
-                >
-                  Adjust Shifts in Crew &amp; Scheduling
-                </Button>
-              </div>
-
-              {dutyAssignments.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  No structured per-duty event-operation assignments scheduled yet.
-                </p>
-              ) : (
-                <div className="space-y-3 text-xs">
-                  {dutyAssignments.map((asg) => {
-                    const linked = dutySchedules.filter((s) => s.assignmentId === asg.id)
-                    const logs = dutyContributions.filter((c) => c.assignmentId === asg.id)
-                    const dutyLabel = asg.phase ?? asg.activityType ?? "event-ops"
-                    return (
-                      <div
-                        key={asg.id}
-                        className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {asg.id}
-                            </span>
-                            <span className="font-bold text-sm text-foreground">{asg.crewName}</span>
-                            <Badge tone="neutral">Duty: {dutyLabel}</Badge>
-                            <Badge
-                              tone={
-                                asg.status === "Completed"
-                                  ? "success"
-                                  : asg.status === "Submitted"
-                                    ? "info"
-                                    : "warning"
-                              }
-                            >
-                              {asg.status}
-                            </Badge>
-                          </div>
-                          <span className="text-muted-foreground">
-                            {linked.length} Shift(s) · {logs.length} Contribution Log(s)
-                          </span>
-                        </div>
-                        <p className="text-muted-foreground">
-                          Instructions: <strong className="text-foreground">{asg.instructions}</strong>
-                        </p>
-                        {linked.length > 0 && (
-                          <ul className="space-y-1 text-muted-foreground">
-                            {linked.map((s) => (
-                              <li key={s.id} className="font-mono">
-                                • {s.startDateTime.replace("T", " ")} →{" "}
-                                {s.endDateTime.replace("T", " ")} ({s.plannedProductiveHours}h ·{" "}
-                                {s.status})
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-
-              {order.crewAssignments.length > 0 && (
-                <details className="border-t border-line pt-3 text-xs text-muted-foreground">
-                  <summary className="cursor-pointer font-semibold text-foreground">
-                    Preserved Legacy Event Crew Records ({order.crewAssignments.length})
-                  </summary>
-                  <ul className="mt-2 space-y-1">
-                    {order.crewAssignments.map((a) => (
-                      <li key={a.id}>
-                        • <strong>{a.crewName}</strong> ({a.taskStatus}) — {a.duties}
-                        {a.legacyScheduleText ? ` · Legacy schedule: “${a.legacyScheduleText}”` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </Card>
-          </div>
-        )}
-
-        {/* ─── SUBVIEW C: RETURNS, DAMAGE & CLOSEOUT ─── */}
-        {showTab === "returns" && (
-          <div className="space-y-6">
-            {/* Post-Event Return Quantities & Discrepancy Comparison */}
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-base font-bold text-foreground">
-                    Return Verification, Discrepancies &amp; Warehouse Accountability Closeout
-                  </h3>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Warehouse can close accountability only after Team Lead Return Checklist
-                    submission, recorded rental handbacks, and documented resolution of missing or damaged warehouse assets.
-                  </p>
-                </div>
-                <Badge tone={order.warehouseClosed ? "success" : "warning"}>
-                  {order.warehouseClosed
-                    ? `Closed by ${order.closedByName} (${fmtStamp(order.closedAt!)})`
-                    : "Warehouse Accountability Open"}
-                </Badge>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-3.5">
-                  <div className="font-semibold text-foreground">Warehouse Arrival Confirmation</div>
-                  {order.warehouseArrival ? (
-                    <div className="mt-1 text-muted-foreground">
-                      Confirmed by{" "}
-                      <strong className="text-foreground">
-                        {order.warehouseArrival.submittedByName}
-                      </strong>{" "}
-                      at {fmtStamp(order.warehouseArrival.submittedAt)}
-                    </div>
-                  ) : (
-                    <div className="mt-1 text-muted-foreground">
-                      Awaiting Team Lead arrival photo at warehouse.
-                    </div>
-                  )}
-                </div>
-                <div className="rounded-xl border border-line bg-fg/[0.02] p-3.5">
-                  <div className="font-semibold text-foreground">Final Return Checklist</div>
-                  {order.returnChecklist ? (
-                    <div className="mt-1 text-muted-foreground">
-                      Submitted by{" "}
-                      <strong className="text-foreground">
-                        {order.returnChecklist.submittedByName}
-                      </strong>{" "}
-                      at {fmtStamp(order.returnChecklist.submittedAt)}
-                    </div>
-                  ) : (
-                    <div className="mt-1 text-muted-foreground">
-                      Pending submission by Event Team Lead.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Distinct Outbound vs Returned Comparison Table */}
-              {manifestLines.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-line uppercase tracking-wider text-muted-foreground">
-                        <th className="py-2 pr-3">Item</th>
-                        <th className="py-2 pr-3 text-right">Loaded Outbound</th>
-                        <th className="py-2 pr-3 text-right">Returned</th>
-                        <th className="py-2 pr-3 text-right">Missing / Variance</th>
-                        <th className="py-2">Asset History Classification</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {manifestLines.map((line) => {
-                        const invMatch = state.inventory.find((i) => i.assetId === line.sourceId)
-                        const histRec = invMatch
-                          ? deriveAssetUsageHistoryFromStore(
-                            invMatch,
-                            [order],
-                            state.incidentReports,
-                          )[0]
-                          : undefined
-                        const isCounted = Boolean(line.returnCounted)
-                        const isUncertainLegacy = Boolean(line.legacyReturnUncertain)
-                        const isPendingReturn =
-                          !isUncertainLegacy && !isCounted && line.returnedQty === 0 && line.loadedQty > 0
-                        const variance =
-                          isUncertainLegacy || isPendingReturn
-                            ? null
-                            : Math.max(0, line.loadedQty - line.returnedQty)
-                        return (
-                          <tr key={line.lineId}>
-                            <td className="py-2.5 pr-3 font-semibold text-foreground">{line.name}</td>
-                            <td className="py-2.5 pr-3 text-right tabular-nums">
-                              {line.loadedQty} {line.unit}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right tabular-nums font-semibold">
-                              {isUncertainLegacy ? (
-                                <Badge tone="warning">Uncertain Legacy Count</Badge>
-                              ) : isPendingReturn ? (
-                                <Badge tone="warning">Not counted yet</Badge>
-                              ) : isCounted && line.returnedQty === 0 ? (
-                                <span className="inline-flex items-center gap-1.5">
-                                  <span>0 {line.unit}</span>
-                                  <Badge tone="danger">Confirmed 0</Badge>
-                                </span>
-                              ) : (
-                                `${line.returnedQty} ${line.unit}`
-                              )}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right tabular-nums font-bold text-danger">
-                              {variance === null ? (
-                                <span className="text-muted-foreground font-normal">
-                                  {isUncertainLegacy ? "Uncertain" : "Pending count"}
-                                </span>
-                              ) : (
-                                variance
-                              )}
-                            </td>
-                            <td className="py-2.5">
-                              {histRec ? (
-                                <Badge tone={histRec.statusTone}>
-                                  {histRec.usageKind === "confirmed"
-                                    ? `Confirmed · ${histRec.statusLabel}`
-                                    : `Reservation · ${histRec.statusLabel}`}
-                                </Badge>
-                              ) : (
-                                <Badge tone="neutral">Custom Manifest Line</Badge>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                  <div className="mt-1.5 text-[11px] text-muted-foreground">
-                    Total Loaded: {totalLoaded} · Total Counted Returned: {totalReturned} (
-                    {outboundReturnLines.length - uncountedReturnLines.length}/
-                    {outboundReturnLines.length} outbound lines verified)
-                  </div>
-                  {!order.warehouseClosed && legacyBlockedLines.length > 0 && (
-                    <div className="mt-3 space-y-2 rounded-xl border border-warning/30 bg-warning/5 p-3 text-xs">
-                      <div className="font-semibold text-foreground">
-                        Manual Legacy Return Reconciliation ({legacyBlockedLines.length})
-                      </div>
-                      {legacyBlockedLines.map((line) => {
-                        const lrDraft = legacyReconDrafts[line.sourceId] ?? {
-                          qty: String(line.returnedQty),
-                          reason: "",
-                        }
-                        return (
-                          <div key={line.lineId} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_96px_minmax(0,1.4fr)_auto] items-end pt-1">
-                            <div>
-                              <div className="font-medium text-foreground">{line.name}</div>
-                              <div className="text-[11px] text-muted-foreground">
-                                Outbound: {line.loadedQty} · Legacy returned: {line.returnedQty}
-                              </div>
-                            </div>
-                            <Field label="Verified Qty">
-                              <Input
-                                type="number"
-                                min={0}
-                                max={line.loadedQty}
-                                value={lrDraft.qty}
-                                onChange={(e) =>
-                                  setLegacyReconDrafts({
-                                    ...legacyReconDrafts,
-                                    [line.sourceId]: { ...lrDraft, qty: e.target.value },
-                                  })
-                                }
-                              />
-                            </Field>
-                            <Field label="Reconciliation Reason">
-                              <Input
-                                value={lrDraft.reason}
-                                onChange={(e) =>
-                                  setLegacyReconDrafts({
-                                    ...legacyReconDrafts,
-                                    [line.sourceId]: { ...lrDraft, reason: e.target.value },
-                                  })
-                                }
-                                placeholder="Document physical count verification…"
-                              />
-                            </Field>
-                            {!embedded && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => {
-                                  const res = reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
-                                    verifiedQty: Number(lrDraft.qty),
-                                    reason: lrDraft.reason,
-                                  })
-                                  notifyMutationResult(
-                                    notify,
-                                    res,
-                                    res.ok ? `Reconciled legacy return count for ${line.name}.` : "",
-                                  )
-                                }}
-                              >
-                                Reconcile
-                              </Button>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Damage & Missing Reports Contextual Link */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-fg/[0.02] p-4 text-xs">
-                <div className="space-y-1">
-                  <div className="text-sm font-bold text-foreground">
-                    Damage &amp; Missing Reports ({eventIncidents.length})
-                  </div>
-                  <div className="text-muted-foreground">
-                    {openEventIncidentsCount} pending resolution · {pendingReconCount} pending
-                    inventory reconciliation. Review evidence photos, resolve incidents, and
-                    complete legacy inventory reconciliation in Damage &amp; Missing Reports.
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  icon={ArrowRight}
-                  onClick={() =>
-                    onNavigate("module-damage-missing-reports", {
-                      eventId: order.eventId,
-                      ...(firstActionableIncident ? { reportId: firstActionableIncident.id } : {}),
-                      subView: "incidents",
-                    })
-                  }
-                >
-                  Open Damage &amp; Missing Reports
-                </Button>
-              </div>
-
-              {/* Rental Handback Records */}
-              {order.rentals.length > 0 && (
-                <div className="space-y-3 border-t border-line pt-4 text-xs">
-                  <h4 className="text-sm font-bold text-foreground">
-                    External Rental Handbacks ({order.rentals.length})
-                  </h4>
-                  {order.rentals.map((r) => {
-                    const receiptDisc =
-                      r.venueReceipt?.hasDiscrepancy &&
-                      r.venueReceipt.resolutionStatus !== "Resolved"
-                    const returnDisc =
-                      r.supplierReturn?.hasDiscrepancy &&
-                      r.supplierReturn.resolutionStatus !== "Resolved"
-                    return (
-                      <div
-                        key={r.id}
-                        className="rounded-xl border border-line bg-fg/[0.02] p-4 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-foreground">
-                            {r.vendorName} — {r.itemName} (Req {r.ApprovedRequestedQty})
-                          </span>
-                          <Badge
-                            tone={
-                              !r.supplierReturn
-                                ? "warning"
-                                : receiptDisc || returnDisc
-                                  ? "danger"
-                                  : "success"
-                            }
-                          >
-                            {!r.supplierReturn
-                              ? "Awaiting Handback Check"
-                              : receiptDisc || returnDisc
-                                ? "Discrepancy Reported"
-                                : "Handback Recorded"}
-                          </Badge>
-                        </div>
-                        <div className="text-muted-foreground">
-                          Supplier Return:{" "}
-                          {r.supplierReturn
-                            ? `${r.supplierReturn.handedBackQty} handed back, ${r.supplierReturn.missingQty} missing, ${r.supplierReturn.damagedQty} damaged (${r.supplierReturn.discrepancyNotes})`
-                            : "Not yet recorded by Event Team Lead"}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-
-              {/* Accountability Closeout Gates & Sign-off */}
-              <div className="space-y-3 border-t border-line pt-4 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <Badge tone={order.returnChecklist ? "success" : "warning"}>
-                    Return Checklist: {order.returnChecklist ? "Submitted" : "Pending"}
-                  </Badge>
-                  <Badge tone={uncountedReturnLines.length === 0 ? "success" : "danger"}>
-                    Uncounted / Uncertain Returns: {uncountedReturnLines.length}
-                  </Badge>
-                  <Badge tone={openEventIncidentsCount === 0 ? "success" : "danger"}>
-                    Open Incidents: {openEventIncidentsCount}
-                  </Badge>
-                  <Badge tone={pendingReconCount === 0 ? "success" : "danger"}>
-                    Pending Inventory Reconciliations: {pendingReconCount}
-                  </Badge>
-                </div>
-                {pendingReconCount > 0 && !order.warehouseClosed && (
-                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
-                    Closeout is blocked until Warehouse completes the {pendingReconCount} pending legacy
-                    inventory reconciliation review(s) above.
-                  </div>
-                )}
-
-                {order.warehouseClosed ? (
-                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-foreground">
-                    <div className="font-bold text-emerald-700 dark:text-[#4ade80]">
-                      Warehouse Accountability Closed for {order.eventTitle}
-                    </div>
-                    <div className="mt-1">
-                      Closed by <strong>{order.closedByName}</strong> ({order.closedByEmail}) at{" "}
-                      {fmtStamp(order.closedAt!)}
-                    </div>
-                    <div className="mt-1 text-muted-foreground">Notes: “{order.closeoutNotes}”</div>
-                  </div>
-                ) : embedded ? (
-                  <p className="text-muted-foreground">
-                    Warehouse accountability is open. Return sign-off and closeout are performed in the dedicated Dispatch &amp; Returns module.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    <Field label="Warehouse Event Accountability Closeout Notes">
-                      <textarea
-                        className={textareaCls}
-                        rows={2}
-                        value={closeoutNotes}
-                        onChange={(e) => setCloseoutNotes(e.target.value)}
-                        placeholder="Final closeout reconciliation remarks…"
-                      />
-                    </Field>
-                    <Button
-                      type="button"
-                      icon={CheckCircle2}
-                      onClick={() => {
-                        const res = closeWarehouseEventAccountability(
-                          actor,
-                          order.eventId,
-                          closeoutNotes,
-                        )
-                        notifyMutationResult(
-                          notify,
-                          res,
-                          res.ok && res.alreadyClosed
-                            ? `Warehouse accountability for ${order.eventTitle} was already closed.`
-                            : `Closed Warehouse accountability for ${order.eventTitle}.`,
-                        )
-                      }}
-                    >
-                      Sign Off Return &amp; Close Warehouse Event Accountability
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </Card>
-          </div>
-        )}
-      </>
-    )
-  }
-
   return (
     <div className="min-w-0 space-y-6">
       {!embedded ? (
@@ -1364,6 +482,28 @@ export default function DispatchReturnsModule({
               actions={!order.warehouseClosed && (
                 <>
                   {prepareManifestAction}
+                  {actor.role === "Warehouse Operations Manager" &&
+                    !order.outboundDeparture &&
+                    Boolean(order.loadingChecklist) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        icon={Truck}
+                        onClick={() => setConfirmDepartureOpen(true)}
+                      >
+                        Confirm Departure
+                      </Button>
+                    )}
+                  {actor.role === "Warehouse Operations Manager" &&
+                    uncertainReturnLines.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setReconcileReturnsOpen(true)}
+                      >
+                        Reconcile Return Counts ({uncertainReturnLines.length})
+                      </Button>
+                    )}
                   <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
                 </>
               )}
@@ -1374,42 +514,7 @@ export default function DispatchReturnsModule({
         </>
       ) : (
         <div className="space-y-6">
-          <Card className="p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <TabBar
-                label="Dispatch and Returns workspace sections"
-                idPrefix="wh-dr-subtab"
-                value={activeTab}
-                onChange={setActiveTab}
-                tabs={[
-                  {
-                    key: "manifest",
-                    label: "Event Manifest & Loading",
-                    count: manifestLines.length,
-                  },
-                  {
-                    key: "transport",
-                    label: "Transport, Setup & Dismantling",
-                    count: dutyAssignments.length + order.rentals.length,
-                  },
-                  {
-                    key: "returns",
-                    label: "Returns, Damage & Closeout",
-                    count: openEventIncidentsCount + pendingReconCount,
-                  },
-                ]}
-              />
-              {onOpenModule && (
-                <Button type="button" variant="outline" onClick={onOpenModule}>
-                  Open in Dispatch &amp; Returns
-                </Button>
-              )}
-            </div>
-          </Card>
-
           {renderDispatchWorkspace()}
-
-          {renderEventManifestAndReturnsControls()}
         </div>
       )}
 
@@ -1628,6 +733,150 @@ export default function DispatchReturnsModule({
         )}
       </Modal>
 
+      {/* Confirm Outbound Departure Modal */}
+      <Modal
+        open={confirmDepartureOpen}
+        onClose={() => setConfirmDepartureOpen(false)}
+        title={`Confirm Outbound Departure — ${order.eventTitle}`}
+        panelClassName="max-w-lg"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Vehicle Plate / Truck ID">
+              <Input
+                value={vehiclePlate}
+                onChange={(e) => setVehiclePlate(e.target.value)}
+                placeholder="Vehicle plate / truck ID"
+              />
+            </Field>
+            <Field label="Driver Name">
+              <Input
+                value={driverName}
+                onChange={(e) => setDriverName(e.target.value)}
+                placeholder="Driver name"
+              />
+            </Field>
+          </div>
+          <Field label="Gate Clearance Remarks">
+            <Input
+              value={departureNotes}
+              onChange={(e) => setDepartureNotes(e.target.value)}
+              placeholder="Outbound gate clearance remarks…"
+            />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => setConfirmDepartureOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              icon={Truck}
+              onClick={() => {
+                const res = confirmOutboundDeparture(actor, order.eventId, {
+                  vehiclePlate,
+                  driverName,
+                  notes: departureNotes,
+                })
+                notifyMutationResult(
+                  notify,
+                  res,
+                  res.ok && res.alreadyConfirmed
+                    ? `Outbound departure for ${order.eventTitle} was already confirmed.`
+                    : `Confirmed outbound vehicle departure for ${order.eventTitle}.`,
+                )
+                if (res.ok) setConfirmDepartureOpen(false)
+              }}
+            >
+              Confirm Departure
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Return Count Reconciliation Modal */}
+      <Modal
+        open={reconcileReturnsOpen}
+        onClose={() => setReconcileReturnsOpen(false)}
+        title={`Reconcile Return Counts — ${order.eventTitle}`}
+        panelClassName="max-w-2xl"
+      >
+        <div className="space-y-3 text-xs">
+          {uncertainReturnLines.length === 0 ? (
+            <p className="text-muted-foreground">All outbound return counts are reconciled.</p>
+          ) : (
+            uncertainReturnLines.map((line) => {
+              const lrDraft = legacyReconDrafts[line.sourceId] ?? {
+                qty: String(line.returnedQty),
+                reason: "",
+              }
+              return (
+                <div
+                  key={line.lineId}
+                  className="grid gap-2 rounded-xl border border-line bg-elev/20 p-3 sm:grid-cols-[minmax(0,1fr)_96px_minmax(0,1.4fr)_auto] items-end"
+                >
+                  <div>
+                    <div className="font-medium text-foreground">{line.name}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Outbound: {line.loadedQty} · Recorded returned: {line.returnedQty}
+                    </div>
+                  </div>
+                  <Field label="Verified Qty">
+                    <Input
+                      type="number"
+                      min={0}
+                      max={line.loadedQty}
+                      value={lrDraft.qty}
+                      onChange={(e) =>
+                        setLegacyReconDrafts({
+                          ...legacyReconDrafts,
+                          [line.sourceId]: { ...lrDraft, qty: e.target.value },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Reconciliation Reason">
+                    <Input
+                      value={lrDraft.reason}
+                      onChange={(e) =>
+                        setLegacyReconDrafts({
+                          ...legacyReconDrafts,
+                          [line.sourceId]: { ...lrDraft, reason: e.target.value },
+                        })
+                      }
+                      placeholder="Document physical count verification…"
+                    />
+                  </Field>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      const res = reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
+                        verifiedQty: Number(lrDraft.qty),
+                        reason: lrDraft.reason,
+                      })
+                      notifyMutationResult(
+                        notify,
+                        res,
+                        res.ok ? `Reconciled return count for ${line.name}.` : "",
+                      )
+                      if (res.ok && uncertainReturnLines.length <= 1) {
+                        setReconcileReturnsOpen(false)
+                      }
+                    }}
+                  >
+                    Reconcile
+                  </Button>
+                </div>
+              )
+            })
+          )}
+          <div className="flex justify-end pt-1">
+            <Button type="button" variant="ghost" onClick={() => setReconcileReturnsOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

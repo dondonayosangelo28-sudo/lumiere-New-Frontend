@@ -11,8 +11,6 @@ import {
 import { OperationsPersistenceBanner } from "../../operations/OperationsPersistenceBanner"
 import AssetInventoryModule from "./modules/AssetInventoryModule"
 import OrderRequestsModule from "./modules/OrderRequestsModule"
-import DeficitQueueModule from "./modules/DeficitQueueModule"
-import AssetAcquisitionModule from "./modules/AssetAcquisitionModule"
 import CustomFabricationModule from "./modules/CustomFabricationModule"
 import PersonnelDeploymentModule from "./modules/PersonnelDeploymentModule"
 import DamageMissingReportsModule from "./modules/DamageMissingReportsModule"
@@ -23,8 +21,6 @@ import VendorsModule from "./modules/VendorsModule"
 export {
   AssetInventoryModule,
   OrderRequestsModule,
-  DeficitQueueModule,
-  AssetAcquisitionModule,
   CustomFabricationModule,
   PersonnelDeploymentModule,
   DamageMissingReportsModule,

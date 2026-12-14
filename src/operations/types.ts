@@ -300,6 +300,8 @@ export type StockAllocationLine = {
   loadedQty: number
   /** Quantity already transferred from allocatedStock to dispatchedStock */
   dispatchedQty?: number
+  /** Explicit flag distinguishing confirmed loading counts (including 0) from uncounted lines */
+  loadingCounted?: boolean
   /** Whether Ground Crew verified this line on the Loading Checklist */
   loadingVerified: boolean
   /** Quantity physically counted on return at Warehouse Arrival */
@@ -511,6 +513,7 @@ export type ManifestLineItem = {
   unit: string
   plannedQty: number
   loadedQty: number
+  loadingCounted?: boolean
   returnedQty: number
   returnCounted?: boolean
   legacyReturnUncertain?: boolean

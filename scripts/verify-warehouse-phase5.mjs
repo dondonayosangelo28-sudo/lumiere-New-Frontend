@@ -492,8 +492,8 @@ const leadRes = store.designateEventTeamLead(warehouseActor, {
 })
 assert.equal(leadRes.ok, true)
 
-const allocRes = store.allocateAllStockForEvent(evt.eventId)
-assert.ok(allocRes.allocatedLines >= 0, "Stock allocation should return allocation summary")
+const prepRes = store.prepareStockManifest(warehouseActor, evt.eventId)
+assert.equal(prepRes.ok, true, "Manifest preparation should succeed")
 state = store.readOperationsStore()
 const manifestLines = store.getEventManifestLines(state, evt.eventId)
 const firstLine = manifestLines.find((l) => l.plannedQty > 0)
@@ -590,31 +590,41 @@ const whArrivalRes = store.submitArrivalCheckpoint(jordanActor, {
 })
 assert.equal(whArrivalRes.ok, true)
 
-// Return count with shortage of 1 on firstLine; all others full
+// Return count: leave firstLine uncounted first to verify uncounted items block completion
 state = store.readOperationsStore()
 const returnManifest = store.getEventManifestLines(state, evt.eventId)
 for (const line of returnManifest) {
-  const retQty =
-    line.sourceId === firstLine.sourceId
-      ? Math.max(0, line.loadedQty - 1)
-      : line.loadedQty
-  assert.equal(store.updateManifestReturnedQuantity(evt.eventId, line.sourceId, retQty).ok, true)
+  if (line.sourceId === firstLine.sourceId) continue
+  assert.equal(store.updateManifestReturnedQuantity(evt.eventId, line.sourceId, line.loadedQty).ok, true)
 }
+const blockedUncountedChecklist = store.submitFinalReturnChecklist(jordanActor, evt.eventId, "Trying with uncounted item")
+assert.equal(blockedUncountedChecklist.ok, false, "Uncounted item must block checklist submission and completion")
+assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === evt.eventId).warehouseClosed ?? false, false)
 
-// Submit checklist (auto-creates Missing Item Report for the 1 missing unit)
+// Record finalized count below outbound quantity on firstLine (valid finalized count)
+assert.equal(
+  store.updateManifestReturnedQuantity(
+    evt.eventId,
+    firstLine.sourceId,
+    Math.max(0, firstLine.loadedQty - 1),
+  ).ok,
+  true,
+)
+
+// Submit checklist (auto-creates Missing Item Report for the 1 missing unit and automatically marks dispatch Completed)
 const retCheck1 = store.submitFinalReturnChecklist(jordanActor, evt.eventId, "1 missing unit noted.")
 assert.equal(retCheck1.ok, true)
 assert.equal(retCheck1.autoCreatedMissingReports, 1)
 
-// Test Return Checklist Invalidation when later count edits occur
+// Post-completion return count edits and repeat checklist submissions are locked
 const editRetRes = store.updateManifestReturnedQuantity(
   evt.eventId,
   firstLine.sourceId,
   Math.max(0, firstLine.loadedQty - 1),
 )
-assert.equal(editRetRes.ok, true)
+assert.equal(editRetRes.ok, false)
 const retCheckAgain = store.submitFinalReturnChecklist(jordanActor, evt.eventId, "Confirmed return count.")
-assert.equal(retCheckAgain.ok, true)
+assert.equal(retCheckAgain.ok, false)
 
 // Resolve damage report + missing report (Damage -> Repair Scheduled; Missing -> Approved Write-off -> verifies closeout)
 state = store.readOperationsStore()
@@ -649,8 +659,24 @@ assert.equal(
   true,
 )
 
-// Scenario G: Inject a legacy NeedsInventoryReconciliation incident on evt & verify closeout is blocked until audited
+// Scenario G: Automatic completion, repeat saves, and Damage & Missing independence after closeout
 state = store.readOperationsStore()
+const autoClosedEvt = state.orderRequests.find((o) => o.eventId === evt.eventId)
+assert.equal(
+  autoClosedEvt.warehouseClosed,
+  true,
+  "Dispatch must automatically mark Completed once return trips, final return checklist, and all physical return counts are finalized (even with count below outbound)",
+)
+
+// Repeat checklist submission after auto-completion remains locked
+const repeatChecklistRes = store.submitFinalReturnChecklist(
+  jordanActor,
+  evt.eventId,
+  "Repeat closeout check.",
+)
+assert.equal(repeatChecklistRes.ok, false)
+
+// Inject a NeedsInventoryReconciliation incident on the already-completed event & verify reconciliation and report handling remain actionable after closeout
 const legacyReportId = "inc-legacy-phase5-001"
 state.incidentReports.push({
   id: legacyReportId,
@@ -661,41 +687,41 @@ state.incidentReports.push({
   itemCode: firstLine.code,
   itemName: firstLine.name,
   quantity: 1,
-  description: "Legacy pre-reconciliation shortage",
+  description: "Pre-reconciliation shortage",
   photoUrl: "/event-manager-images/planning.jpg",
   reportedByEmail: jordanActor.email,
   reportedByName: jordanActor.name,
   reportedAt: "2026-11-10T10:00:00.000Z",
-  resolutionStatus: "Resolved",
-  resolutionAction: "Pending Audit",
+  resolutionStatus: "Pending",
   needsWarehouseInventoryReconciliation: true,
 })
 store.writeOperationsStore(state)
-
-const blockedCloseout = store.closeWarehouseEventAccountability(
-  warehouseActor,
-  evt.eventId,
-  "Attempting closeout before legacy reconciliation",
-)
-assert.equal(
-  blockedCloseout.ok,
-  false,
-  "Closeout must remain blocked while needsWarehouseInventoryReconciliation is true",
-)
 
 const legRecRes = store.reconcileLegacyIncidentInventory(warehouseActor, legacyReportId, {
   decision: "no-adjustment-required",
   reason: "Physical shelf count confirmed 100% accurate in Bay 4.",
 })
-assert.equal(legRecRes.ok, true, "Audited legacy reconciliation must succeed")
+assert.equal(legRecRes.ok, true, "Inventory reconciliation must remain actionable after dispatch completion")
 
-// Now closeout should succeed!
-const closeRes = store.closeWarehouseEventAccountability(
-  warehouseActor,
-  evt.eventId,
-  "All assets verified and incidents closed.",
-)
-assert.equal(closeRes.ok, true, closeRes.ok ? "" : `Closeout failed: ${closeRes.error}`)
+const repeatLegRecRes = store.reconcileLegacyIncidentInventory(warehouseActor, legacyReportId, {
+  decision: "no-adjustment-required",
+  reason: "Repeat reconciliation check.",
+})
+assert.equal(repeatLegRecRes.ok, true)
+assert.equal(repeatLegRecRes.alreadyReconciled, true, "Repeat inventory reconciliation must be idempotent")
+
+const postCloseResolveRes = store.resolveFieldIncidentReport(warehouseActor, legacyReportId, {
+  resolutionType: "Approved Write-off",
+  resolutionNotes: "Resolved in Damage & Missing after dispatch completion.",
+})
+assert.equal(postCloseResolveRes.ok, true, "Incident report resolution must remain actionable after dispatch completion")
+
+const repeatResolveRes = store.resolveFieldIncidentReport(warehouseActor, legacyReportId, {
+  resolutionType: "Approved Write-off",
+  resolutionNotes: "Repeat resolution check.",
+})
+assert.equal(repeatResolveRes.ok, true)
+assert.equal(repeatResolveRes.alreadyResolved, true, "Repeat incident resolution must be idempotent")
 
 // Verify post-closeout Ground Crew locks (event duty + job hours + finish submission)
 const postCloseFinish = store.submitProductionJobForVerification(jordanActor, {

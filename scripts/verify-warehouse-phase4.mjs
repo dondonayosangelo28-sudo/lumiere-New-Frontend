@@ -658,8 +658,8 @@ const retRoute = store.resolveOperationsRoute("module-damage-assessment?eventId=
 assert.equal(retRoute.moduleKey, "damage-missing-reports")
 assert.equal(retRoute.impliedContext.subView, "incidents")
 
-// Allocate stock, verify manifest has exact single arch line (planned 3), load & dispatch
-store.allocateAllStockForEvent(p4EventId)
+// Prepare stock manifest, verify manifest has exact single arch line (planned 3), load & dispatch
+assert.equal(store.prepareStockManifest(warehouseActor, p4EventId).ok, true)
 let manifest = store.getEventManifestLines(store.readOperationsStore(), p4EventId)
 assert.equal(manifest.filter((l) => l.sourceId === "cust-p4-arch").length, 1)
 assert.equal(manifest.find((l) => l.sourceId === "cust-p4-arch").plannedQty, 3)
@@ -758,35 +758,6 @@ assert.equal(
   false,
 )
 
-// Record return counts for BOTH items (evtast-0001 = 8 -> 2 missing; cust-p4-arch = 3 -> full return)
-store.updateManifestReturnedQuantity(p4EventId, "evtast-0001", 8)
-store.updateManifestReturnedQuantity(p4EventId, "cust-p4-arch", 3)
-const retChecklist = store.submitFinalReturnChecklist(jordanActor, p4EventId, "2 bouquets missing.")
-assert.equal(retChecklist.ok, true)
-assert.equal(retChecklist.autoCreatedMissingReports, 1)
-
-// Closeout blocked while incident is Pending
-assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, p4EventId, "Premature closeout").ok,
-  false,
-)
-
-// Resolve incident -> still blocked until direct-to-venue rental return is recorded
-state = store.readOperationsStore()
-const missingReport = state.incidentReports.find((r) => r.eventId === p4EventId)
-assert.ok(missingReport)
-assert.equal(
-  store.resolveFieldIncidentReport(warehouseActor, missingReport.id, {
-    resolutionType: "Charged to Client",
-    resolutionNotes: "Invoiced 2 damaged floral bouquets per post-event sign-off.",
-  }).ok,
-  true,
-)
-assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, p4EventId, "Premature closeout before rental handback").ok,
-  false,
-)
-
 assert.equal(
   store.recordDirectVenueRentalReturn(jordanActor, {
     eventId: p4EventId,
@@ -799,13 +770,28 @@ assert.equal(
   true,
 )
 
-assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, p4EventId, "All items reconciled and closed.").ok,
-  true,
-)
+// Record return counts for BOTH items (evtast-0001 = 8 -> 2 missing; cust-p4-arch = 3 -> full return)
+store.updateManifestReturnedQuantity(p4EventId, "evtast-0001", 8)
+store.updateManifestReturnedQuantity(p4EventId, "cust-p4-arch", 3)
+const retChecklist = store.submitFinalReturnChecklist(jordanActor, p4EventId, "2 bouquets missing.")
+assert.equal(retChecklist.ok, true)
+assert.equal(retChecklist.autoCreatedMissingReports, 1)
+
+// Dispatch automatically completes even while incident is Pending
 state = store.readOperationsStore()
 const closedOrder = state.orderRequests.find((o) => o.eventId === p4EventId)
 assert.equal(closedOrder?.warehouseClosed, true)
+
+// Resolve incident AFTER dispatch completion (independent Damage & Missing)
+const missingReport = state.incidentReports.find((r) => r.eventId === p4EventId)
+assert.ok(missingReport)
+assert.equal(
+  store.resolveFieldIncidentReport(warehouseActor, missingReport.id, {
+    resolutionType: "Charged to Client",
+    resolutionNotes: "Invoiced 2 damaged floral bouquets per post-event sign-off.",
+  }).ok,
+  true,
+)
 
 // Legacy historical return preservation + uncertain legacy 0 migration flag + closeout block
 const legReturnSnapshot = store.readOperationsStore()
@@ -867,19 +853,18 @@ assert.equal(preservedLine.returnCounted, true)
 assert.equal(uncertainLine.returnedQty, 0, "Uncertain legacy count must not be silently rewritten")
 assert.equal(uncertainLine.legacyReturnUncertain, true, "Uncertain legacy 0 return must be flagged")
 
-// Verify uncertain return blocks closeout until explicitly counted
+// Verify uncertain return stays uncompleted until explicitly counted & checklist submitted
 store.writeOperationsStore(migratedRet)
 assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, "evt-legacy-ret", "Attempt premature close").ok,
+  store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-legacy-ret")?.warehouseClosed,
   false,
 )
 assert.equal(
   store.updateManifestReturnedQuantity("evt-legacy-ret", "evtast-0010", 4).ok,
   true,
 )
-// Updating return count invalidated the stale legacy checklist -> require fresh Team Lead submission before closeout
 assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, "evt-legacy-ret", "Without fresh checklist").ok,
+  store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-legacy-ret")?.warehouseClosed,
   false,
 )
 assert.equal(
@@ -887,7 +872,7 @@ assert.equal(
   true,
 )
 assert.equal(
-  store.closeWarehouseEventAccountability(warehouseActor, "evt-legacy-ret", "Verified legacy count").ok,
+  store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-legacy-ret")?.warehouseClosed,
   true,
 )
 
@@ -1033,10 +1018,9 @@ try {
   assert.equal(invA.missingCount, 2, "Auto missing report must update inventory.missingCount = 2")
   assert.equal(invA.totalStock, 10)
 
-  // Repeated return checklist submission must NOT double-create report, re-increment missingCount, or re-call API
+  // Repeated return checklist submission after auto-completion is rejected and must NOT double-create report, re-increment missingCount, or re-call API
   const ret1Repeat = store.submitFinalReturnChecklist(jordanActor, "evt-recon-wo", "Repeat submit")
-  assert.equal(ret1Repeat.ok, true)
-  assert.equal(ret1Repeat.autoCreatedMissingReports, 0)
+  assert.equal(ret1Repeat.ok, false)
   assert.equal(checklistApiCalls, chkCallsBefore + 1)
   invA = store.readOperationsStore().inventory.find((i) => i.assetId === itemA.assetId)
   assert.equal(invA.missingCount, 2)
@@ -1062,7 +1046,7 @@ try {
   assert.equal(repeatRes.alreadyResolved, true)
   assert.equal(resolveApiCalls, resCallsBefore + 1)
 
-  assert.equal(store.closeWarehouseEventAccountability(warehouseActor, "evt-recon-wo", "Closed with write-off").ok, true)
+  assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-recon-wo")?.warehouseClosed, true)
   invA = store.readOperationsStore().inventory.find((i) => i.assetId === itemA.assetId)
   assert.equal(invA.totalStock, 10, "Do not reduce totalStock on write-off while keeping missingCount")
   assert.equal(invA.missingCount, 2)
@@ -1107,7 +1091,7 @@ try {
     }).ok,
     true,
   )
-  assert.equal(store.closeWarehouseEventAccountability(warehouseActor, "evt-recon-manual", "Closed").ok, true)
+  assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-recon-manual")?.warehouseClosed, true)
   invB = store.readOperationsStore().inventory.find((i) => i.assetId === itemB.assetId)
   assert.equal(invB.availableStock, 8)
 
@@ -1134,12 +1118,7 @@ try {
   )
   invC = store.readOperationsStore().inventory.find((i) => i.assetId === itemC.assetId)
   assert.equal(invC.missingCount, 0, "Recovered incident must clear missingCount")
-  const recLine = store
-    .readOperationsStore()
-    .orderRequests.find((o) => o.eventId === "evt-recon-rec")
-    .stockLines.find((s) => s.assetId === itemC.assetId)
-  assert.equal(recLine.returnedQty, 10, "Recovered items must reconcile return count to 10")
-  assert.equal(store.closeWarehouseEventAccountability(warehouseActor, "evt-recon-rec", "All 10 recovered").ok, true)
+  assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-recon-rec")?.warehouseClosed, true)
   invC = store.readOperationsStore().inventory.find((i) => i.assetId === itemC.assetId)
   assert.equal(invC.availableStock, 10, "Recovered items must bring final availableStock to 10")
 
@@ -1154,37 +1133,34 @@ try {
   store.writeOperationsStore(snap4)
 
   store.updateManifestReturnedQuantity("evt-multi-a", itemD.assetId, 5)
-  assert.equal(store.submitFinalReturnChecklist(jordanActor, "evt-multi-a", "Event A full 5 returned").ok, true)
-
   const closeCallsBeforeMulti = closeApiCalls
-  const firstCloseA = store.closeWarehouseEventAccountability(warehouseActor, "evt-multi-a", "Original Event A closeout")
-  assert.equal(firstCloseA.ok, true)
-  assert.equal(firstCloseA.alreadyClosed, false)
+  const firstChkA = store.submitFinalReturnChecklist(jordanActor, "evt-multi-a", "Event A full 5 returned")
+  assert.equal(firstChkA.ok, true)
   assert.equal(closeApiCalls, closeCallsBeforeMulti + 1)
 
   let invD = store.readOperationsStore().inventory.find((i) => i.assetId === itemD.assetId)
   assert.equal(invD.dispatchedStock, 5, "Closing Event A must leave Event B's 5 dispatched units intact")
   assert.equal(invD.availableStock, 5)
   const origCloseMeta = store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-multi-a")
+  assert.equal(origCloseMeta.warehouseClosed, true)
 
-  // Repeat closeout with a different Warehouse user & different notes -> idempotent, preserves metadata, zero API/inventory side effects!
-  const repeatCloseA = store.closeWarehouseEventAccountability(
-    { name: "Second Ops Manager", email: "ops2@demo.com", role: "Warehouse Operations Manager" },
+  // Repeat checklist submission after auto-completion is rejected with zero API/inventory side effects!
+  const repeatChkA = store.submitFinalReturnChecklist(
+    jordanActor,
     "evt-multi-a",
     "Should NOT overwrite or deduct Event B",
   )
-  assert.equal(repeatCloseA.ok, true)
-  assert.equal(repeatCloseA.alreadyClosed, true)
-  assert.equal(closeApiCalls, closeCallsBeforeMulti + 1, "Repeat closeout must not re-invoke closeWarehouseEvent API")
+  assert.equal(repeatChkA.ok, false)
+  assert.equal(closeApiCalls, closeCallsBeforeMulti + 1, "Repeat attempt must not re-invoke closeWarehouseEvent API")
 
   invD = store.readOperationsStore().inventory.find((i) => i.assetId === itemD.assetId)
-  assert.equal(invD.dispatchedStock, 5, "Repeat closeout of Event A must leave Event B's 5 dispatched units intact")
+  assert.equal(invD.dispatchedStock, 5, "Repeat attempt on Event A must leave Event B's 5 dispatched units intact")
   assert.equal(invD.availableStock, 5)
   const metaAfterRepeat = store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-multi-a")
   assert.equal(metaAfterRepeat.closedByEmail, origCloseMeta.closedByEmail)
   assert.equal(metaAfterRepeat.closedByName, origCloseMeta.closedByName)
   assert.equal(metaAfterRepeat.closedAt, origCloseMeta.closedAt)
-  assert.equal(metaAfterRepeat.closeoutNotes, "Original Event A closeout")
+  assert.equal(metaAfterRepeat.closeoutNotes, origCloseMeta.closeoutNotes)
 } finally {
   v51ContractApis.closeWarehouseEvent = origCloseApi
   v51ContractApis.resolveIncidentReport = origResolveApi
@@ -1273,52 +1249,26 @@ console.log(
     10,
   )
 
-  // Record 10 returned -> submit checklist
-  assert.equal(store.updateManifestReturnedQuantity("evt-def1", item.assetId, 10).ok, true)
-  assert.equal(store.submitFinalReturnChecklist(jordanActor, "evt-def1", "All 10 returned").ok, true)
-
-  // Unchanged count (10 -> 10) must NOT invalidate checklist
-  assert.equal(store.updateManifestReturnedQuantity("evt-def1", item.assetId, 10).ok, true)
-  assert.ok(
-    store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-def1").returnChecklist,
-    "Unchanged return count must preserve valid returnChecklist",
-  )
-
-  // Changed count (10 -> 8) MUST invalidate checklist, archive prior submission, and block closeout
+  // Record 8 returned -> submit checklist -> auto-completes dispatch and creates Missing report for 2
   assert.equal(store.updateManifestReturnedQuantity("evt-def1", item.assetId, 8).ok, true)
-  const ordAfterEdit = store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-def1")
-  assert.equal(ordAfterEdit.returnChecklist, undefined, "Return count edit must invalidate previous sign-off")
-  assert.equal(ordAfterEdit.returnChecklistHistory.length, 1, "Prior checklist submission must be archived")
-  assert.equal(
-    store.closeWarehouseEventAccountability(warehouseActor, "evt-def1", "Stale close").ok,
-    false,
-    "Closeout must fail after return count invalidated previous checklist",
-  )
-
-  // Resubmit checklist -> creates Missing report for 2; then reduce shortage 8 -> 9 and resubmit -> reconciles without duplicates
   assert.equal(store.submitFinalReturnChecklist(jordanActor, "evt-def1", "8 returned, 2 missing").autoCreatedMissingReports, 1)
+  assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-def1").warehouseClosed, true)
   assert.equal(store.readOperationsStore().inventory.find((i) => i.assetId === item.assetId).missingCount, 2)
-  assert.equal(store.updateManifestReturnedQuantity("evt-def1", item.assetId, 9).ok, true)
-  const resAfter9 = store.submitFinalReturnChecklist(jordanActor, "evt-def1", "9 returned, 1 missing")
-  assert.equal(resAfter9.ok, true)
-  assert.equal(resAfter9.autoCreatedMissingReports, 0)
-  assert.equal(store.readOperationsStore().inventory.find((i) => i.assetId === item.assetId).missingCount, 1)
   const activeDef1Missing = store
     .readOperationsStore()
     .incidentReports.filter((r) => r.eventId === "evt-def1" && r.reportType === "Missing" && r.resolutionType !== "Recovered")
   assert.equal(activeDef1Missing.length, 1)
-  assert.equal(activeDef1Missing[0].quantity, 1)
+  assert.equal(activeDef1Missing[0].quantity, 2)
 
-  // Resolve and close -> then return count edits MUST be rejected
+  // Resolve after closeout -> return count edits MUST remain rejected
   assert.equal(
     store.resolveFieldIncidentReport(warehouseActor, activeDef1Missing[0].id, {
       resolutionType: "Approved Write-off",
-      resolutionNotes: "1 unit written off.",
+      resolutionNotes: "2 units written off.",
     }).ok,
     true,
   )
-  assert.equal(store.closeWarehouseEventAccountability(warehouseActor, "evt-def1", "Closed with 1 write-off").ok, true)
-  assert.equal(store.readOperationsStore().inventory.find((i) => i.assetId === item.assetId).availableStock, 9)
+  assert.equal(store.readOperationsStore().inventory.find((i) => i.assetId === item.assetId).availableStock, 8)
   assert.equal(
     store.updateManifestReturnedQuantity("evt-def1", item.assetId, 5).ok,
     false,
@@ -1326,7 +1276,7 @@ console.log(
   )
   assert.equal(
     store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-def1").stockLines[0].returnedQty,
-    9,
+    8,
   )
 }
 
@@ -1428,7 +1378,7 @@ console.log(
     }).ok,
     true,
   )
-  assert.equal(store.closeWarehouseEventAccountability(warehouseActor, "evt-nodbl-a", "Closed Event A").ok, true)
+  assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-nodbl-a").warehouseClosed, true)
   invNow = store.readOperationsStore().inventory.find((i) => i.assetId === item.assetId)
   assert.equal(invNow.dispatchedStock, 5, "Event B's 5 dispatched units must stay untouched")
   assert.equal(invNow.missingCount, 2)
@@ -1531,13 +1481,15 @@ console.log(
   })
   store.writeOperationsStore(afterLegRec)
 
-  const blockedClose = store.closeWarehouseEventAccountability(
-    warehouseActor,
-    "evt-leg-other",
-    "Premature close before reconciliation",
+  // Pending inventory reconciliation must NOT block return checklist / automatic completion
+  assert.equal(
+    store.submitFinalReturnChecklist(jordanActor, "evt-leg-other", "Completed despite pending reconciliation").ok,
+    true,
   )
-  assert.equal(blockedClose.ok, false, "Resolved incident with needsWarehouseInventoryReconciliation must block closeout")
-  assert.ok(blockedClose.error.includes("reconciliation"))
+  assert.equal(
+    store.readOperationsStore().orderRequests.find((o) => o.eventId === "evt-leg-other").warehouseClosed,
+    true,
+  )
 
   // Reject non-Warehouse actor, missing reason, invalid quantities, and "attribution-still-uncertain"
   assert.equal(
@@ -1610,12 +1562,6 @@ console.log(
   const remigRep = remigAfterRecon.incidentReports.find((r) => r.id === "INC-LEG-UNTRACKED")
   assert.equal(remigRep.needsWarehouseInventoryReconciliation, false)
   assert.ok(remigRep.legacyInventoryReconciliation)
-
-  // Normal closeout succeeds once reconciled
-  assert.equal(
-    store.closeWarehouseEventAccountability(warehouseActor, "evt-leg-other", "Reconciled and closed").ok,
-    true,
-  )
 
   // Also test "reverse-attributable-loss" on a historical already-closed event + failed save Retry
   const histSnap = store.readOperationsStore()

@@ -166,32 +166,60 @@ assert.equal(ordersForEvent.length, 1, 'Only one authoritative Order Request sho
 const fabJobsForEvent = stateAfterRetry.fabricationJobs.filter((j) => j.eventId === testProjectId)
 assert.equal(fabJobsForEvent.length, 1, 'Fabrication job should not be duplicated on republish')
 
-// Test 3: Stock Allocation, Shortage, Deficit Queue & Acquisitions
-console.log('Test 3: Stock allocation, deficit queue generation, and acquisition receiving...')
+// Test 3: Automatic Stock Allocation, Shortage, Deficit Queue & Acquisitions
+console.log('Test 3: Automatic stock allocation, deficit queue generation, and acquisition receiving...')
 const targetAsset = 'evtast-0001'
 const invItemBefore = stateAfterRetry.inventory.find((i) => i.assetId === targetAsset)
 assert.ok(invItemBefore, 'Target inventory asset must exist')
-const prevAvailable = invItemBefore.availableStock
 
-// Allocate partial stock (e.g. 10 of 20 requested)
-const partialAlloc = store.allocateStockForOrderLine(testProjectId, targetAsset, 10, true)
-assert.equal(partialAlloc.ok, true, 'Partial allocation should succeed')
+// Ensure targetAsset has a known shortage by publishing a high-demand order or checking current deficit
+const deficitOrderEventId = 'evt-deficit-auto-1'
+const excessRequestQty = invItemBefore.availableStock + 10
+store.publishApprovedEventToWarehouse({
+  ...sampleProject,
+  id: deficitOrderEventId,
+  title: 'Overflow Gala',
+  client: 'Overflow Client',
+  clientEmail: 'overflow@example.com',
+  venue: 'Main Hall',
+  date: '2026-10-20',
+  startTime: '14:00',
+  endTime: '22:00',
+  pax: 200,
+  theme: 'Modern',
+  pitchBoard: {
+    ...sampleProject.pitchBoard,
+    stockItems: [
+      {
+        assetId: targetAsset,
+        code: invItemBefore.assetCode,
+        name: invItemBefore.name,
+        category: invItemBefore.category,
+        image: invItemBefore.image,
+        unit: invItemBefore.unit,
+        quantity: excessRequestQty,
+      },
+    ],
+    customItems: [],
+    rentals: [],
+    pins: [],
+  },
+}, eventManagerActor)
 
-const stateAfterPartialAlloc = store.readOperationsStore()
-const orderLine = stateAfterPartialAlloc.orderRequests.find(o => o.eventId === testProjectId)?.stockLines.find(s => s.assetId === targetAsset)
-assert.equal(orderLine?.allocatedQty, 10)
-assert.equal(orderLine?.deficitQty, 10, 'Shortage must be 10')
-assert.equal(orderLine?.releasedForLoadQty, 10)
+const stateAfterAutoAlloc = store.readOperationsStore()
+const orderLine = stateAfterAutoAlloc.orderRequests.find(o => o.eventId === deficitOrderEventId)?.stockLines.find(s => s.assetId === targetAsset)
+const expectedShortage = orderLine?.deficitQty ?? 0
+assert.ok(expectedShortage > 0, 'Automatic allocation must record shortage when demand exceeds available stock')
 
-const deficitEntry = stateAfterPartialAlloc.deficitQueue.find(d => d.eventId === testProjectId && d.assetId === targetAsset)
+const deficitEntry = stateAfterAutoAlloc.deficitQueue.find(d => d.eventId === deficitOrderEventId && d.assetId === targetAsset)
 assert.ok(deficitEntry, 'Deficit Queue must automatically record shortage')
-assert.equal(deficitEntry.shortageQty, 10)
+assert.equal(deficitEntry.shortageQty, expectedShortage)
 assert.equal(deficitEntry.status, 'Open')
 
 // Create Acquisition Order for the deficit
 const acqResult = store.createAcquisitionOrder({
   deficitId: deficitEntry.id,
-  eventId: testProjectId,
+  eventId: deficitOrderEventId,
   assetId: targetAsset,
   supplierName: 'Grand Pacific Furnishings',
   quantity: 15,
@@ -218,16 +246,9 @@ assert.equal(updatedInv?.totalStock, invItemBefore.totalStock + 15, 'Inventory t
 const resolvedDeficit = stateAfterReceive.deficitQueue.find(d => d.id === deficitEntry.id)
 assert.equal(resolvedDeficit?.status, 'Fulfilled', 'Deficit must be marked Fulfilled upon receiving acquisition')
 
-// Allocate remaining requirement
-const fullAlloc = store.allocateStockForOrderLine(testProjectId, targetAsset, 20, true)
-assert.equal(fullAlloc.ok, true)
-const stateAfterFullAlloc = store.readOperationsStore()
-const fullLine = stateAfterFullAlloc.orderRequests.find(o => o.eventId === testProjectId)?.stockLines.find(s => s.assetId === targetAsset)
-assert.equal(fullLine?.deficitQty, 0, 'Deficit must be 0 after full allocation')
-
-// Allocate other stock lines for the event
-const allocRest = store.allocateAllStockForEvent(testProjectId)
-assert.ok(allocRest.allocatedLines >= 1, 'allocateAllStockForEvent must process remaining lines')
+const warehouseManagerActorPrep = { name: 'Marcus Vance', email: 'marcus@demo.com', role: 'Warehouse Operations Manager' }
+const prepRes = store.prepareStockManifest(warehouseManagerActorPrep, testProjectId)
+assert.equal(prepRes.ok, true, 'prepareStockManifest should succeed')
 
 // Test 4: Custom Fabrication Photo Evidence, Verification & Release
 console.log('Test 4: Custom fabrication progress, photo evidence, and Ready to Load approval...')
@@ -376,40 +397,13 @@ const updatedAssignment = stateAfterCrew.orderRequests.find(o => o.eventId === t
 assert.equal(updatedAssignment?.taskStatus, 'Blocked')
 assert.equal(updatedAssignment?.blockerReason, 'Ballroom access delayed by venue security gate.')
 
-// Test 6: Rental E-Letter, Supplier Acceptance, and Direct-to-Venue Receipts
-console.log('Test 6: Rental e-letters, supplier acceptance confirmation, and venue receipts...')
+// Test 6: Rental Record Presence
+console.log('Test 6: Rental record presence on approved order...')
 const rentalId = 'rent-lighting-01'
-
-// Save E-Letter and Booking Ref: Status must remain Pending Confirmation until acceptance
-const saveELetter = store.saveRentalELetterAndBookingRef(eventManagerActor, {
-  eventId: testProjectId,
-  rentalId,
-  bookingReference: 'APX-2026-9921',
-  deliveryLocation: 'Grand Hyatt Ballroom Loading Bay 2',
-  deliveryArrangements: 'Deliver directly to venue loading bay ahead of ingress schedule.',
-  returnArrangements: 'Supplier pickup at venue post-event strike after Team Lead count.',
-  directToVenue: true,
-})
-assert.equal(saveELetter.ok, true)
-
-let stateRentals = store.readOperationsStore()
-let rentalRecord = stateRentals.orderRequests.find(o => o.eventId === testProjectId)?.rentals.find(r => r.id === rentalId)
-assert.equal(rentalRecord?.bookingReference, 'APX-2026-9921')
-assert.equal(rentalRecord?.confirmationStatus, 'Pending Confirmation', 'Recording eLetter must leave status Pending Confirmation')
-
-// Record supplier acceptance: transitions to Confirmed
-const recordAcceptance = store.recordRentalSupplierAcceptance(eventManagerActor, {
-  eventId: testProjectId,
-  rentalId,
-  evidenceType: 'Supplier Portal Confirmation',
-  referenceOrUrl: 'SUPP-CONF-128',
-  notes: 'Direct venue delivery confirmed.',
-})
-assert.equal(recordAcceptance.ok, true)
-
-stateRentals = store.readOperationsStore()
-rentalRecord = stateRentals.orderRequests.find(o => o.eventId === testProjectId)?.rentals.find(r => r.id === rentalId)
-assert.equal(rentalRecord?.confirmationStatus, 'Confirmed', 'Recording acceptance must update status to Confirmed')
+const stateRentals = store.readOperationsStore()
+const rentalRecord = stateRentals.orderRequests.find(o => o.eventId === testProjectId)?.rentals.find(r => r.id === rentalId)
+assert.ok(rentalRecord, 'Rental record must exist on order')
+assert.equal(rentalRecord?.confirmationStatus, 'Pending Confirmation')
 
 // Test 7: Dispatch Loading Checks, Shortfall Blocking, and Outbound Departure
 console.log('Test 7: Dispatch loading checks, shortfall blocking, and departure sign-off...')
@@ -554,61 +548,41 @@ const rentalReturn = store.recordDirectVenueRentalReturn(leadActor, {
 })
 assert.equal(rentalReturn.ok, true)
 
-// Attempt event closeout before return checklist: must be blocked
-const closeoutNoChecklist = store.closeWarehouseEventAccountability(warehouseManagerActor, testProjectId, 'Closeout audit.')
-assert.equal(closeoutNoChecklist.ok, false)
-assert.ok(closeoutNoChecklist.error.includes('CLOSEOUT BLOCKED (D05)'))
-assert.ok(closeoutNoChecklist.error.includes('Return Checklist'))
-
-// Submit Return Checklist
+// Submit Return Checklist -> automatically marks dispatch Completed even while incident is still open
 const returnChecklist = store.submitFinalReturnChecklist(leadActor, testProjectId, 'All physical items checked and inspected.')
 assert.equal(returnChecklist.ok, true)
 
-// Attempt event closeout with unresolved incident report: must be blocked
-const closeoutWithIncident = store.closeWarehouseEventAccountability(warehouseManagerActor, testProjectId, 'Closeout audit.')
-assert.equal(closeoutWithIncident.ok, false)
-assert.ok(closeoutWithIncident.error.includes('CLOSEOUT BLOCKED (D05)'))
-assert.ok(closeoutWithIncident.error.includes('outstanding missing items and damage reports'))
+const stateFinal = store.readOperationsStore()
+const closedOrder = stateFinal.orderRequests.find(o => o.eventId === testProjectId)
+assert.equal(closedOrder?.warehouseClosed, true, 'Dispatch must automatically complete after final return checklist and finalized counts')
+assert.ok(closedOrder?.closedAt)
+assert.equal(closedOrder?.closedByEmail, leadActor.email)
 
-// Resolve incident report
+// Open incident report remains actionable after closeout
 const resolveIncident = store.resolveFieldIncidentReport(warehouseManagerActor, incidentId, {
   resolutionType: 'Client Invoiced',
   resolutionNotes: 'Security deposit adjusted to cover replacement surface.',
 })
-assert.equal(resolveIncident.ok, true)
+assert.equal(resolveIncident.ok, true, 'Open incidents must remain actionable after dispatch closeout')
 
-// Rental discrepancies remain on record and supplier settlement is handled outside Warehouse closeout.
-const closeoutFinal = store.closeWarehouseEventAccountability(warehouseManagerActor, testProjectId, 'All items returned and accounted for; damages resolved.')
-assert.equal(closeoutFinal.ok, true)
+// Repeated incident resolution is idempotent and leaves inventory untouched
+const invAfterResolve = JSON.parse(JSON.stringify(store.readOperationsStore().inventory))
+const repeatResolve = store.resolveFieldIncidentReport(warehouseManagerActor, incidentId, {
+  resolutionType: 'Client Invoiced',
+  resolutionNotes: 'Duplicate resolution attempt.',
+})
+assert.equal(repeatResolve.ok, true)
+assert.equal(repeatResolve.alreadyResolved, true)
+assert.deepEqual(store.readOperationsStore().inventory, invAfterResolve)
 
-const stateFinal = store.readOperationsStore()
-const closedOrder = stateFinal.orderRequests.find(o => o.eventId === testProjectId)
-assert.ok(closedOrder?.closedAt)
-assert.equal(closedOrder?.closedByEmail, warehouseManagerActor.email)
 const rentalReceiptAfterClose = closedOrder.rentals.find((rental) => rental.id === rentalId)?.venueReceipt
 assert.equal(rentalReceiptAfterClose?.hasDiscrepancy, true)
 assert.notEqual(rentalReceiptAfterClose?.resolutionStatus, 'Resolved')
 
-// Repeated closeout preserves metadata and leaves inventory untouched
-const invAfterClose1 = JSON.parse(JSON.stringify(stateFinal.inventory))
-const repeatCloseout = store.closeWarehouseEventAccountability(
-  { name: 'Second Manager', email: 'other@demo.com', role: 'Warehouse Operations Manager' },
-  testProjectId,
-  'Duplicate closeout attempt should be ignored.',
-)
-assert.equal(repeatCloseout.ok, true)
-assert.equal(repeatCloseout.alreadyClosed, true)
-const stateAfterRepeatClose = store.readOperationsStore()
-const orderAfterRepeat = stateAfterRepeatClose.orderRequests.find(o => o.eventId === testProjectId)
-assert.equal(orderAfterRepeat?.closedByEmail, warehouseManagerActor.email)
-assert.equal(orderAfterRepeat?.closedAt, closedOrder?.closedAt)
-assert.equal(orderAfterRepeat?.closeoutNotes, closedOrder?.closeoutNotes)
-assert.deepEqual(stateAfterRepeatClose.inventory, invAfterClose1)
-
 // Test 10: State persistence across simulated reload
 console.log('Test 10: State persistence across simulated page reload...')
 const reloadedState = JSON.parse(localStorageMock.getItem(store.OPERATIONS_STORAGE_KEY))
-assert.equal(reloadedState.orderRequests.find(o => o.eventId === testProjectId)?.closedByEmail, warehouseManagerActor.email)
+assert.equal(reloadedState.orderRequests.find(o => o.eventId === testProjectId)?.closedByEmail, leadActor.email)
 assert.ok(reloadedState.acquisitions.some(a => a.id === acqId))
 assert.ok(reloadedState.incidentReports.some(i => i.id === incidentId && i.resolutionStatus === 'Resolved'))
 

@@ -1158,7 +1158,7 @@ function shortMigrationFlagMessage(flag: { code: string; message: string }): str
     case "MISSING_CONFIRMED_SCHEDULE":
       return "Confirmed schedule is missing. Set schedule before approval."
     case "UNPARSEABLE_SCHEDULE_TEXT":
-      return "Legacy schedule needs review. Confirm dates before approval."
+      return "Schedule Needs Review. Confirm dates before approval."
     case "AUTO_DESIGNATED_TEAM_LEAD":
       return "Team lead was auto-selected. Confirm team lead."
     case "MIGRATED_CORRECTION_NEEDS_ASSIGNMENT":

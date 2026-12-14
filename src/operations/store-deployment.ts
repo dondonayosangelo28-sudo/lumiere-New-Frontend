@@ -638,7 +638,7 @@ export function assignCrewMemberToEvent(
         schedule: payload.schedule.trim() || "Event Schedule — Full Shift",
         duties:
           payload.duties.trim() ||
-          "Field logistics, dispatch loading checks, venue setup, and post-event return audit.",
+          "Field logistics, dispatch loading checks, venue ingress, and post-event return audit.",
         shiftLabel: payload.shiftLabel.trim() || "Shift 1 — Event Operations",
         taskStatus: "Assigned",
         updatedAt: now,
@@ -821,11 +821,11 @@ function defaultInstructionsForActivity(
     case "transport":
       return "Manage asset transport between warehouse and venue."
     case "setup":
-      return "Execute venue setup, placement, and ingress checks."
+      return "Execute venue ingress and placement checks."
     case "event":
       return "Provide on-site event hours support and monitoring."
     case "dismantling":
-      return "Execute post-event dismantling and egress pack-out."
+      return "Execute post-event egress pack-out."
     case "returns":
       return "Execute warehouse arrival unloading and return condition audit."
   }

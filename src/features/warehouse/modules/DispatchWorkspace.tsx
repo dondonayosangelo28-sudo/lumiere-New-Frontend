@@ -41,6 +41,9 @@ export type DispatchSelection = {
   order: WarehouseOrderRequest
   batch?: DispatchBatchRecord
   needsAttention?: boolean
+  awaitingLoading?: boolean
+  hasLoadingShortfall?: boolean
+  hasVerificationRequired?: boolean
   loadingPercent?: number
 }
 
@@ -581,7 +584,13 @@ function formatEventScheduleRange(start?: string, end?: string): string {
 }
 
 function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClick: () => void }) {
-  const { order, needsAttention, loadingPercent = 0 } = entry
+  const {
+    order,
+    awaitingLoading,
+    hasLoadingShortfall,
+    hasVerificationRequired,
+    loadingPercent = 0,
+  } = entry
   const batches = (order.dispatchBatches ?? []).filter((batch) => batch.stage !== "Cancelled")
   const outbound = batches.filter((batch) => batch.direction === "outbound").length
   return (
@@ -589,11 +598,22 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
       <span className="dispatch-summary-top">
         <span className="dispatch-id">{order.id}</span>
         <span className="dispatch-summary-badges">
-          {needsAttention && (
+          {awaitingLoading && (
+            <Badge tone="neutral">Awaiting Loading</Badge>
+          )}
+          {hasLoadingShortfall && (
+            <Badge tone="warning">
+              <span className="inline-flex items-center gap-1">
+                <AlertTriangle size={13.39} aria-hidden="true" />
+                <span>Loading Shortfall</span>
+              </span>
+            </Badge>
+          )}
+          {hasVerificationRequired && (
             <Badge tone="danger">
               <span className="inline-flex items-center gap-1">
                 <AlertTriangle size={13.39} aria-hidden="true" />
-                <span>Attention</span>
+                <span>Verification Required</span>
               </span>
             </Badge>
           )}

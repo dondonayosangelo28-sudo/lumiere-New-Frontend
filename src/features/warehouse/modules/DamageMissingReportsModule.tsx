@@ -563,13 +563,11 @@ export default function DamageMissingReportsModule({
 
   const canValidateDetail =
     Boolean(detailReport) &&
-    detailStatus === "Waiting for validation" &&
-    !detailOrder?.warehouseClosed
+    detailStatus === "Waiting for validation"
   const canRejectDetail =
     Boolean(detailReport) &&
     (detailStatus === "Waiting for validation" ||
-      detailStatus === "Reported") &&
-    !detailOrder?.warehouseClosed
+      detailStatus === "Reported")
 
   const handleValidateDetail = () => {
     if (!detailReport || !canValidateDetail) return
@@ -1509,8 +1507,7 @@ function ReportDrawerBody({
   const hasTripAttribution =
     report.reportType === "Damage" &&
     eligibleTrips.length > 0 &&
-    remainingAllocQty > 0 &&
-    !order?.warehouseClosed
+    remainingAllocQty > 0
   const hasInventoryFollowUp = hasLegacyReconciliation || hasTripAttribution
 
   return (
@@ -1762,9 +1759,9 @@ function ReportDrawerBody({
             <p className="font-medium text-foreground">Inventory follow-up</p>
             <p className="text-[11px] text-muted-foreground">
               {hasLegacyReconciliation && hasTripAttribution
-                ? "Legacy reconciliation & trip attribution available"
+                ? "Inventory reconciliation & trip attribution available"
                 : hasLegacyReconciliation
-                  ? "Legacy inventory reconciliation required"
+                  ? "Inventory Reconciliation Required"
                   : `${remainingAllocQty} of ${report.quantity} unallocated across dispatch trips`}
             </p>
           </div>
@@ -1791,7 +1788,7 @@ function ReportDrawerBody({
             <section className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4">
               <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-200">
                 <TriangleAlert size={14} />
-                <span>Legacy inventory reconciliation required</span>
+                <span>Inventory Reconciliation Required</span>
               </div>
               <Field label="Decision">
                 <SelectField

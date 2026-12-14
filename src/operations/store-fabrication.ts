@@ -2096,7 +2096,7 @@ export function resolveMigrationReviewFlag(
           if (job.completedQty !== job.spec.requestedQty) {
             return {
               ok: false,
-              error: `Cannot clear LEGACY_APPROVAL_MISSING_EVIDENCE with an exception when completed quantity (${job.completedQty}) does not equal full required quantity (${job.spec.requestedQty}). Revert status to In Production instead.`,
+              error: `Cannot clear Verification Required with an exception when completed quantity (${job.completedQty}) does not equal full required quantity (${job.spec.requestedQty}). Revert status to In Production instead.`,
             }
           }
           job.verifiedByEmail = job.verifiedByEmail || actor.email
@@ -2128,7 +2128,7 @@ export function resolveMigrationReviewFlag(
             return {
               ok: false,
               error:
-                "Complete verification evidence (reviewer, photo, full quantity, and submission or audited historical exception) is required before clearing LEGACY_APPROVAL_MISSING_EVIDENCE.",
+                "Complete verification evidence (reviewer, photo, full quantity, and submission or audited historical exception) is required before clearing Verification Required.",
             }
           }
         }

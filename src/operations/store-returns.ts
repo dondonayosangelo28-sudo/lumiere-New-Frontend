@@ -11,7 +11,13 @@ import type {
   WarehouseInventoryItem,
   WarehouseOrderRequest,
 } from "./types"
-import { getOrderLineDispatchedQty, getTripItemDamageSummary, mutateOperationsStore, type OpsActor } from "./store-core"
+import {
+  getOrderLineDispatchedQty,
+  getTripItemDamageSummary,
+  mutateOperationsStore,
+  tryAutoCompleteWarehouseDispatch,
+  type OpsActor,
+} from "./store-core"
 
 function recalculateAvailableStock(inv: WarehouseInventoryItem) {
   inv.availableStock = Math.max(
@@ -54,7 +60,7 @@ function applyIncidentInventoryAdjustment(
   qty: number,
 ): { adjustedQty: number; transferredFromDispatchedQty: number } {
   const remainingDispatched =
-    order && line ? getRemainingDispatchedForOrderLine(draft, order, line) : 0
+    order && !order.warehouseClosed && line ? getRemainingDispatchedForOrderLine(draft, order, line) : 0
   const transferFromDispatched = Math.min(
     qty,
     remainingDispatched,
@@ -164,12 +170,6 @@ export function submitFieldIncidentReport(
   return mutateOperationsStore((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
-    if (order.warehouseClosed) {
-      return {
-        ok: false,
-        error: "Cannot file field incident reports after Warehouse event accountability is closed.",
-      }
-    }
 
     const cleanCode = payload.itemCode.trim() || "AST-GEN"
     const cleanName = payload.itemName.trim()
@@ -488,33 +488,6 @@ export function submitFinalReturnChecklist(
       }
     }
 
-    if (activeTrips.length > 0) {
-      const unallocatedDamage = draft.incidentReports.filter((r) => {
-        if (r.eventId !== eventId || r.reportType !== "Damage") return false
-        if (r.batchId) return false
-        const allocated = (r.tripAllocations ?? []).reduce((s, a) => s + a.quantity, 0)
-        return allocated < r.quantity
-      })
-      if (unallocatedDamage.length > 0) {
-        const summary = unallocatedDamage.map((r) => `${r.itemName} (×${r.quantity})`).join(", ")
-        return {
-          ok: false,
-          error: `CLOSEOUT BLOCKED (D05): Allocate all event-level damage reports to dispatch trip(s) before closing the event: ${summary}.`,
-        }
-      }
-      for (const trip of activeTrips) {
-        for (const tripItem of trip.items) {
-          const cap = getTripItemDamageSummary(draft.incidentReports, order, trip, tripItem)
-          if (cap.isExcessive) {
-            return {
-              ok: false,
-              error: `CLOSEOUT BLOCKED (D05): Trip ${trip.id} has excessive damage allocations for ${tripItem.name} (${cap.existingDamageAllocated} allocated vs ${cap.tripAccountableQty} carried).`,
-            }
-          }
-        }
-      }
-    }
-
     const now = new Date().toISOString()
     let autoCreatedMissingReports = 0
 
@@ -671,6 +644,7 @@ export function submitFinalReturnChecklist(
     }
 
     if (hadChecklistBefore && autoCreatedMissingReports === 0) {
+      tryAutoCompleteWarehouseDispatch(draft, order, actor)
       return { ok: true, autoCreatedMissingReports: 0, alreadySubmitted: true }
     }
 
@@ -685,6 +659,7 @@ export function submitFinalReturnChecklist(
     order.returnChecklist = submission
 
     void v51ContractApis.submitReturnChecklist(eventId, submission)
+    tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const, autoCreatedMissingReports, alreadySubmitted: false }
   })
   if (res.ok && !res.alreadySubmitted) {
@@ -724,9 +699,6 @@ export function allocateIncidentToTrip(
     if (!report) return { ok: false, error: "Incident report not found." }
     const order = draft.orderRequests.find((o) => o.eventId === report.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
-    if (order.warehouseClosed) {
-      return { ok: false, error: "Event accountability is already closed." }
-    }
 
     const batch = (order.dispatchBatches ?? []).find(
       (b) => b.id === payload.batchId && !b.deletedAt && b.stage !== "Cancelled",
@@ -968,7 +940,7 @@ export function reconcileLegacyIncidentInventory(
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
-      error: "Only the Warehouse Operations Manager can complete legacy incident inventory reconciliation.",
+      error: "Only the Warehouse Operations Manager can complete incident inventory reconciliation.",
     }
   }
   const cleanReason = payload.reason.trim()
@@ -999,7 +971,7 @@ export function reconcileLegacyIncidentInventory(
     ) {
       return {
         ok: false,
-        error: "This incident report does not require legacy inventory reconciliation.",
+        error: "This incident report does not require inventory reconciliation.",
       }
     }
 
@@ -1111,210 +1083,4 @@ export function reconcileLegacyIncidentInventory(
 
     return { ok: true, alreadyReconciled: false, audit }
   })
-}
-
-/**
- * D05 & Scenario 6 — Warehouse Operations Manager Event Closeout:
- * Closes warehouse accountability for the event ONLY after:
- * 1. The Team Lead's final Return Checklist has been submitted.
- * 2. All outbound manifest items have verified return counts.
- * 3. All Missing Item Reports and Damage Reports for the event have a documented resolution.
- * 4. The Team Lead has recorded rental handbacks.
- * Idempotent: repeated calls return `{ ok: true, alreadyClosed: true }` preserving original closeout
- * metadata, inventory state, and external API side effects.
- */
-export function closeWarehouseEventAccountability(
-  actor: OpsActor,
-  eventId: string,
-  closeoutNotes: string,
-): { ok: true; alreadyClosed?: boolean } | { ok: false; error: string } {
-  if (actor.role !== "Warehouse Operations Manager") {
-    return {
-      ok: false,
-      error: "Only the Warehouse Operations Manager can close warehouse event accountability.",
-    }
-  }
-
-  let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
-    const order = draft.orderRequests.find((o) => o.eventId === eventId)
-    if (!order) return { ok: false as const, error: "Event Order Request not found." }
-    eventLabel = `${order.eventTitle} (${order.eventId})`
-
-    if (order.warehouseClosed) {
-      return { ok: true, alreadyClosed: true }
-    }
-
-    if (!order.returnChecklist) {
-      return {
-        ok: false,
-        error: "CLOSEOUT BLOCKED (D05): Team Lead must submit the final Return Checklist before Warehouse can close the event.",
-      }
-    }
-
-    const unverifiedReturnLines = order.stockLines.filter(
-      (line) => line.loadedQty > 0 && (!line.returnCounted || line.legacyReturnUncertain),
-    )
-    if (unverifiedReturnLines.length > 0) {
-      const names = unverifiedReturnLines
-        .map(
-          (l) =>
-            `${l.name} (${l.legacyReturnUncertain ? "uncertain legacy count" : "not counted yet"})`,
-        )
-        .join(", ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): Record verified return counts for all outbound manifest items before closing event accountability: ${names}.`,
-      }
-    }
-
-    // Independently verify every current physical return shortage is accounted for by Missing Item Reports
-    for (const line of order.stockLines) {
-      if (line.loadedQty <= 0) continue
-      const shortage = Math.max(0, line.loadedQty - line.returnedQty)
-      if (shortage > 0) {
-        const accountedMissingQty = draft.incidentReports
-          .filter(
-            (r) =>
-              r.eventId === eventId &&
-              r.reportType === "Missing" &&
-              r.resolutionType !== "Recovered" &&
-              (r.lineId === line.assetId ||
-                r.itemCode === line.assetCode ||
-                r.itemName === line.name),
-          )
-          .reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)
-        if (shortage > accountedMissingQty) {
-          return {
-            ok: false,
-            error: `CLOSEOUT BLOCKED (D05): Return shortage for ${line.name} (${shortage} missing, only ${accountedMissingQty} documented) requires an updated Return Checklist or Missing Item Report before closeout.`,
-          }
-        }
-      }
-    }
-
-    const unresolvedIncidents = draft.incidentReports.filter(
-      (r) => r.eventId === eventId && r.resolutionStatus !== "Resolved",
-    )
-    if (unresolvedIncidents.length > 0) {
-      const summary = unresolvedIncidents
-        .map((i) => `${i.reportType}: ${i.itemName} (×${i.quantity} at ${i.checkpoint})`)
-        .join("; ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): Resolve all outstanding missing items and damage reports before closing the event: ${summary}.`,
-      }
-    }
-
-    const pendingInventoryReconciliations = draft.incidentReports.filter(
-      (r) => r.eventId === eventId && r.needsWarehouseInventoryReconciliation === true,
-    )
-    if (pendingInventoryReconciliations.length > 0) {
-      const summary = pendingInventoryReconciliations
-        .map((i) => `${i.reportType}: ${i.itemName} (×${i.quantity})`)
-        .join("; ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): Complete Warehouse inventory reconciliation review for legacy incident(s) before closing the event: ${summary}.`,
-      }
-    }
-
-    const unreturnedRentals = order.rentals.filter((r) => !r.supplierReturn)
-    if (unreturnedRentals.length > 0) {
-      const names = unreturnedRentals.map((r) => r.vendorName).join(", ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): Team Lead must record rental return confirmation for: ${names}.`,
-      }
-    }
-
-    const activeTrips = (order.dispatchBatches ?? []).filter(
-      (b) => !b.deletedAt && b.stage !== "Cancelled",
-    )
-    const unresolvedTrips = activeTrips.filter((b) => b.stage !== "Returned")
-    if (unresolvedTrips.length > 0) {
-      const summary = unresolvedTrips.map((b) => `${b.id} (${b.stage})`).join(", ")
-      return {
-        ok: false,
-        error: `CLOSEOUT BLOCKED (D05): All active dispatch trips must complete return accountability (Returned) or be cancelled before closing the event: ${summary}.`,
-      }
-    }
-
-    if (activeTrips.length > 0) {
-      const unallocatedDamage = draft.incidentReports.filter((r) => {
-        if (r.eventId !== eventId || r.reportType !== "Damage") return false
-        if (r.batchId) return false
-        const allocated = (r.tripAllocations ?? []).reduce((s, a) => s + a.quantity, 0)
-        return allocated < r.quantity
-      })
-      if (unallocatedDamage.length > 0) {
-        const summary = unallocatedDamage.map((r) => `${r.itemName} (×${r.quantity})`).join(", ")
-        return {
-          ok: false,
-          error: `CLOSEOUT BLOCKED (D05): Allocate all event-level damage reports to dispatch trip(s) before closing the event: ${summary}.`,
-        }
-      }
-      for (const trip of activeTrips) {
-        for (const tripItem of trip.items) {
-          const cap = getTripItemDamageSummary(draft.incidentReports, order, trip, tripItem)
-          if (cap.isExcessive) {
-            return {
-              ok: false,
-              error: `CLOSEOUT BLOCKED (D05): Trip ${trip.id} has excessive damage allocations for ${tripItem.name} (${cap.existingDamageAllocated} allocated vs ${cap.tripAccountableQty} carried).`,
-            }
-          }
-        }
-      }
-    }
-
-    const now = new Date().toISOString()
-    order.warehouseClosed = true
-    order.closedByEmail = actor.email
-    order.closedByName = actor.name
-    order.closedAt = now
-    order.closeoutNotes =
-      closeoutNotes.trim() ||
-      "Outbound manifest returns and field incidents reconciled. Rental handbacks recorded."
-
-    // Return remaining un-transferred outbound stock to available warehouse inventory
-    for (const line of order.stockLines) {
-      const inv = draft.inventory.find(
-        (i) => i.assetId === line.assetId || i.assetCode === line.assetCode,
-      )
-      if (inv && line.loadedQty > 0 && (line.returnedQty > 0 || line.returnCounted)) {
-        const alreadyTransferred = draft.incidentReports
-          .filter(
-            (r) =>
-              r.eventId === eventId &&
-              (r.lineId === line.assetId ||
-                r.itemCode === line.assetCode ||
-                r.itemName === line.name),
-          )
-          .reduce((sum, r) => sum + (r.transferredFromDispatchedQty ?? 0), 0)
-        const dispatchedQty = getOrderLineDispatchedQty(order, line)
-        const remainingToRelease = Math.max(0, dispatchedQty - alreadyTransferred)
-        inv.dispatchedStock = Math.max(0, inv.dispatchedStock - remainingToRelease)
-        recalculateAvailableStock(inv)
-      }
-    }
-
-    void v51ContractApis.closeWarehouseEvent(eventId, {
-      closedByEmail: actor.email,
-      closedByName: actor.name,
-      notes: order.closeoutNotes,
-    })
-
-    return { ok: true as const, alreadyClosed: false }
-  })
-  if (res.ok && !res.alreadyClosed) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
-      action: "Warehouse accountability closed",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: `Closed warehouse event accountability for ${eventLabel}.`,
-      operationId: `wh-closeout:${eventId}`,
-    })
-  }
-  return res as { ok: true; alreadyClosed?: boolean } | { ok: false; error: string }
 }

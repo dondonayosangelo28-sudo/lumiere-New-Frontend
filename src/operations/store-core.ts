@@ -4,6 +4,7 @@ import {
   assets as catalogAssets,
   syncCatalogAssetsFromInventory,
 } from "../features/event-manager/model"
+import { v51ContractApis } from "./apiClients"
 import { validateAndComputeShiftSchedule } from "./staffing-calculator"
 import { buildSeedVendors, SEED_RENTAL_VENDOR_IDS } from "./store-vendors"
 import type {
@@ -528,7 +529,7 @@ export function migrateOperationsStore(
             targetType: "job",
             targetId: job.id,
             message:
-              "Legacy crew emails do not establish confirmed assignments; Warehouse must confirm participants.",
+              "Crew emails do not establish confirmed assignments; Warehouse must confirm participants.",
             blockingActions: ["submit", "approve"],
           },
           now,
@@ -542,7 +543,7 @@ export function migrateOperationsStore(
             targetType: "job",
             targetId: job.id,
             message:
-              "Ongoing In Production job is missing structured Asia/Manila shift schedules; enter schedules or correct legacy status.",
+              "Ongoing In Production job is missing structured Asia/Manila shift schedules; enter schedules or update status.",
             blockingActions: ["submit", "approve"],
           },
           now,
@@ -560,7 +561,7 @@ export function migrateOperationsStore(
           targetType: "job",
           targetId: job.id,
           message:
-            "Job is Awaiting Verification with imported legacy shift photos but no explicit finished-work submission.",
+            "Job is Awaiting Verification with imported shift photos but no explicit finished-work submission.",
           blockingActions: ["approve"],
         },
         now,
@@ -582,7 +583,7 @@ export function migrateOperationsStore(
             targetType: "job",
             targetId: job.id,
             message:
-              "Legacy Ready to Load job is missing complete verification evidence or explicit submission record; Warehouse review is required before new loading sign-off.",
+              "Ready to Load job is missing complete verification evidence or explicit submission record; Warehouse verification is required before loading sign-off.",
             blockingActions: ["loading-signoff"],
           },
           now,
@@ -1271,6 +1272,91 @@ export function getOrderLineDispatchedQty(
   return Math.min(line.loadedQty, batchDispatched)
 }
 
+export function getDispatchCompletionBlockers(order: WarehouseOrderRequest): {
+  missingChecklist: boolean
+  unverifiedReturnLines: WarehouseOrderRequest["stockLines"]
+  unresolvedTrips: DispatchBatchRecord[]
+} {
+  const missingChecklist = !order.returnChecklist
+  const unverifiedReturnLines = order.stockLines.filter(
+    (line) => line.loadedQty > 0 && (!line.returnCounted || line.legacyReturnUncertain),
+  )
+  const activeTrips = (order.dispatchBatches ?? []).filter(
+    (b) => !b.deletedAt && b.stage !== "Cancelled",
+  )
+  const unresolvedTrips = activeTrips.filter((b) => b.stage !== "Returned")
+  return {
+    missingChecklist,
+    unverifiedReturnLines,
+    unresolvedTrips,
+  }
+}
+
+export function tryAutoCompleteWarehouseDispatch(
+  draft: OperationsStoreState,
+  order: WarehouseOrderRequest,
+  actor: OpsActor,
+  closeoutNotes?: string,
+): { completed: boolean; alreadyClosed?: boolean } {
+  if (order.warehouseClosed) {
+    return { completed: false, alreadyClosed: true }
+  }
+  const { missingChecklist, unverifiedReturnLines, unresolvedTrips } =
+    getDispatchCompletionBlockers(order)
+  if (
+    missingChecklist ||
+    unverifiedReturnLines.length > 0 ||
+    unresolvedTrips.length > 0
+  ) {
+    return { completed: false }
+  }
+
+  const now = new Date().toISOString()
+  order.warehouseClosed = true
+  order.closedByEmail = actor.email
+  order.closedByName = actor.name
+  order.closedAt = now
+  order.closeoutNotes =
+    closeoutNotes?.trim() ||
+    "Automatically completed after return trips, final return checklist, and all physical return counts were finalized."
+
+  for (const line of order.stockLines) {
+    const inv = draft.inventory.find(
+      (i) => i.assetId === line.assetId || i.assetCode === line.assetCode,
+    )
+    if (inv && line.loadedQty > 0 && (line.returnedQty > 0 || line.returnCounted)) {
+      const alreadyTransferred = draft.incidentReports
+        .filter(
+          (r) =>
+            r.eventId === order.eventId &&
+            (r.lineId === line.assetId ||
+              r.itemCode === line.assetCode ||
+              r.itemName === line.name),
+        )
+        .reduce((sum, r) => sum + (r.transferredFromDispatchedQty ?? 0), 0)
+      const dispatchedQty = getOrderLineDispatchedQty(order, line)
+      const remainingToRelease = Math.max(0, dispatchedQty - alreadyTransferred)
+      inv.dispatchedStock = Math.max(0, inv.dispatchedStock - remainingToRelease)
+      inv.availableStock = Math.max(
+        0,
+        inv.totalStock -
+          inv.allocatedStock -
+          inv.dispatchedStock -
+          inv.damagedCount -
+          inv.missingCount,
+      )
+    }
+  }
+
+  void v51ContractApis.closeWarehouseEvent(order.eventId, {
+    closedByEmail: actor.email,
+    closedByName: actor.name,
+    notes: order.closeoutNotes,
+  })
+
+  return { completed: true, alreadyClosed: false }
+}
+
 export function getStockLinePlannedLoadQty(stock: StockAllocationLine): number {
   return stock.requiresWarehouseRelease || stock.releasedForLoadQty > 0
     ? stock.releasedForLoadQty
@@ -1284,6 +1370,9 @@ export function getEventManifestLines(
   const order = state.orderRequests.find((o) => o.eventId === eventId)
   if (!order) return []
 
+  const orderLoadingRecorded = Boolean(
+    order.loadingChecklist || order.outboundDeparture || order.warehouseClosed,
+  )
   const lines: ManifestLineItem[] = []
 
   for (const stock of order.stockLines) {
@@ -1300,6 +1389,12 @@ export function getEventManifestLines(
         unit: stock.unit,
         plannedQty: planned,
         loadedQty: stock.loadedQty,
+        loadingCounted: Boolean(
+          stock.loadingCounted ||
+          stock.loadedQty > 0 ||
+          stock.loadingVerified ||
+          orderLoadingRecorded,
+        ),
         returnedQty: stock.returnedQty,
         returnCounted: Boolean(stock.returnCounted),
         legacyReturnUncertain: Boolean(stock.legacyReturnUncertain),
@@ -1353,6 +1448,12 @@ export function getEventManifestLines(
       unit: "unit",
       plannedQty: planned,
       loadedQty: loaded,
+      loadingCounted: Boolean(
+        existingCustomLine?.loadingCounted ||
+        loaded > 0 ||
+        existingCustomLine?.loadingVerified ||
+        orderLoadingRecorded,
+      ),
       returnedQty: returned,
       returnCounted: Boolean(existingCustomLine?.returnCounted),
       legacyReturnUncertain: Boolean(existingCustomLine?.legacyReturnUncertain),
