@@ -6,21 +6,46 @@ import type { DispatchBatchDirection } from "../../../operations/types"
 import { DEFAULT_WAREHOUSE_LOCATION, venueMapUrl, type VenueLocation } from "../../../operations/venue-location"
 import { fernbrookRouteBounds, fernbrookRoutes, fernbrookStops, hasFernbrookSampleRoute } from "./fernbrook-sample-route"
 
-const applyDispatchMapPalette: TransformStyleFunction = (_, style) => ({
-  ...style,
-  layers: style.layers.map((layer) => {
-    if (layer.type === "background") {
-      return { ...layer, paint: { ...layer.paint, "background-color": "#111111" } }
-    }
-    if (layer.type === "fill" && layer["source-layer"] === "water") {
-      return { ...layer, paint: { ...layer.paint, "fill-color": "#242424", "fill-outline-color": "#292929" } }
-    }
-    if (layer.type === "line" && (layer["source-layer"] === "water" || layer["source-layer"] === "waterway")) {
-      return { ...layer, paint: { ...layer.paint, "line-color": "#303030" } }
-    }
-    return layer
-  }),
-})
+const applyDispatchMapPalette: TransformStyleFunction = (_, style) => {
+  if (typeof document !== "undefined" && !document.documentElement.classList.contains("dark")) {
+    return style
+  }
+  return {
+    ...style,
+    layers: style.layers.map((layer) => {
+      if (layer.type === "background") {
+        return { ...layer, paint: { ...layer.paint, "background-color": "#111111" } }
+      }
+      if (layer.type === "fill" && layer["source-layer"] === "water") {
+        return { ...layer, paint: { ...layer.paint, "fill-color": "#242424", "fill-outline-color": "#292929" } }
+      }
+      if (layer.type === "line" && (layer["source-layer"] === "water" || layer["source-layer"] === "waterway")) {
+        return { ...layer, paint: { ...layer.paint, "line-color": "#303030" } }
+      }
+      return layer
+    }),
+  }
+}
+
+function useDocumentDarkTheme() {
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
+  )
+
+  useEffect(() => {
+    if (typeof document === "undefined") return
+    const sync = () => setIsDark(document.documentElement.classList.contains("dark"))
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    })
+    return () => observer.disconnect()
+  }, [])
+
+  return isDark
+}
 
 const fitOptions = { padding: { top: 27, left: 24, right: 54, bottom: 64 }, duration: 0, maxZoom: 15 }
 
@@ -134,13 +159,21 @@ function CollapseAttributionOnOpen() {
   return null
 }
 
-function DispatchRouteLine({ coordinates }: { coordinates: [number, number][] }) {
-  const { map } = useMap()
-  if (!map) return null
+const DISPATCH_ROUTE_COLORS = {
+  light: "#ac481d",
+  dark: "#f48a52",
+} as const
 
-  // MapLibre paint properties need the resolved color value from the Warehouse theme.
-  const accent = getComputedStyle(map.getContainer()).getPropertyValue("--dispatch-route-ink").trim()
-  return <MapRoute coordinates={coordinates} color={accent || "#ef8a52"} width={4} opacity={0.95} interactive={false} />
+function DispatchRouteLine({ coordinates, isDark }: { coordinates: [number, number][]; isDark: boolean }) {
+  return (
+    <MapRoute
+      coordinates={coordinates}
+      color={isDark ? DISPATCH_ROUTE_COLORS.dark : DISPATCH_ROUTE_COLORS.light}
+      width={4}
+      opacity={0.95}
+      interactive={false}
+    />
+  )
 }
 
 export default function DispatchRouteMap({
@@ -150,6 +183,7 @@ export default function DispatchRouteMap({
   direction: DispatchBatchDirection
   venuePin?: VenueLocation & { label: string }
 }) {
+  const isDark = useDocumentDarkTheme()
   const { coordinates: sampleCoordinates } = fernbrookRoutes[direction]
   const venue = venuePin ?? fernbrookStops.venue
   const isDemo = !venuePin
@@ -235,7 +269,7 @@ export default function DispatchRouteMap({
 
   return (
     <Map
-      theme="dark"
+      theme={isDark ? "dark" : "light"}
       transformStyle={applyDispatchMapPalette}
       bounds={bounds}
       center={bounds ? undefined : [venue.longitude, venue.latitude]}
@@ -247,7 +281,7 @@ export default function DispatchRouteMap({
       touchPitch={false}
       maxZoom={17}
     >
-      {hasRoute && activeRouteCoords && <DispatchRouteLine coordinates={activeRouteCoords} />}
+      {hasRoute && activeRouteCoords && <DispatchRouteLine coordinates={activeRouteCoords} isDark={isDark} />}
       {(useSampleRoute || hasWarehouse) && (
         <MapMarker longitude={warehouse.longitude} latitude={warehouse.latitude}>
           <MarkerContent>

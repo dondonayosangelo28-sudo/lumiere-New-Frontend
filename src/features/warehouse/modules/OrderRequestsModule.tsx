@@ -412,8 +412,16 @@ export default function OrderRequestsModule({
                           label={cover.alt}
                           className="size-full object-cover object-center"
                         />
-                        <div className="absolute right-2.5 top-2.5 rounded-full bg-card/90 backdrop-blur-sm">
-                          <Badge tone={statusTone}>{statusLabel}</Badge>
+                        <div className="absolute right-2.5 top-2.5">
+                          {statusTone === "warning" ? (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-1 text-[12px] font-semibold leading-4 text-amber-900 shadow-sm ring-1 ring-inset ring-amber-300/80 dark:bg-amber-950/95 dark:text-amber-200 dark:ring-amber-400/35">
+                              {statusLabel}
+                            </span>
+                          ) : (
+                            <div className="rounded-full bg-card/95 shadow-sm backdrop-blur-sm">
+                              <Badge tone={statusTone}>{statusLabel}</Badge>
+                            </div>
+                          )}
                         </div>
                       </div>
 

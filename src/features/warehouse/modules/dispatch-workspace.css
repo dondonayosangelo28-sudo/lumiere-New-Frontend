@@ -704,7 +704,7 @@
 }
 
 .dispatch-route-map {
-  --dispatch-route-ink: #ac481d;
+  --dispatch-route-ink: light-dark(#ac481d, #f48a52);
   --dispatch-accent: var(--dispatch-route-ink);
   position: relative;
   min-height: clamp(19rem, 42vh, 28rem);
@@ -712,16 +712,12 @@
   background: var(--field);
 }
 
-.dispatch-route-map {
-  --dispatch-route-ink: #f48a52;
-}
-
 .dispatch-route-frame {
   position: absolute;
   inset: 0;
 }
 
-.dispatch-route-frame .maplibregl-canvas-container::after {
+.dark .dispatch-route-frame .maplibregl-canvas-container::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -741,7 +737,7 @@
   display: grid;
   margin: 0;
   padding: .125rem 0;
-  text-shadow: 0 1px 3px var(--dispatch-photo-shade);
+  text-shadow: light-dark(none, 0 1px 3px var(--dispatch-photo-shade));
 }
 
 .dispatch-track li {
@@ -837,15 +833,15 @@
 
 .dispatch-cargo-balance {
   scroll-margin-top: 1rem;
-  --dispatch-photo-shade: light-dark(var(--primary), var(--panel));
-  --foreground: light-dark(var(--invert-fg), var(--fg));
-  --muted-foreground: color-mix(in srgb, var(--foreground) 77%, var(--dispatch-photo-shade));
-  --dispatch-accent: #ffad76;
-  --dispatch-recorded: #a6dc91;
-  --dispatch-highlight: color-mix(in srgb, var(--dispatch-accent), transparent 65%);
+  --dispatch-photo-shade: var(--panel);
+  --foreground: var(--fg);
+  --muted-foreground: light-dark(#4b5563, color-mix(in srgb, var(--foreground) 77%, var(--dispatch-photo-shade)));
+  --dispatch-accent: light-dark(#c2410c, #ffad76);
+  --dispatch-recorded: light-dark(#15803d, #a6dc91);
+  --dispatch-highlight: color-mix(in srgb, var(--dispatch-accent), transparent 72%);
   --dispatch-surface: var(--dispatch-photo-shade);
-  --line: color-mix(in srgb, var(--foreground) 22%, var(--dispatch-photo-shade));
-  --field: var(--line);
+  --line: light-dark(#e5e7eb, color-mix(in srgb, var(--foreground) 22%, var(--dispatch-photo-shade)));
+  --field: light-dark(#e5e7eb, var(--line));
   display: grid;
   grid-template-areas: "heading" "checkpoints" "scores";
   grid-template-rows: auto minmax(min-content, 1fr) auto;
@@ -853,11 +849,17 @@
   gap: .875rem;
   padding: .875rem;
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--dispatch-photo-shade) 78%, transparent), transparent 50%, color-mix(in srgb, var(--dispatch-photo-shade) 50%, transparent)),
-    linear-gradient(180deg, var(--dispatch-photo-shade) 1%, transparent 47%, var(--dispatch-photo-shade) 95%),
-    url("/dispatch-cargo-bay.jpg") center 57% / cover var(--dispatch-photo-shade);
-  background-blend-mode: normal, normal, luminosity;
+    linear-gradient(90deg, color-mix(in srgb, var(--dispatch-photo-shade) 82%, transparent) 0%, color-mix(in srgb, var(--dispatch-photo-shade) 40%, transparent) 48%, color-mix(in srgb, var(--dispatch-photo-shade) 18%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--dispatch-photo-shade) 72%, transparent) 0%, transparent 45%, color-mix(in srgb, var(--dispatch-photo-shade) 72%, transparent) 100%),
+    url("/dispatch-cargo-bay-light.jpg") center 57% / cover var(--dispatch-photo-shade);
   color: var(--foreground);
+}
+
+.dark .dispatch-cargo-balance {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--dispatch-photo-shade) 82%, transparent), transparent 50%, color-mix(in srgb, var(--dispatch-photo-shade) 50%, transparent)),
+    linear-gradient(180deg, var(--dispatch-photo-shade) 1%, transparent 47%, var(--dispatch-photo-shade) 95%),
+    url("/dispatch-cargo-bay-dark.jpg") center 57% / cover var(--dispatch-photo-shade);
 }
 
 .dispatch-cargo-balance>.dispatch-track {
@@ -870,7 +872,8 @@
   place-self: center;
   padding: .4375rem .625rem;
   border-radius: .625rem;
-  background: color-mix(in srgb, var(--dispatch-photo-shade) 80%, transparent);
+  background: color-mix(in srgb, var(--dispatch-photo-shade) 88%, transparent);
+  backdrop-filter: blur(4px);
 }
 
 .dispatch-cargo-balance>.dispatch-cargo-scores {
@@ -886,7 +889,8 @@
   padding: .625rem .75rem;
   border: 1px solid var(--line);
   border-radius: .625rem;
-  background: color-mix(in srgb, var(--dispatch-photo-shade) 85%, transparent);
+  background: color-mix(in srgb, var(--dispatch-photo-shade) 88%, transparent);
+  backdrop-filter: blur(4px);
 }
 
 .dispatch-cargo-copy {

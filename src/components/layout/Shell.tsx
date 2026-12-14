@@ -299,26 +299,24 @@ function useClickOutside(onOut: () => void) {
   return ref
 }
 
-const seedNotes = [
-  { id: 1, title: 'New user registered', body: 'A new user signed up and is waiting for email verification', time: '2 min ago', unread: true, dot: 'bg-neutral-500' },
-  { id: 2, title: 'Project ready', body: 'A project moved from In Progress to Ready', time: '1 hour ago', unread: false, dot: 'bg-neutral-400 dark:bg-white' },
-  { id: 3, title: 'Role permissions changed', body: "An admin role's permissions were updated", time: '3 hours ago', unread: false, dot: 'bg-neutral-500' },
-  { id: 4, title: 'Security alert', body: 'Multiple failed login attempts detected on an admin account', time: '5 hours ago', unread: false, dot: 'bg-red-500' },
-  { id: 5, title: 'Weekly report available', body: 'Your weekly performance summary is ready to view', time: '1 day ago', unread: false, dot: 'bg-neutral-500' },
-]
+type AccountNotification = {
+  id: number
+  title: string
+  body: string
+  time: string
+  unread: boolean
+  dot: string
+}
 
-function TopBar({ account, route, dark, setDark, onMenu, go, onLogout }: { account: Account; route: Route; dark: boolean; setDark: (v: boolean) => void; onMenu: () => void; go: (r: Route) => void; onLogout: () => void }) {
+function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, setPalette }: { account: Account; route: Route; dark: boolean; setDark: (v: boolean) => void; onMenu: () => void; go: (r: Route) => void; onLogout: () => void; palette: boolean; setPalette: (v: boolean | ((prev: boolean) => boolean)) => void }) {
   const [menu, setMenu] = useState<null | 'bell' | 'user'>(null)
-  const [notes, setNotes] = useState(seedNotes)
+  const [notes, setNotes] = useState<AccountNotification[]>([])
   const unread = notes.filter((n) => n.unread).length
   const ref = useClickOutside(() => setMenu(null))
-  const [palette, setPalette] = useState(false)
   useCloseOnOverlay((root) => { setMenu(null); if (!root?.querySelector('[data-command-palette]')) setPalette(false) })
   useEffect(() => { setMenu(null) }, [route])
-  const menuBackdrop = useOverlayPresence(Boolean(menu), 200)
-  const lastMenuRef = useRef<'bell' | 'user' | null>(null)
-  if (menu) lastMenuRef.current = menu
-  const backdropMenu = menu ?? lastMenuRef.current
+  useEffect(() => { setNotes([]) }, [account.email])
+  const menuBackdrop = useOverlayPresence(menu === 'user', 200)
   const name = accountName(account)
   const ini = initials(name)
 
@@ -337,7 +335,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout }: { accou
 
   const toggle = (m: typeof menu) => setMenu((cur) => (cur === m ? null : m))
   const chip = 'border border-edge bg-chip text-foreground transition-colors duration-150 not-dark:hover:bg-[#eef2f6] dark:hover:brightness-110'
-  const pop = 'fixed right-4 top-20 z-[100] max-h-[calc(100dvh-112px)] max-w-[calc(100vw-64px)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-card text-foreground shadow-xl animate-pop [&_button]:outline-none [&_button:focus-visible]:bg-fg/10 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-fg/30 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60'
+  const pop = 'absolute right-0 top-[calc(100%+8px)] z-[100] max-h-[calc(100dvh-88px)] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-card text-foreground shadow-xl animate-pop [&_button]:outline-none [&_button:focus-visible]:bg-fg/10 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-fg/30 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60'
   const menuKeys = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([aria-disabled="true"])'))
@@ -350,13 +348,13 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout }: { accou
 
   return (
     <>
-      {/* Open menus dim the page behind the header */}
+      {/* User menu backdrop (bell opens as a popover without page dimming) */}
       {menuBackdrop.rendered && (
         <div
           aria-hidden="true"
           className={cx(
             'fixed inset-0 z-30 transition-opacity duration-200',
-            backdropMenu === 'user' ? (dark ? 'bg-black/20' : 'bg-transparent') : 'bg-black/55',
+            dark ? 'bg-black/20' : 'bg-transparent',
             menuBackdrop.visible ? 'opacity-100' : 'pointer-events-none opacity-0',
           )}
         />
@@ -393,42 +391,41 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout }: { accou
                 {dark ? <Sun size={16} /> : <Moon size={16} />}
               </button>
               <div className="relative">
-                <button onClick={() => toggle('bell')} aria-label="Notifications" className={cx('relative grid size-8 place-items-center rounded-full', chip)}>
+                <button onClick={() => toggle('bell')} aria-label="Notifications" aria-expanded={menu === 'bell'} className={cx('relative grid size-8 place-items-center rounded-full', chip)}>
                   <Bell size={16} />
                   {unread > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-[#f87171] text-[12px] leading-4 text-white">{unread}</span>}
                 </button>
                 {menu === 'bell' && (
                   <div onKeyDown={menuKeys} className={cx(pop, 'w-[320px]')}>
-                    <div className="flex items-center justify-between px-4 py-3.5">
-                      <span className="text-[16px] font-semibold">Notifications</span>
-                      <button onClick={() => setNotes((ns) => ns.map((n) => ({ ...n, unread: false })))} className="text-[14px] font-medium transition-colors hover:text-muted-foreground">Mark all read</button>
+                    <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+                      <span className="text-[14px] font-semibold">Notifications</span>
+                      {unread > 0 && (
+                        <button onClick={() => setNotes((ns) => ns.map((n) => ({ ...n, unread: false })))} className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground">Mark all read</button>
+                      )}
                     </div>
-                    <ul className="max-h-[300px] overflow-y-auto">
+                    <ul className="max-h-[300px] divide-y divide-line overflow-y-auto">
                       {notes.map((n) => (
-                        <li key={n.id} className={cx('group relative flex gap-3 px-4 py-3 transition-colors', n.unread ? 'bg-chip' : 'hover:bg-chip/60')}>
-                          <span className={cx('mt-2 size-1.5 shrink-0 rounded-full', n.dot)} />
-                          <div className="min-w-0 flex-1 pr-14">
-                            <p className="text-[14px] font-semibold">{n.title}</p>
-                            <p className="text-[14px] leading-[22px] text-muted-foreground">{n.body}</p>
-                            <p className="mt-2 text-[12px] text-muted-foreground">{n.time}</p>
+                        <li key={n.id} className={cx('group relative flex gap-2.5 px-4 py-3 transition-colors', n.unread ? 'bg-chip/60' : 'hover:bg-chip/40')}>
+                          <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', n.dot)} />
+                          <div className="min-w-0 flex-1 pr-12">
+                            <p className="text-[13px] font-semibold leading-snug">{n.title}</p>
+                            <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">{n.body}</p>
+                            <p className="mt-1.5 text-[11px] text-muted-foreground">{n.time}</p>
                           </div>
-                          <div className="absolute right-4 top-3 flex gap-1">
+                          <div className="absolute right-3 top-2.5 flex gap-1">
                             {n.unread && (
-                              <button aria-label="Mark as read" onClick={() => setNotes((ns) => ns.map((x) => (x.id === n.id ? { ...x, unread: false } : x)))} className="grid size-6 place-items-center rounded-full bg-elev text-muted-foreground hover:text-foreground dark:bg-black/20">
-                                <Check size={12} />
+                              <button aria-label="Mark as read" onClick={() => setNotes((ns) => ns.map((x) => (x.id === n.id ? { ...x, unread: false } : x)))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
+                                <Check size={11} />
                               </button>
                             )}
-                            <button aria-label="Dismiss" onClick={() => setNotes((ns) => ns.filter((x) => x.id !== n.id))} className="grid size-6 place-items-center rounded-full bg-elev text-muted-foreground hover:text-foreground dark:bg-black/20">
-                              <X size={12} />
+                            <button aria-label="Dismiss" onClick={() => setNotes((ns) => ns.filter((x) => x.id !== n.id))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
+                              <X size={11} />
                             </button>
                           </div>
                         </li>
                       ))}
-                      {notes.length === 0 && <li className="px-4 py-10 text-center text-[13px] text-muted-foreground">You're all caught up</li>}
+                      {notes.length === 0 && <li className="px-4 py-10 text-center text-[13px] text-muted-foreground">No notifications yet</li>}
                     </ul>
-                    <button onClick={() => (setMenu(null), go('settings-app'))} className="flex w-full items-center justify-center gap-2 border-t border-edge bg-field py-3.5 text-[14px] font-semibold transition-colors hover:bg-chip dark:bg-black/10">
-                      <Settings size={16} /> Notification Settings
-                    </button>
                   </div>
                 )}
               </div>
@@ -494,6 +491,7 @@ export const useShell = () => useContext(ShellContext)
 export default function Shell({ account, route, go, dark, setDark, onLogout, children }: { account: Account; route: Route; go: (r: Route) => void; dark: boolean; setDark: (v: boolean) => void; onLogout: () => void; children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(true)
+  const [palette, setPalette] = useState(false)
   const [backdropMode, setBackdropMode] = useState<'document' | 'fixed' | 'off'>(() =>
     document.documentElement.dataset.sidebarBackdrop === 'fixed'
       ? 'fixed'
@@ -559,10 +557,12 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
             setDark={setDark}
             go={go}
             onLogout={onLogout}
+            palette={palette}
+            setPalette={setPalette}
             onMenu={() => (window.innerWidth >= 1024 ? setCollapsed((c) => !c) : setMobileOpen((o) => !o))}
           />
           <div
-            className="flex pt-[11px]"
+            className={cx('flex pt-[11px] transition-[filter] duration-150', palette && 'blur-md pointer-events-none select-none')}
             style={{
               paddingBottom: 'calc(15px + env(safe-area-inset-bottom))',
               paddingLeft: 'calc(14px + env(safe-area-inset-left))',
