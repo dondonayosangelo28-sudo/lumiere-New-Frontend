@@ -9,6 +9,7 @@ export default function CustomFabricationModule({
   initialJobId,
   embedded = false,
   onNavigate,
+  onOpenModule,
 }: {
   actor: OpsActor
   mode?: "production" | "verification"
@@ -19,6 +20,7 @@ export default function CustomFabricationModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   if (mode === "verification") {
     return (
@@ -28,6 +30,7 @@ export default function CustomFabricationModule({
         initialJobId={initialJobId}
         embedded={embedded}
         onNavigate={onNavigate}
+        onOpenModule={onOpenModule}
       />
     )
   }
@@ -39,6 +42,7 @@ export default function CustomFabricationModule({
       initialJobId={initialJobId}
       embedded={embedded}
       onNavigate={onNavigate}
+      onOpenModule={onOpenModule}
     />
   )
 }

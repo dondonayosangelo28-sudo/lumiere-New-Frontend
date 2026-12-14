@@ -132,6 +132,7 @@ export default function DispatchReturnsModule({
   navUpdatedAt,
   embedded = false,
   onNavigate,
+  onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -142,6 +143,7 @@ export default function DispatchReturnsModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
@@ -434,6 +436,7 @@ export default function DispatchReturnsModule({
       batch={selectedBatch}
       onSelectBatch={setWorkspaceBatchId}
       manifest={manifestLines}
+      readOnly={embedded}
       onMarkLoaded={(batch) => {
         const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Loaded" })
         notifyMutationResult(notify, res, "Batch " + batch.id + " marked as loaded.")
@@ -699,6 +702,10 @@ export default function DispatchReturnsModule({
                       </div>
                       <div>Notes: “{order.outboundDeparture.notes}”</div>
                     </div>
+                  ) : embedded ? (
+                    <p className="text-muted-foreground">
+                      Outbound departure is not yet confirmed. Manage dispatch departures in the dedicated Dispatch &amp; Returns module.
+                    </p>
                   ) : (
                     <div className="space-y-2.5">
                       <div className="grid gap-2 sm:grid-cols-2">
@@ -1155,23 +1162,25 @@ export default function DispatchReturnsModule({
                                 placeholder="Document physical count verification…"
                               />
                             </Field>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              onClick={() => {
-                                const res = reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
-                                  verifiedQty: Number(lrDraft.qty),
-                                  reason: lrDraft.reason,
-                                })
-                                notifyMutationResult(
-                                  notify,
-                                  res,
-                                  res.ok ? `Reconciled legacy return count for ${line.name}.` : "",
-                                )
-                              }}
-                            >
-                              Reconcile
-                            </Button>
+                            {!embedded && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                  const res = reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
+                                    verifiedQty: Number(lrDraft.qty),
+                                    reason: lrDraft.reason,
+                                  })
+                                  notifyMutationResult(
+                                    notify,
+                                    res,
+                                    res.ok ? `Reconciled legacy return count for ${line.name}.` : "",
+                                  )
+                                }}
+                              >
+                                Reconcile
+                              </Button>
+                            )}
                           </div>
                         )
                       })}
@@ -1292,6 +1301,10 @@ export default function DispatchReturnsModule({
                     </div>
                     <div className="mt-1 text-muted-foreground">Notes: “{order.closeoutNotes}”</div>
                   </div>
+                ) : embedded ? (
+                  <p className="text-muted-foreground">
+                    Warehouse accountability is open. Return sign-off and closeout are performed in the dedicated Dispatch &amp; Returns module.
+                  </p>
                 ) : (
                   <div className="space-y-2.5">
                     <Field label="Warehouse Event Accountability Closeout Notes">
@@ -1386,13 +1399,10 @@ export default function DispatchReturnsModule({
                   },
                 ]}
               />
-              {!order.warehouseClosed && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {prepareManifestAction}
-                  <Button type="button" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>
-                    New Outbound
-                  </Button>
-                </div>
+              {onOpenModule && (
+                <Button type="button" variant="outline" onClick={onOpenModule}>
+                  Open in Dispatch &amp; Returns
+                </Button>
               )}
             </div>
           </Card>

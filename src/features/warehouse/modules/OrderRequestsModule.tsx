@@ -253,6 +253,9 @@ export default function OrderRequestsModule({
   useEffect(() => {
     setBoardSelectedPinId(null)
     setBoardFullScreen(false)
+    setEmbeddedJobId(undefined)
+    setEmbeddedReportId(undefined)
+    setEmbeddedDispatchSubView(undefined)
   }, [order?.eventId])
 
   if (state.orderRequests.length === 0) {
@@ -611,6 +614,9 @@ export default function OrderRequestsModule({
                 onClick={() => {
                   setSelectedEventId("")
                   setWarehouseSelectedEventId("")
+                  setEmbeddedJobId(undefined)
+                  setEmbeddedReportId(undefined)
+                  setEmbeddedDispatchSubView(undefined)
                   setOperationsNavigationContext({ eventId: undefined }, { merge: true })
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
@@ -880,11 +886,15 @@ export default function OrderRequestsModule({
           {
             workspaceTab === "crew" && (
               <PersonnelDeploymentModule
+                key={order.eventId}
                 actor={actor}
                 initialEventId={order.eventId}
                 initialJobId={embeddedJobId}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
+                onOpenModule={() =>
+                  onNavigate("module-crew-scheduling", { eventId: order.eventId })
+                }
               />
             )
           }
@@ -893,12 +903,16 @@ export default function OrderRequestsModule({
           {
             workspaceTab === "production" && (
               <CustomFabricationModule
+                key={`${order.eventId}:production`}
                 actor={actor}
                 mode="production"
                 initialEventId={order.eventId}
                 initialJobId={embeddedJobId}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
+                onOpenModule={() =>
+                  onNavigate("module-production", { eventId: order.eventId })
+                }
               />
             )
           }
@@ -907,12 +921,16 @@ export default function OrderRequestsModule({
           {
             workspaceTab === "verification" && (
               <CustomFabricationModule
+                key={`${order.eventId}:verification`}
                 actor={actor}
                 mode="verification"
                 initialEventId={order.eventId}
                 initialJobId={embeddedJobId}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
+                onOpenModule={() =>
+                  onNavigate("module-verification", { eventId: order.eventId })
+                }
               />
             )
           }
@@ -921,11 +939,18 @@ export default function OrderRequestsModule({
           {
             workspaceTab === "dispatch" && (
               <DispatchReturnsModule
+                key={order.eventId}
                 actor={actor}
                 initialEventId={order.eventId}
                 initialSubView={embeddedDispatchSubView}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
+                onOpenModule={() =>
+                  onNavigate("module-dispatch-returns", {
+                    eventId: order.eventId,
+                    subView: embeddedDispatchSubView,
+                  })
+                }
               />
             )
           }
@@ -934,11 +959,17 @@ export default function OrderRequestsModule({
           {
             workspaceTab === "damage" && (
               <DamageMissingReportsModule
+                key={order.eventId}
                 actor={actor}
                 initialEventId={order.eventId}
                 initialReportId={embeddedReportId}
                 embedded
                 onNavigate={handleEmbeddedNavigate}
+                onOpenModule={() =>
+                  onNavigate("module-damage-missing-reports", {
+                    eventId: order.eventId,
+                  })
+                }
               />
             )
           }

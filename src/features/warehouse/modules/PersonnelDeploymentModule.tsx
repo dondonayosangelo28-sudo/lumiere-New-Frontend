@@ -96,6 +96,7 @@ export default function PersonnelDeploymentModule({
   initialJobId: _initialJobId,
   embedded = false,
   onNavigate: _onNavigate,
+  onOpenModule: _onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -105,6 +106,7 @@ export default function PersonnelDeploymentModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
@@ -340,6 +342,9 @@ export default function PersonnelDeploymentModule({
     setPlanGenerated(hasExistingAssignments)
     setIsEditingConfirmed(false)
     setEditResetOpen(false)
+    setReferenceJobId(null)
+    setConfirmModalOpen(false)
+    setConfirmError(null)
     setGeneratedSignature(null)
     setPlanInvalidated(false)
 
@@ -937,7 +942,300 @@ export default function PersonnelDeploymentModule({
         </div>
       )}
 
-      {topTab === "schedule" && !embedded ? (
+      {embedded ? (
+        !order ? (
+          <Card className="p-8 text-center">
+            <p className="text-sm font-semibold text-foreground">
+              Event not found
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Select an event from the Events directory to view its crew and schedule.
+            </p>
+          </Card>
+        ) : (() => {
+          const prodCrew = new Set<string>()
+          for (const j of eventJobs) {
+            for (const em of j.participantEmails ?? j.assignedCrewEmails ?? []) {
+              if (em) prodCrew.add(em.toLowerCase())
+            }
+            if (j.productionLeadEmail) {
+              prodCrew.add(j.productionLeadEmail.toLowerCase())
+            }
+          }
+          const onsiteSet = new Set<string>(
+            [
+              ...activeRoster.map((r) => r.crewEmail),
+              ...(order.teamLeadEmail ? [order.teamLeadEmail] : []),
+            ]
+              .filter(Boolean)
+              .map((e) => e.toLowerCase()),
+          )
+          const allAssignedEmails = Array.from(new Set([...prodCrew, ...onsiteSet]))
+          const deliveryRecords = (state.crewNotificationDeliveries ?? []).filter(
+            (d) => d.eventId === order.eventId && Boolean(d.deliveredAt?.trim()),
+          )
+          const deliverySet = new Set(
+            deliveryRecords.map((d) => d.crewEmail.toLowerCase()),
+          )
+          const hasAnyCrewData =
+            activeRoster.length > 0 ||
+            Boolean(order.teamLeadEmail) ||
+            eventJobs.some(
+              (j) =>
+                Boolean(j.productionWindow?.startDate) ||
+                (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
+            )
+
+          return (
+            <div className="dashboard-surfaces space-y-4">
+              {!hasAnyCrewData ? (
+                <Card className="p-8 text-center">
+                  <p className="text-sm font-semibold text-foreground">
+                    No crew or schedule configured for this event yet
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Production windows, crew assignments, and confirmations are managed in the dedicated Crew &amp; Scheduling module.
+                  </p>
+                </Card>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <Card className="p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          Onsite Crew &amp; Team Lead
+                        </h3>
+                        <Badge tone="neutral">
+                          {activeRoster.length} on roster
+                        </Badge>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                        <div className="rounded-lg border border-line bg-elev/40 p-3">
+                          <p className="text-muted-foreground">Event date</p>
+                          <p className="mt-0.5 font-medium text-foreground">
+                            {formatManilaShortDate(eventDateKey)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-elev/40 p-3">
+                          <p className="text-muted-foreground">Event Team Lead</p>
+                          <p className="mt-0.5 font-medium text-foreground">
+                            {order.teamLeadName ||
+                              (order.teamLeadEmail
+                                ? crewNameByEmail.get(
+                                  order.teamLeadEmail.toLowerCase(),
+                                ) ?? order.teamLeadEmail
+                                : "Not assigned")}
+                          </p>
+                        </div>
+                      </div>
+                      {activeRoster.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          No onsite roster members assigned.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeRoster.map((member) => (
+                            <span
+                              key={member.crewEmail}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elev/50 px-2.5 py-1 text-xs text-foreground"
+                            >
+                              {member.crewName || member.crewEmail}
+                              {order.teamLeadEmail?.toLowerCase() ===
+                                member.crewEmail.toLowerCase() && (
+                                  <span className="text-[10px] font-semibold text-muted-foreground">
+                                    · Lead
+                                  </span>
+                                )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+
+                    <Card className="p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          Production Assignments
+                        </h3>
+                        <Badge tone="neutral">
+                          {eventJobs.length}{" "}
+                          {eventJobs.length === 1 ? "asset" : "assets"}
+                        </Badge>
+                      </div>
+                      {eventJobs.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          No custom production assets for this event.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {eventJobs.map((job) => {
+                            const crewEmails =
+                              job.participantEmails ?? job.assignedCrewEmails ?? []
+                            const win = job.productionWindow
+                            return (
+                              <div
+                                key={job.id}
+                                className="rounded-lg border border-line bg-elev/30 p-3 text-xs space-y-1.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-foreground">
+                                    {job.spec.name}
+                                  </span>
+                                  <Badge
+                                    tone={win?.confirmed ? "success" : "neutral"}
+                                  >
+                                    {win?.confirmed
+                                      ? "Confirmed"
+                                      : win?.startDate
+                                        ? "Planned"
+                                        : "Unscheduled"}
+                                  </Badge>
+                                </div>
+                                <p className="text-muted-foreground">
+                                  {win?.startDate && win?.deadlineDate
+                                    ? `${formatManilaShortDate(win.startDate)} – ${formatManilaShortDate(win.deadlineDate)}`
+                                    : "Production window not set"}
+                                  {" · "}
+                                  {crewEmails.length > 0
+                                    ? crewEmails
+                                      .map(
+                                        (e) =>
+                                          crewNameByEmail.get(e.toLowerCase()) ??
+                                          e,
+                                      )
+                                      .join(", ")
+                                    : "No crew assigned"}
+                                </p>
+                                {(job.productionLeadName ||
+                                  job.productionLeadEmail) && (
+                                    <p className="text-muted-foreground">
+                                      Reporter:{" "}
+                                      <span className="font-medium text-foreground">
+                                        {job.productionLeadName ||
+                                          job.productionLeadEmail}
+                                      </span>
+                                    </p>
+                                  )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </Card>
+                  </div>
+
+                  <Card className="overflow-hidden">
+                    <div className="border-b border-line bg-elev/40 px-4 py-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Crew notifications
+                      </h3>
+                    </div>
+                    {allAssignedEmails.length === 0 ? (
+                      <p className="px-4 py-3 text-xs text-muted-foreground">
+                        No production or onsite crew assigned yet.
+                      </p>
+                    ) : (() => {
+                      const widestRoleLabel = allAssignedEmails.some(
+                        (em) => prodCrew.has(em) && onsiteSet.has(em),
+                      )
+                        ? "Production & Onsite"
+                        : allAssignedEmails.some((em) => prodCrew.has(em))
+                          ? "Production"
+                          : "Onsite"
+                      const widestStatusLabel = allAssignedEmails.some(
+                        (em) => !deliverySet.has(em),
+                      )
+                        ? "Delivery status unavailable"
+                        : "Notified"
+                      return (
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              <th className="px-4 py-2">Name</th>
+                              <th className="px-4 py-2 text-left">
+                                <span className="inline-grid place-items-center">
+                                  <span className="col-start-1 row-start-1">
+                                    Role
+                                  </span>
+                                  <span
+                                    aria-hidden
+                                    className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
+                                  >
+                                    {widestRoleLabel}
+                                  </span>
+                                </span>
+                              </th>
+                              <th className="px-4 py-2 text-right">
+                                <span className="inline-grid place-items-center">
+                                  <span className="col-start-1 row-start-1">
+                                    Status
+                                  </span>
+                                  <span
+                                    aria-hidden
+                                    className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
+                                  >
+                                    <Badge tone="neutral">
+                                      {widestStatusLabel}
+                                    </Badge>
+                                  </span>
+                                </span>
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {allAssignedEmails.map((em) => {
+                              const isProd = prodCrew.has(em)
+                              const isOnsite = onsiteSet.has(em)
+                              const roleLabel =
+                                isProd && isOnsite
+                                  ? "Production & Onsite"
+                                  : isProd
+                                    ? "Production"
+                                    : "Onsite"
+                              const isNotified = deliverySet.has(em)
+                              return (
+                                <tr key={em}>
+                                  <td className="px-4 py-2.5 font-medium text-foreground">
+                                    {crewNameByEmail.get(em) ?? em}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-left text-muted-foreground">
+                                    <span className="inline-grid place-items-center">
+                                      <span className="col-start-1 row-start-1">
+                                        {roleLabel}
+                                      </span>
+                                      <span
+                                        aria-hidden
+                                        className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
+                                      >
+                                        {widestRoleLabel}
+                                      </span>
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right">
+                                    <Badge
+                                      tone={isNotified ? "success" : "neutral"}
+                                    >
+                                      {isNotified
+                                        ? "Notified"
+                                        : "Delivery status unavailable"}
+                                    </Badge>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      )
+                    })()}
+                  </Card>
+                </>
+              )}
+            </div>
+          )
+        })()
+      ) : topTab === "schedule" && !embedded ? (
         <CrewScheduleTab
           state={state}
           availableCrew={availableCrew}
@@ -2436,15 +2734,52 @@ export default function PersonnelDeploymentModule({
                                 Assign production or onsite crew to review
                                 notification delivery status.
                               </p>
-                            ) : (
+                            ) : (() => {
+                              const widestRoleLabel = allEmails.some(
+                                (em) => prodCrew.has(em) && onsiteSet.has(em),
+                              )
+                                ? "Production & Onsite"
+                                : allEmails.some((em) => prodCrew.has(em))
+                                  ? "Production"
+                                  : "Onsite"
+                              const widestStatusLabel = allEmails.some(
+                                (em) => !deliverySet.has(em),
+                              )
+                                ? "Delivery status unavailable"
+                                : "Notified"
+                              return (
                               <div className="overflow-x-auto">
                                 <table className="w-full border-collapse text-left text-xs">
                                   <thead>
                                     <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                                       <th className="px-4 py-2">Name</th>
-                                      <th className="px-4 py-2">Role</th>
+                                      <th className="px-4 py-2 text-left">
+                                        <span className="inline-grid place-items-center">
+                                          <span className="col-start-1 row-start-1">
+                                            Role
+                                          </span>
+                                          <span
+                                            aria-hidden
+                                            className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
+                                          >
+                                            {widestRoleLabel}
+                                          </span>
+                                        </span>
+                                      </th>
                                       <th className="px-4 py-2 text-right">
-                                        Status
+                                        <span className="inline-grid place-items-center">
+                                          <span className="col-start-1 row-start-1">
+                                            Status
+                                          </span>
+                                          <span
+                                            aria-hidden
+                                            className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
+                                          >
+                                            <Badge tone="neutral">
+                                              {widestStatusLabel}
+                                            </Badge>
+                                          </span>
+                                        </span>
                                       </th>
                                     </tr>
                                   </thead>
@@ -2464,8 +2799,18 @@ export default function PersonnelDeploymentModule({
                                           <td className="px-4 py-2.5 font-medium text-foreground">
                                             {crewNameByEmail.get(em) ?? em}
                                           </td>
-                                          <td className="px-4 py-2.5 text-muted-foreground">
-                                            {roleLabel}
+                                          <td className="px-4 py-2.5 text-left text-muted-foreground">
+                                            <span className="inline-grid place-items-center">
+                                              <span className="col-start-1 row-start-1">
+                                                {roleLabel}
+                                              </span>
+                                              <span
+                                                aria-hidden
+                                                className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
+                                              >
+                                                {widestRoleLabel}
+                                              </span>
+                                            </span>
                                           </td>
                                           <td className="px-4 py-2.5 text-right">
                                             <Badge
@@ -2486,7 +2831,8 @@ export default function PersonnelDeploymentModule({
                                   </tbody>
                                 </table>
                               </div>
-                            )}
+                              )
+                            })()}
                           </div>
                         )
                       })()}

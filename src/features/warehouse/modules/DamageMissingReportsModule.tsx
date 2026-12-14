@@ -209,6 +209,7 @@ export default function DamageMissingReportsModule({
   initialReportId,
   embedded = false,
   onNavigate,
+  onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -218,6 +219,7 @@ export default function DamageMissingReportsModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
@@ -245,7 +247,16 @@ export default function DamageMissingReportsModule({
 
   useEffect(() => {
     if (initialEventId !== undefined) setEventFilter(initialEventId)
-  }, [initialEventId])
+    if (embedded) {
+      setDetailId(initialReportId ?? null)
+      setRejectModalOpen(false)
+      setQuery("")
+      setStatusFilter("All statuses")
+      setTypeFilter("All types")
+      setSourceFilter("All sources")
+      setTab("Reports")
+    }
+  }, [embedded, initialEventId, initialReportId])
 
   useEffect(() => {
     if (initialReportId) {
@@ -322,6 +333,7 @@ export default function DamageMissingReportsModule({
   }, [embedded, eventMap, scopedReports, state.incidentReports])
 
   const filteredReports = useMemo(() => {
+    if (embedded) return scopedReports
     const q = query.trim().toLowerCase()
     return scopedReports.filter((r) => {
       const order = eventMap.get(r.eventId)
@@ -353,6 +365,7 @@ export default function DamageMissingReportsModule({
       return true
     })
   }, [
+    embedded,
     eventMap,
     query,
     rangeBounds.end,
@@ -578,7 +591,7 @@ export default function DamageMissingReportsModule({
 
   return (
     <div className="space-y-5">
-      {!embedded ? (
+      {!embedded && (
         <PageHeader
           crumbs={["Warehouse Operations", "Condition Review"]}
           title="Damage & Missing"
@@ -592,71 +605,56 @@ export default function DamageMissingReportsModule({
             />
           }
         />
-      ) : (
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold text-foreground">
-              Damage &amp; Missing
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Review reports from the onsite crew and validate them.
-            </p>
-          </div>
-          <ExportMenu
-            compact
-            label="Export Report"
-            variant="outline"
-            onExportPdf={printReportsPdf}
-            onExportCsv={downloadReportsCsv}
-          />
-        </div>
       )}
 
       <div className="dashboard-surfaces space-y-4">
         <Card className="overflow-hidden">
-          {/* Underline Tabs Header (Images 9 & 11) */}
-          <div
-            role="tablist"
-            aria-label="Damage and missing views"
-            className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "Reports"}
-              onClick={() => setTab("Reports")}
-              className={cx(
-                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
-                tab === "Reports"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
+          {!embedded && (
+            <div
+              role="tablist"
+              aria-label="Damage and missing views"
+              className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
             >
-              <span>Reports</span>
-              {allScopedCounts.waiting > 0 && (
-                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
-                  {allScopedCounts.waiting}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "Summary"}
-              onClick={() => setTab("Summary")}
-              className={cx(
-                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
-                tab === "Summary"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span>Summary</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "Reports"}
+                onClick={() => setTab("Reports")}
+                className={cx(
+                  "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                  tab === "Reports"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>Reports</span>
+                {allScopedCounts.waiting > 0 && (
+                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                    {allScopedCounts.waiting}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "Summary"}
+                onClick={() => setTab("Summary")}
+                className={cx(
+                  "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                  tab === "Summary"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>Summary</span>
+              </button>
+            </div>
+          )}
 
-          {tab === "Reports" ? (
+          {embedded || tab === "Reports" ? (
             <div className="space-y-4 p-4 sm:p-5">
+              {!embedded && (
+                <>
               {/* Row 1: Search + Type + Event + Source */}
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="relative min-w-[220px] flex-1">
@@ -855,6 +853,8 @@ export default function DamageMissingReportsModule({
                   </button>
                 )}
               </div>
+                </>
+              )}
 
               {/* Report Rows (Image 9) */}
               {filteredReports.length === 0 ? (
@@ -865,13 +865,17 @@ export default function DamageMissingReportsModule({
                     aria-hidden
                   />
                   <p className="mt-2 text-sm font-semibold text-foreground">
-                    {statusFilter !== "All statuses" &&
-                      allScopedCounts.counts[statusFilter] === 0
-                      ? "No reports with this status"
-                      : "No reports match these filters"}
+                    {embedded
+                      ? "No damage or missing reports for this event"
+                      : statusFilter !== "All statuses" &&
+                          allScopedCounts.counts[statusFilter] === 0
+                        ? "No reports with this status"
+                        : "No reports match these filters"}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Change the filters or try another search.
+                    {embedded
+                      ? "Reports submitted from onsite monitoring or return check-in for this event will appear here."
+                      : "Change the filters or try another search."}
                   </p>
                 </div>
               ) : (
@@ -1180,8 +1184,15 @@ export default function DamageMissingReportsModule({
         footerClassName="border-t border-line pt-4"
         footer={
           detailReport && detailStatus ? (
-            detailStatus === "Validated" || detailStatus === "Rejected" ? (
-              <div className="flex w-full items-center justify-end">
+            embedded ||
+            detailStatus === "Validated" ||
+            detailStatus === "Rejected" ? (
+              <div className="flex w-full items-center justify-end gap-2">
+                {embedded && onOpenModule && (
+                  <Button variant="outline" onClick={onOpenModule}>
+                    Open in Damage &amp; Missing
+                  </Button>
+                )}
                 <Button variant="outline" onClick={() => setDetailId(null)}>
                   Close
                 </Button>
@@ -1217,7 +1228,8 @@ export default function DamageMissingReportsModule({
             status={detailStatus}
             state={state}
             notify={notify}
-            rejectOpen={rejectModalOpen}
+            readOnly={embedded}
+            rejectOpen={embedded ? false : rejectModalOpen}
             onRejectOpenChange={setRejectModalOpen}
             onClose={() => setDetailId(null)}
             onOpenReplenishment={
@@ -1353,6 +1365,7 @@ function ReportDrawerBody({
   status,
   state,
   notify,
+  readOnly = false,
   rejectOpen,
   onRejectOpenChange,
   onClose,
@@ -1364,6 +1377,7 @@ function ReportDrawerBody({
   status: DamageDisplayStatus
   state: ReturnType<typeof useOperationsStore>
   notify: (text: string) => void
+  readOnly?: boolean
   rejectOpen: boolean
   onRejectOpenChange: (open: boolean) => void
   onClose: () => void
@@ -1742,7 +1756,7 @@ function ReportDrawerBody({
       )}
 
       {/* Secondary Inventory Follow-up Trigger (keeps drawer clean & within width) */}
-      {hasInventoryFollowUp && (
+      {!readOnly && hasInventoryFollowUp && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-elev/30 px-3.5 py-2.5">
           <div className="min-w-0 space-y-0.5">
             <p className="font-medium text-foreground">Inventory follow-up</p>

@@ -77,6 +77,7 @@ type Props = {
   onDeleteBatch: (batch: DispatchBatchRecord) => void
   onExportPdf: () => void
   onExportCsv: () => void
+  readOnly?: boolean
 }
 
 const outboundStages: DispatchBatchStage[] = [
@@ -346,7 +347,7 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
   )
 }
 
-function OperationDetails({ entry, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onEditBatch, onDeleteBatch }: Pick<Props, "onMarkLoaded" | "onMarkInTransit" | "onMarkDelivered" | "onStartReturn" | "onMarkReturnInTransit" | "onMarkReturned" | "onDeleteBatch"> & { entry: DispatchSelection; onEditBatch: (batch: DispatchBatchRecord) => void }) {
+function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onEditBatch, onDeleteBatch }: Pick<Props, "onMarkLoaded" | "onMarkInTransit" | "onMarkDelivered" | "onStartReturn" | "onMarkReturnInTransit" | "onMarkReturned" | "onDeleteBatch" | "readOnly"> & { entry: DispatchSelection; onEditBatch: (batch: DispatchBatchRecord) => void }) {
   const { batch, order } = entry
   const inReturnPhase = batch ? isBatchReturnPhase(batch) : false
   const fromWarehouse = !inReturnPhase
@@ -366,7 +367,7 @@ function OperationDetails({ entry, onMarkLoaded, onMarkInTransit, onMarkDelivere
     <section id="dispatch-operation" className="dispatch-panel dispatch-operation">
       <header className="dispatch-section-heading">
         <div><h2>{batch ? "Operation details" : "Event details"}</h2>{batch && <p>{order.eventTitle}</p>}</div>
-        {batch && (
+        {batch && !readOnly && (
           <RowMenu label="Batch actions" items={[
             ...(batch.stage === "Planned"
               ? [{
@@ -482,7 +483,7 @@ function OperationDetails({ entry, onMarkLoaded, onMarkInTransit, onMarkDelivere
               )}
             </dd>
           </div>
-          {batch && (
+          {batch && !readOnly && (
             <div className="dispatch-operation-status">
               <dt className="sr-only">Status</dt>
               <dd><StageBadge {...entry} /></dd>
@@ -501,6 +502,7 @@ function CargoManifest({ rows, actualLabel, eventManifest, onExportPdf, onExport
   eventManifest: boolean
   onExportPdf: () => void
   onExportCsv: () => void
+  readOnly?: boolean
 }) {
   return (
     <section className="dispatch-panel dispatch-manifest">
@@ -675,7 +677,7 @@ function matchesBatchStageFilter(batch: DispatchBatchRecord, filter: BatchStageF
 }
 
 export default function DispatchWorkspace({
-  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExportPdf, onExportCsv,
+  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExportPdf, onExportCsv, readOnly = false,
 }: Props) {
   const [batchQuery, setBatchQuery] = useState("")
   const [batchStageFilter, setBatchStageFilter] = useState<BatchStageFilter>("all")
@@ -872,7 +874,7 @@ export default function DispatchWorkspace({
           <RouteMapCard direction={batchInReturn ? "return" : "outbound"} order={order} />
           <CargoBalance checkpoints={checkpoints} rows={rows} actualLabel={actualLabel} returnCounted={returnLines.length ? String(counted) + " / " + String(returnLines.length) : undefined} />
         </div>
-        <OperationDetails entry={entry} onMarkLoaded={onMarkLoaded} onMarkInTransit={onMarkInTransit} onMarkDelivered={onMarkDelivered} onStartReturn={onStartReturn} onMarkReturnInTransit={onMarkReturnInTransit} onMarkReturned={onMarkReturned} onEditBatch={openEditModal} onDeleteBatch={onDeleteBatch} />
+        <OperationDetails entry={entry} readOnly={readOnly} onMarkLoaded={onMarkLoaded} onMarkInTransit={onMarkInTransit} onMarkDelivered={onMarkDelivered} onStartReturn={onStartReturn} onMarkReturnInTransit={onMarkReturnInTransit} onMarkReturned={onMarkReturned} onEditBatch={openEditModal} onDeleteBatch={onDeleteBatch} />
         <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExportPdf={onExportPdf} onExportCsv={onExportCsv} />
       </div>
       <Modal

@@ -156,6 +156,7 @@ export default function VerificationWorkspaceModule({
   initialJobId,
   embedded = false,
   onNavigate,
+  onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -165,6 +166,7 @@ export default function VerificationWorkspaceModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
@@ -192,7 +194,15 @@ export default function VerificationWorkspaceModule({
     if (initialEventId !== undefined) {
       setEventFilter(initialEventId)
     }
-  }, [initialEventId])
+    if (embedded) {
+      setDetailJobId(initialJobId || null)
+      setQuery("")
+      setStatusFilter("")
+      setSourceFilter("")
+      setTab("Queue")
+      setExpandedEventIds(initialEventId ? [initialEventId] : [])
+    }
+  }, [embedded, initialEventId, initialJobId])
 
   useEffect(() => {
     if (initialJobId) {
@@ -611,164 +621,237 @@ export default function VerificationWorkspaceModule({
 
   return (
     <div className="space-y-5">
-      {!embedded ? (
+      {!embedded && (
         <PageHeader
           crumbs={["Warehouse Operations", "Verification"]}
           title="Verification"
           subtitle="Audit submitted evidence and counted quantities from reporters."
         />
-      ) : (
-        <div>
-          <h3 className="text-sm font-semibold text-foreground">
-            Verification
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            Audit submitted evidence and counted quantities from reporters.
-          </p>
-        </div>
       )}
 
       <div className="dashboard-surfaces space-y-4">
         <Card className="overflow-hidden">
-          {/* Underline Tabs */}
-          <div
-            role="tablist"
-            aria-label="Verification section"
-            className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "Queue"}
-              onClick={() => setTab("Queue")}
-              className={cx(
-                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
-                tab === "Queue"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span>Queue</span>
-              {stats.waiting > 0 && (
-                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
-                  {stats.waiting}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "History"}
-              onClick={() => setTab("History")}
-              className={cx(
-                "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
-                tab === "History"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span>History</span>
-            </button>
-          </div>
-
-          {/* 4 Summary Cards */}
-          <dl className="grid grid-cols-2 gap-3 border-b border-line p-4 sm:grid-cols-4 sm:p-5">
-            {[
-              { label: "Waiting for checking", value: stats.waiting },
-              { label: "Approved this week", value: stats.approvedThisWeek },
-              { label: "Sent back", value: stats.sentBack },
-              {
-                label: "Events in 2-day check window",
-                value: stats.checkWindow,
-              },
-            ].map((s) => (
+          {!embedded && (
+            <>
+              {/* Underline Tabs */}
               <div
-                key={s.label}
-                className="rounded-xl border border-line bg-elev/25 px-4 py-3.5"
+                role="tablist"
+                aria-label="Verification section"
+                className="flex items-center gap-6 border-b border-line px-4 sm:px-5"
               >
-                <dt className="text-xs text-muted-foreground">{s.label}</dt>
-                <dd className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
-                  {s.value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-
-          {/* Filter Row */}
-          <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-4 py-3 sm:px-5">
-            <div className="relative min-w-[200px] max-w-xs flex-1">
-              <Search
-                size={14}
-                aria-hidden
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search assets or events"
-                aria-label="Search verification items"
-                className="h-9! pl-9! text-xs!"
-              />
-            </div>
-
-            {!embedded && (
-              <div className="w-full sm:w-52">
-                <SelectField
-                  label="Filter by event"
-                  value={eventFilter}
-                  onChange={setEventFilter}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "Queue"}
+                  onClick={() => setTab("Queue")}
+                  className={cx(
+                    "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                    tab === "Queue"
+                      ? "border-primary text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  <option value="">All events</option>
-                  {eventOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </SelectField>
+                  <span>Queue</span>
+                  {stats.waiting > 0 && (
+                    <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-elev px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                      {stats.waiting}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "History"}
+                  onClick={() => setTab("History")}
+                  className={cx(
+                    "inline-flex items-center gap-2 border-b-2 py-3.5 text-xs font-semibold transition-colors",
+                    tab === "History"
+                      ? "border-primary text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>History</span>
+                </button>
               </div>
-            )}
 
-            <div className="w-full sm:w-44">
-              <SelectField
-                label="Filter by status"
-                value={statusFilter}
-                onChange={setStatusFilter}
-              >
-                <option value="">All statuses</option>
-                <option value="Awaiting verification">
-                  Waiting for checking
-                </option>
-                <option value="Approved">Approved</option>
-                <option value="Sent back">Sent back</option>
-              </SelectField>
-            </div>
+              {/* 4 Summary Cards */}
+              <dl className="grid grid-cols-2 gap-3 border-b border-line p-4 sm:grid-cols-4 sm:p-5">
+                {[
+                  { label: "Waiting for checking", value: stats.waiting },
+                  { label: "Approved this week", value: stats.approvedThisWeek },
+                  { label: "Sent back", value: stats.sentBack },
+                  {
+                    label: "Events in 2-day check window",
+                    value: stats.checkWindow,
+                  },
+                ].map((s) => (
+                  <div
+                    key={s.label}
+                    className="rounded-xl border border-line bg-elev/25 px-4 py-3.5"
+                  >
+                    <dt className="text-xs text-muted-foreground">{s.label}</dt>
+                    <dd className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
+                      {s.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
 
-            <div className="w-full sm:w-36">
-              <SelectField
-                label="Sort verification updates"
-                value={sortOrder}
-                onChange={(v) => setSortOrder(v as SortOrder)}
-              >
-                <option value="oldest">Oldest first</option>
-                <option value="newest">Newest first</option>
-              </SelectField>
-            </div>
+              {/* Filter Row */}
+              <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-4 py-3 sm:px-5">
+                <div className="relative min-w-[200px] max-w-xs flex-1">
+                  <Search
+                    size={14}
+                    aria-hidden
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search assets or events"
+                    aria-label="Search verification items"
+                    className="h-9! pl-9! text-xs!"
+                  />
+                </div>
 
-            <div className="w-full sm:w-44">
-              <SelectField
-                label="Filter by source"
-                value={sourceFilter}
-                onChange={setSourceFilter}
-              >
-                <option value="">All sources</option>
-                <option value="Production update">Production update</option>
-                <option value="Onsite update">Onsite update</option>
-              </SelectField>
-            </div>
-          </div>
+                <div className="w-full sm:w-52">
+                  <SelectField
+                    label="Filter by event"
+                    value={eventFilter}
+                    onChange={setEventFilter}
+                  >
+                    <option value="">All events</option>
+                    {eventOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </SelectField>
+                </div>
+
+                <div className="w-full sm:w-44">
+                  <SelectField
+                    label="Filter by status"
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                  >
+                    <option value="">All statuses</option>
+                    <option value="Awaiting verification">
+                      Waiting for checking
+                    </option>
+                    <option value="Approved">Approved</option>
+                    <option value="Sent back">Sent back</option>
+                  </SelectField>
+                </div>
+
+                <div className="w-full sm:w-36">
+                  <SelectField
+                    label="Sort verification updates"
+                    value={sortOrder}
+                    onChange={(v) => setSortOrder(v as SortOrder)}
+                  >
+                    <option value="oldest">Oldest first</option>
+                    <option value="newest">Newest first</option>
+                  </SelectField>
+                </div>
+
+                <div className="w-full sm:w-44">
+                  <SelectField
+                    label="Filter by source"
+                    value={sourceFilter}
+                    onChange={setSourceFilter}
+                  >
+                    <option value="">All sources</option>
+                    <option value="Production update">Production update</option>
+                    <option value="Onsite update">Onsite update</option>
+                  </SelectField>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Tab Body */}
-          {tab === "Queue" ? (
+          {embedded ? (
+            (() => {
+              const items = queueGroups.flatMap((g) => g.items)
+              if (items.length === 0) {
+                return (
+                  <div className="px-6 py-12 text-center">
+                    <CheckCircle2
+                      size={24}
+                      className="mx-auto text-muted-foreground/60"
+                      aria-hidden
+                    />
+                    <p className="mt-2 text-sm font-semibold text-foreground">
+                      No verification submissions yet
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Submitted production evidence and verification history for this event will appear here.
+                    </p>
+                  </div>
+                )
+              }
+              return (
+                <div className="divide-y divide-line">
+                  {items.map((item) => {
+                    const prog = getJobProgressMetrics(item.job)
+                    return (
+                      <article
+                        key={item.job.id}
+                        className="grid grid-cols-1 items-center gap-3 px-4 py-3.5 sm:px-5 lg:grid-cols-[minmax(190px,1.6fr)_128px_minmax(156px,1.1fr)_172px_112px_96px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                            {item.job.spec.name}
+                          </p>
+                        </div>
+
+                        <div className="text-xs font-semibold tabular-nums text-foreground">
+                          {prog.verifiedQty} of {prog.requestedQty} approved
+                        </div>
+
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="grid size-6 shrink-0 place-items-center rounded-full border border-line bg-elev text-[10px] font-semibold text-foreground">
+                              {getInitials(item.reporterName)}
+                            </span>
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {item.reporterName}
+                            </span>
+                          </div>
+                          <time className="block text-[11px] text-muted-foreground">
+                            {formatShortManilaDateTime(item.latestIso)}
+                          </time>
+                        </div>
+
+                        <div className="flex items-center lg:justify-start">
+                          <StatusDotBadge status={item.status} />
+                        </div>
+
+                        <span className="text-xs tabular-nums text-muted-foreground lg:text-right">
+                          {item.submissionCount}{" "}
+                          {item.submissionCount === 1
+                            ? "submission"
+                            : "submissions"}
+                        </span>
+
+                        <div className="flex items-center lg:justify-end">
+                          <Button
+                            variant="outline"
+                            className="h-8 px-3.5 text-xs"
+                            onClick={() => setDetailJobId(item.job.id)}
+                          >
+                            <Eye size={13} />
+                            View
+                          </Button>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              )
+            })()
+          ) : tab === "Queue" ? (
             <div className="divide-y divide-line">
               {queueGroups.length === 0 ? (
                 <div className="px-6 py-12 text-center">
@@ -1003,8 +1086,8 @@ export default function VerificationWorkspaceModule({
             ? `REVIEW SUBMISSIONS · ${(detailOrder?.eventTitle ?? detailJob.eventTitle).toUpperCase()}`
             : undefined
         }
-        headerClassName="pb-3"
-        bodyClassName="pt-0 pb-5"
+        headerClassName="border-b border-line pb-4"
+        bodyClassName="pt-4 pb-5"
         footerClassName="border-t border-line pt-4"
         footer={
           detailJob ? (
@@ -1038,6 +1121,8 @@ export default function VerificationWorkspaceModule({
             order={detailOrder}
             afterShiftPhotos={state.afterShiftPhotos}
             notify={notify}
+            readOnly={embedded}
+            onOpenModule={onOpenModule}
             onHandled={() => {
               collapseIfClear(detailJob.eventId, detailJob.id)
               setDetailJobId(null)
@@ -1060,12 +1145,37 @@ function getEligibleSubmissionQty(
   return Math.max(1, Math.min(sub.completedQty, fallback))
 }
 
+function shortMigrationFlagMessage(flag: { code: string; message: string }): string {
+  switch (flag.code) {
+    case "DEMO_ACCOUNT_ASSIGNED":
+      return "Demo crew assigned. Confirm actual participants."
+    case "LEGACY_APPROVAL_MISSING_EVIDENCE":
+      return "Verification evidence is missing. Review before loading sign-off."
+    case "LEGACY_EVIDENCE_NO_EXPLICIT_SUBMISSION":
+      return "Explicit submission is missing. Review before approval."
+    case "UNCONFIRMED_PARTICIPANTS":
+      return "Crew participants are unconfirmed. Confirm before approval."
+    case "MISSING_CONFIRMED_SCHEDULE":
+      return "Confirmed schedule is missing. Set schedule before approval."
+    case "UNPARSEABLE_SCHEDULE_TEXT":
+      return "Legacy schedule needs review. Confirm dates before approval."
+    case "AUTO_DESIGNATED_TEAM_LEAD":
+      return "Team lead was auto-selected. Confirm team lead."
+    case "MIGRATED_CORRECTION_NEEDS_ASSIGNMENT":
+      return "Rework assignment is missing. Assign crew before approval."
+    default:
+      return flag.message
+  }
+}
+
 function VerificationDetailBody({
   actor,
   job,
   order,
   afterShiftPhotos,
   notify,
+  readOnly = false,
+  onOpenModule,
   onHandled,
 }: {
   actor: OpsActor
@@ -1073,6 +1183,8 @@ function VerificationDetailBody({
   order: WarehouseOrderRequest | undefined
   afterShiftPhotos: ReturnType<typeof useOperationsStore>["afterShiftPhotos"]
   notify: (text: string) => void
+  readOnly?: boolean
+  onOpenModule?: () => void
   onHandled: () => void
 }) {
   const [zoomSrc, setZoomSrc] = useState<string | null>(null)
@@ -1196,18 +1308,18 @@ function VerificationDetailBody({
   }
 
   return (
-    <div className="space-y-4 border-t border-line pt-4">
+    <div className="space-y-4">
       {blockingApproveFlags.length > 0 && (
         <div
           role="alert"
           className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-200"
         >
           <p className="font-semibold">
-            Migration review required before approval
+            Review required before approval
           </p>
           {blockingApproveFlags.map((f) => (
             <p key={f.id} className="mt-1 text-muted-foreground">
-              {f.message}
+              {shortMigrationFlagMessage(f)}
             </p>
           ))}
         </div>
@@ -1453,7 +1565,24 @@ function VerificationDetailBody({
                   })()}
                 </details>
 
-                {isPending && (
+                {isPending && readOnly && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5 text-xs">
+                    <span className="text-muted-foreground">
+                      Read-only in Events view. Approve or send back in Verification.
+                    </span>
+                    {onOpenModule && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={onOpenModule}
+                      >
+                        Open in Verification
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {isPending && !readOnly && (
                   <div className="space-y-3 border-t border-line pt-3.5">
                     <p className="font-semibold text-foreground">
                       Submitted by reporter: {submittedQty}

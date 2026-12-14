@@ -152,6 +152,7 @@ export default function ProductionWorkspaceModule({
   initialJobId,
   embedded = false,
   onNavigate,
+  onOpenModule: _onOpenModule,
 }: {
   actor: OpsActor
   initialEventId?: string
@@ -161,6 +162,7 @@ export default function ProductionWorkspaceModule({
     route: string,
     ctx?: string | Partial<OperationsNavigationContext>,
   ) => void
+  onOpenModule?: () => void
 }) {
   const state = useOperationsStore()
   const todayKey = getManilaTodayKey()
@@ -184,7 +186,13 @@ export default function ProductionWorkspaceModule({
         prev.includes(initialEventId) ? prev : [...prev, initialEventId],
       )
     }
-  }, [initialEventId])
+    if (embedded) {
+      setDetailJobId(initialJobId || null)
+      setQuery("")
+      setStatusFilter("All")
+      setCapacityOpen(false)
+    }
+  }, [embedded, initialEventId, initialJobId])
 
   useEffect(() => {
     if (initialJobId) {
@@ -298,6 +306,7 @@ export default function ProductionWorkspaceModule({
   }, [allScopedJobs])
 
   const filteredBundles = useMemo(() => {
+    if (embedded) return eventBundles
     const q = query.trim().toLowerCase()
     return eventBundles
       .map((bundle) => {
@@ -317,7 +326,7 @@ export default function ProductionWorkspaceModule({
         return { ...bundle, jobs }
       })
       .filter((b) => b.jobs.length > 0)
-  }, [eventBundles, query, statusFilter])
+  }, [embedded, eventBundles, query, statusFilter])
 
   const sortedFlatJobs = useMemo(() => {
     const flat = filteredBundles.flatMap((bundle) =>
@@ -447,8 +456,10 @@ export default function ProductionWorkspaceModule({
         />
       )}
 
-      {/* Two-Row Toolbar */}
-      <div className="dashboard-surfaces">
+      {!embedded && (
+        <>
+          {/* Two-Row Toolbar */}
+          <div className="dashboard-surfaces">
         <Card className="w-full overflow-hidden">
           {/* Row 1: By event / All items, Search, Crew capacity */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -602,18 +613,20 @@ export default function ProductionWorkspaceModule({
           )
         })}
         {(statusFilter !== "All" || query.length > 0) && (
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter("All")
-              setQuery("")
-            }}
-            className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("All")
+                setQuery("")
+              }}
+              className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+            >
+              Clear filters
+            </button>
+          )}
+          </div>
+        </>
+      )}
 
       {/* Gantt Timeline Panel */}
       <div
@@ -624,40 +637,58 @@ export default function ProductionWorkspaceModule({
       >
         <Card className="overflow-hidden">
           {/* Legend inside timeline panel */}
-          <div className="flex flex-wrap items-center gap-5 border-b border-line px-4 py-3 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-3.5 rounded-full bg-emerald-400/85" />
-              Approved
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-3.5 rounded-full bg-amber-300/85" />
-              Finished - waiting for checking
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-3.5 rounded-full border border-dashed border-muted-foreground/60" />
-              Not done yet
-            </span>
-            <span
-              className="inline-flex items-center gap-1.5"
-              title={`Today, ${formatManilaMonthDay(todayKey)}`}
-            >
-              <span className="h-3 w-0.5 bg-foreground/70" />
-              Today
-            </span>
-            <span
-              className="inline-flex items-center gap-1.5"
-              title="Production deadline (Event date minus 2 days)"
-            >
-              <Flag size={12} className="text-amber-300" aria-hidden />
-              Production deadline
-            </span>
-            <span
-              className="inline-flex items-center gap-1.5"
-              title="Event day"
-            >
-              <Star size={12} className="text-emerald-400" aria-hidden />
-              Event day
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-4 py-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-5">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-3.5 rounded-full bg-emerald-400/85" />
+                Approved
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-3.5 rounded-full bg-amber-300/85" />
+                Finished - waiting for checking
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-3.5 rounded-full border border-dashed border-muted-foreground/60" />
+                Not done yet
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5"
+                title={`Today, ${formatManilaMonthDay(todayKey)}`}
+              >
+                <span className="h-3 w-0.5 bg-foreground/70" />
+                Today
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5"
+                title="Production deadline (Event date minus 2 days)"
+              >
+                <Flag size={12} className="text-amber-300" aria-hidden />
+                Production deadline
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5"
+                title="Event day"
+              >
+                <Star size={12} className="text-emerald-400" aria-hidden />
+                Event day
+              </span>
+            </div>
+            {embedded && (
+              <div className="ml-auto shrink-0">
+                <Segmented
+                  compact
+                  value={period}
+                  onChange={(val) => {
+                    setPeriod(val)
+                    setOffset(0)
+                  }}
+                  options={[
+                    { value: "2-week", label: "2 weeks" },
+                    { value: "month", label: "Month" },
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
           {/* Overload Alert */}
@@ -689,14 +720,18 @@ export default function ProductionWorkspaceModule({
                 aria-hidden
               />
               <p className="mt-2 text-sm font-semibold text-foreground">
-                {statusFilter !== "All" && statusCounts[statusFilter] === 0
-                  ? "No items with this status"
-                  : "No production jobs found"}
+                {embedded
+                  ? "No production jobs for this event"
+                  : statusFilter !== "All" && statusCounts[statusFilter] === 0
+                    ? "No items with this status"
+                    : "No production jobs found"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {statusFilter !== "All" && statusCounts[statusFilter] === 0
-                  ? "Choose another status to see items."
-                  : "Clear your search and try again."}
+                {embedded
+                  ? "Custom fabrication jobs for this event will appear here."
+                  : statusFilter !== "All" && statusCounts[statusFilter] === 0
+                    ? "Choose another status to see items."
+                    : "Clear your search and try again."}
               </p>
             </div>
           ) : (
@@ -789,7 +824,7 @@ export default function ProductionWorkspaceModule({
 
                 {/* Body */}
                 <div className="divide-y divide-line">
-                  {scope === "By event"
+                  {!embedded && scope === "By event"
                     ? filteredBundles.map((bundle) => {
                       const isOpen = expandedIds.includes(bundle.eventId)
                       const totalPieces = bundle.jobs.reduce(
@@ -1226,6 +1261,7 @@ export default function ProductionWorkspaceModule({
             ? `ASSET PROGRESS · ${detailBundle.eventName.toUpperCase()}`
             : undefined
         }
+        titleClassName="mt-1"
         bodyClassName="pt-2 pb-5"
         footer={
           detailJob && detailBundle ? (
