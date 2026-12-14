@@ -798,13 +798,13 @@ export default function VerificationWorkspaceModule({
                         type="button"
                         aria-expanded={expanded}
                         onClick={() => toggleEvent(group.eventId)}
-                        className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors hover:bg-elev/30 sm:px-5"
+                        className="flex min-h-21 w-full items-center gap-3.5 px-4 py-4 text-left transition-colors hover:bg-elev/30 sm:px-5"
                       >
-                        <div className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-center leading-tight">
-                          <span className="text-xs font-bold tabular-nums text-foreground">
+                        <div className="flex w-11 shrink-0 flex-col items-center rounded-lg border border-line bg-elev/70 py-1.5 text-center">
+                          <span className="text-sm font-semibold leading-tight tabular-nums text-foreground">
                             {tile.day}
                           </span>
-                          <span className="text-[9px] font-semibold uppercase text-muted-foreground">
+                          <span className="text-[10px] font-medium text-muted-foreground">
                             {tile.month}
                           </span>
                         </div>

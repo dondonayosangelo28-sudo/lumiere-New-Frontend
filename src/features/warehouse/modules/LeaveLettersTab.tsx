@@ -250,7 +250,7 @@ export default function LeaveLettersTab({
                 <th className="px-4 py-2.5">Dates</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5">Submitted</th>
-                <th className="px-4 py-2.5 text-right">Review</th>
+                <th className="px-4 py-2.5 text-center">Review</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -325,7 +325,7 @@ export default function LeaveLettersTab({
                         ? formatManilaShortDate(letter.submittedAt.slice(0, 10))
                         : "—"}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-center">
                       <Button
                         variant="outline"
                         className="h-8 px-3 text-xs"

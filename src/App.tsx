@@ -11,7 +11,7 @@ import SecurityPage from './pages/admin/Security'
 import AuditLogsPage from './pages/admin/AuditLogs'
 import ProjectsPage from './pages/projects/Projects'
 import SettingsPage from './pages/settings/Settings'
-import { AccessDenied, NotificationsPage, RoleDashboard, RoleModulePage } from './pages/dashboard/RoleViews'
+import { AccessDenied, RoleDashboard, RoleModulePage } from './pages/dashboard/RoleViews'
 import { canAccess } from './auth/roleConfig'
 import Login from './pages/auth/Login'
 import ForgotPassword from './pages/auth/ForgotPassword'
@@ -79,7 +79,6 @@ export default function App() {
   const page = (
     <>
       {route === 'overview' && (isAdmin ? <Overview onOpen={open} /> : <RoleDashboard account={account} go={go} projectData={projectProps} />)}
-      {route === 'notifications' && <NotificationsPage go={go} />}
       {route === 'security' && <SecurityPage key={securityIntent ? intent!.id : 'security'} account={account} go={go} onLogout={logout} initialTab={securityIntent?.tab} initialFailedLast24h={securityIntent?.failedLast24h} />}
       {route === 'audit-logs' && <AuditLogsPage account={account} go={go} />}
       {route.startsWith('module-') && !isEventManagerRoute(route) && <RoleModulePage account={account} route={route} go={go} />}

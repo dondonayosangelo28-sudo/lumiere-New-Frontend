@@ -16,7 +16,6 @@ export type Route =
   | 'settings-app'
   | 'security'
   | 'audit-logs'
-  | 'notifications'
   | `module-${string}`
 
 // Public auth screens use a tiny path switch instead of a router dependency.

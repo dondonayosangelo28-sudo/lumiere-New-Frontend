@@ -14,6 +14,8 @@ import {
 } from "./crewSchedulingUtils"
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+const monthArrowClass =
+  "grid w-10 shrink-0 place-items-center text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
 
 function buildMonthGrid(year: number, monthIndex: number): string[] {
   const first = new Date(Date.UTC(year, monthIndex, 1, 12))
@@ -37,7 +39,6 @@ export default function CrewAvailabilityModal({
   onClose,
   state,
   availableCrew,
-  eventTitle,
   initialDate,
 }: {
   open: boolean
@@ -48,7 +49,6 @@ export default function CrewAvailabilityModal({
     email: string
     name: string
   }>
-  eventTitle?: string
   initialDate?: string
 }) {
   const todayKey = getManilaTodayKey()
@@ -155,12 +155,14 @@ export default function CrewAvailabilityModal({
   )
 
   const yearOptions = useMemo(() => {
-    const base = Number(todayKey.slice(0, 4))
-    return Array.from({ length: 9 }, (_, i) => {
-      const yr = base - 4 + i
-      return { value: String(yr), label: String(yr) }
-    })
-  }, [todayKey])
+    const currentYear = Number(todayKey.slice(0, 4))
+    const firstYear = Math.min(currentYear, cursorYear) - 4
+    const lastYear = Math.max(currentYear + 20, cursorYear + 4)
+    return Array.from(
+      { length: lastYear - firstYear + 1 },
+      (_, index) => String(firstYear + index),
+    )
+  }, [cursorYear, todayKey])
 
   const handleDayClick = (dayKey: string) => {
     if (!selectingEnd) {
@@ -183,32 +185,26 @@ export default function CrewAvailabilityModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="Crew availability"
-      panelClassName="max-w-4xl"
+      title="Crew Availability"
+      panelClassName="max-w-[960px]! pb-3! lg:flex lg:h-[760px] lg:flex-col"
     >
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-          <div className="text-xs text-muted-foreground">
-            {eventTitle ? `ROSTER · ${eventTitle}` : "ROSTER · MANILA SCHEDULE"}
-          </div>
+      <div className="space-y-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+        <div className="-mx-6 shrink-0 border-b border-line px-6 pb-4">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-label="Previous month"
-              onClick={() => stepMonth(-1)}
-              className="grid size-8 place-items-center rounded-md border border-line bg-elev text-foreground hover:bg-card"
-            >
-              <ChevronLeft size={15} />
-            </button>
-            <div className="relative w-36">
+            <div className="inline-flex h-10 w-[218px] max-w-full rounded-md border border-line bg-field">
+              <button
+                type="button"
+                aria-label="Previous month"
+                onClick={() => stepMonth(-1)}
+                className={cx(monthArrowClass, "rounded-l-md border-r border-line")}
+              >
+                <ChevronLeft size={15} aria-hidden="true" />
+              </button>
               <Dropdown
                 aria-label="Select month"
                 value={String(cursorMonth)}
                 onChange={(e) => setCursorMonth(Number(e.target.value))}
-                className={cx(
-                  fieldCls,
-                  "filter-control h-8! appearance-none px-2.5! pr-8! text-xs!",
-                )}
+                className="min-w-0 flex-1 bg-transparent px-2 text-center! text-xs font-medium hover:bg-elev focus-visible:ring-inset"
               >
                 {monthOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -216,11 +212,14 @@ export default function CrewAvailabilityModal({
                   </option>
                 ))}
               </Dropdown>
-              <ChevronDown
-                size={14}
-                aria-hidden
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
+              <button
+                type="button"
+                aria-label="Next month"
+                onClick={() => stepMonth(1)}
+                className={cx(monthArrowClass, "rounded-r-md border-l border-line")}
+              >
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
             </div>
             <div className="relative w-24">
               <Dropdown
@@ -229,12 +228,12 @@ export default function CrewAvailabilityModal({
                 onChange={(e) => setCursorYear(Number(e.target.value))}
                 className={cx(
                   fieldCls,
-                  "filter-control h-8! appearance-none px-2.5! pr-8! text-xs!",
+                  "filter-control appearance-none px-2.5! pr-8! text-xs!",
                 )}
               >
-                {yearOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                {yearOptions.map((year) => (
+                  <option key={year} value={year}>
+                    {year}
                   </option>
                 ))}
               </Dropdown>
@@ -244,17 +243,9 @@ export default function CrewAvailabilityModal({
                 className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
             </div>
-            <button
-              type="button"
-              aria-label="Next month"
-              onClick={() => stepMonth(1)}
-              className="grid size-8 place-items-center rounded-md border border-line bg-elev text-foreground hover:bg-card"
-            >
-              <ChevronRight size={15} />
-            </button>
             <Button
               variant="outline"
-              className="h-8 px-3 text-xs"
+              className="h-10 px-3 text-xs"
               onClick={() => {
                 setCursorYear(Number(todayKey.slice(0, 4)))
                 setCursorMonth(Number(todayKey.slice(5, 7)) - 1)
@@ -268,9 +259,9 @@ export default function CrewAvailabilityModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:overflow-y-auto">
           {/* Calendar grid */}
-          <div className="space-y-3">
+          <div className="space-y-3 lg:flex lg:flex-col">
             <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
               {WEEKDAYS.map((wd) => (
                 <div key={wd} className="py-1">
@@ -278,7 +269,7 @@ export default function CrewAvailabilityModal({
                 </div>
               ))}
             </div>
-            <div className="grid grid-cols-7 gap-1">
+            <div className="grid grid-cols-7 gap-1 lg:auto-rows-fr lg:flex-1">
               {gridDays.map((dayKey) => {
                 const inMonth = dayKey.startsWith(currentMonthPrefix)
                 const isToday = dayKey === todayKey
@@ -297,7 +288,7 @@ export default function CrewAvailabilityModal({
                     type="button"
                     onClick={() => handleDayClick(dayKey)}
                     className={cx(
-                      "flex h-12 flex-col items-center justify-center gap-1 rounded-lg border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                      "flex h-12 flex-col items-center justify-center gap-1 rounded-lg border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:h-auto lg:min-h-12",
                       inMonth
                         ? "border-line bg-elev/40 text-foreground"
                         : "border-transparent bg-transparent text-muted-foreground/50",
@@ -340,7 +331,7 @@ export default function CrewAvailabilityModal({
           </div>
 
           {/* Right availability panel */}
-          <div className="flex flex-col gap-3 rounded-xl border border-line bg-elev/30 p-4">
+          <div className="flex flex-col gap-3 rounded-xl border border-line bg-elev/30 p-4 lg:min-h-0">
             <div>
               <p className="text-sm font-semibold text-foreground">
                 {effectiveStart === effectiveEnd
@@ -367,7 +358,7 @@ export default function CrewAvailabilityModal({
               />
             </div>
 
-            <div className="max-h-72 space-y-4 overflow-y-auto pr-1">
+            <div className="max-h-72 space-y-4 overflow-y-auto pr-1 lg:min-h-0 lg:max-h-none lg:flex-1">
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   {effectiveStart === effectiveEnd
@@ -475,7 +466,7 @@ export default function CrewAvailabilityModal({
           </div>
         </div>
 
-        <div className="flex justify-end border-t border-line pt-3">
+        <div className="-mx-6 flex shrink-0 justify-end border-t border-line px-6 pt-3">
           <Button variant="solid" onClick={onClose}>
             Done
           </Button>

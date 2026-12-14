@@ -11,12 +11,14 @@ export default function ExportMenu({
   disabled = false,
   compact = false,
   label = 'Export',
+  variant = 'solid',
 }: {
   onExportPdf: () => void
   onExportCsv: () => void
   disabled?: boolean
   compact?: boolean
   label?: string
+  variant?: 'solid' | 'outline'
 }) {
   const container = useOverlayContainer()
   const [open, setOpen] = useState(false)
@@ -27,11 +29,16 @@ export default function ExportMenu({
       <Menu.Trigger
         disabled={disabled}
         className={cx(
-          'inline-flex items-center justify-center gap-2 rounded-full bg-invert font-semibold text-invert-fg transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
-          compact ? 'h-8 px-3 text-xs' : 'h-9 px-4 text-[13px]',
+          'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+          variant === 'outline'
+            ? 'border border-border bg-transparent font-medium text-foreground hover:bg-elev'
+            : 'bg-invert font-semibold text-invert-fg hover:opacity-90',
+          compact
+            ? 'h-8 px-3 text-xs'
+            : variant === 'outline' ? 'h-10 px-4 text-[14px]' : 'h-9 px-4 text-[13px]',
         )}
       >
-        <Download size={compact ? 13 : 15} className="shrink-0" aria-hidden />
+        <Download size={compact ? 13 : variant === 'outline' ? 16 : 15} className="shrink-0" aria-hidden />
         <span>{label}</span>
       </Menu.Trigger>
 

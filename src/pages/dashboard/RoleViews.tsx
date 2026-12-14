@@ -1,8 +1,8 @@
 import StatCards from '../../components/dashboard/StatCards'
-import { Bell, Home, LockKeyhole, Wrench } from 'lucide-react'
+import { Home, LockKeyhole, Wrench } from 'lucide-react'
 import { Card, PageHeader, cx } from '../../components/ui/ui'
 import type { Route } from '../../navigation'
-import { moduleForRoute, notificationsModule, roleModules, type RoleModule } from '../../auth/roleConfig'
+import { moduleForRoute, roleModules, type RoleModule } from '../../auth/roleConfig'
 import { accountName, type Account } from '../../auth/store'
 import type { RecentProjectsData } from './OverviewExtras'
 import { Hero } from './Overview'
@@ -101,10 +101,6 @@ export function ModulePlaceholder({ module, go, crumb }: { module: RoleModule; g
       </Card>
     </>
   )
-}
-
-export function NotificationsPage({ go }: { go: (r: Route) => void }) {
-  return <ModulePlaceholder module={{ ...notificationsModule, icon: Bell }} go={go} />
 }
 
 export function RoleModulePage({ account, route, go }: { account: Account; route: string; go: (r: Route) => void }) {

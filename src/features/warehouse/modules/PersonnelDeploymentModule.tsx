@@ -3,6 +3,7 @@ import { Popover } from "@base-ui/react/popover"
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarDays,
   Check,
   CheckCircle2,
   Clock3,
@@ -42,6 +43,7 @@ import {
   type OpsActor,
 } from "../../../operations/store"
 import { useNotify } from "../warehouse-shared"
+import CrewAvailabilityModal from "./CrewAvailabilityModal"
 import CrewScheduleTab from "./CrewScheduleTab"
 import LeaveLettersTab from "./LeaveLettersTab"
 import {
@@ -119,6 +121,7 @@ export default function PersonnelDeploymentModule({
   )
 
   const [topTab, setTopTab] = useState<TopTab>("planning")
+  const [crewAvailabilityOpen, setCrewAvailabilityOpen] = useState(false)
 
   // Incoming events sidebar filters
   const [eventSearch, setEventSearch] = useState("")
@@ -891,6 +894,17 @@ export default function PersonnelDeploymentModule({
           crumbs={["Warehouse Operations", "Crew & Scheduling"]}
           title="Crew & Scheduling"
           subtitle="Plan event production, review automatic crew assignments, and confirm the schedule."
+          actions={
+            <button
+              type="button"
+              className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-border bg-transparent px-4 text-[14px] font-medium text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              aria-haspopup="dialog"
+              onClick={() => setCrewAvailabilityOpen(true)}
+            >
+              <CalendarDays size={16} className="shrink-0" aria-hidden />
+              Crew Availability
+            </button>
+          }
         />
       )}
 
@@ -950,13 +964,13 @@ export default function PersonnelDeploymentModule({
         <div
           className={cx(
             "dashboard-surfaces grid w-full grid-cols-1 items-start gap-4",
-            !embedded && "lg:grid-cols-[425px_minmax(0,1fr)] lg:items-stretch",
+            !embedded && "lg:grid-cols-[425px_minmax(0,1fr)]",
           )}
         >
           {/* Left Incoming Events Panel (standalone only) */}
           {!embedded && (
-            <div className="min-w-0 lg:relative lg:min-h-[540px] lg:self-stretch">
-              <Card className="flex min-w-0 flex-col overflow-hidden p-4 lg:absolute lg:inset-0">
+            <div className="min-w-0 lg:sticky lg:top-[85px]">
+              <Card className="flex min-w-0 flex-col overflow-hidden p-4 lg:max-h-[calc(100dvh-100px)]">
                 <div className="shrink-0">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-semibold text-foreground">
@@ -1086,7 +1100,7 @@ export default function PersonnelDeploymentModule({
                   )}
                 </div>
 
-                <div className="mt-3 max-h-[420px] min-h-0 flex-1 space-y-1.5 overflow-y-auto lg:max-h-none">
+                <div className="mt-3 min-h-0 max-h-[420px] space-y-1.5 overflow-y-auto">
                   {filteredEvents.length === 0 ? (
                     <div className="space-y-2 p-5 text-center text-xs text-muted-foreground">
                       <p>No events match your filter.</p>
@@ -2564,6 +2578,15 @@ export default function PersonnelDeploymentModule({
             </div>
           )}
         </div>
+      )}
+
+      {crewAvailabilityOpen && !embedded && (
+        <CrewAvailabilityModal
+          open={crewAvailabilityOpen}
+          onClose={() => setCrewAvailabilityOpen(false)}
+          state={state}
+          availableCrew={availableCrew}
+        />
       )}
 
       {/* Confirmation Modal */}

@@ -307,7 +307,7 @@ Related:
   accounts with role/status intent, security with activity/locked/sessions
   tab and optional failedLast24h, or audit-logs.
 - `src/auth/roleConfig.ts`: `RoleModule`, `roleModules`, `adminModules`,
-  `notificationsModule`, `isAdminRoute`, `canAccess`, `moduleForRoute`.
+  `isAdminRoute`, `canAccess`, `moduleForRoute`.
   Always use these actual role strings/lists for new authorized navigation.
 
 ### `CommandPalette` — `src/components/layout/CommandPalette.tsx` (default)
@@ -435,7 +435,6 @@ File paths are relative to `src/`.
 | `pages/dashboard/RoleViews.tsx` named `RoleDashboard` | `account`, `go`, `projectData:RecentProjectsData` | Role module shortcut cards; Executive special hero/scope; Event Manager recent projects |
 | Same file `ModulePlaceholder` | `module:RoleModule`, `go`, `crumb?:string` | Existing Coming soon visual only |
 | Same file `RoleModulePage` | `account`, `route:string`, `go` | Resolves module for role, then placeholder or AccessDenied in restored version |
-| Same file `NotificationsPage` | `go` | Notifications placeholder |
 | Same file `AccessDenied` | `go` | Centered max-width card and Return to Dashboard |
 | `features/event-manager/EventManager.tsx` default `EventManager`, named `StudioDashboard` | `user:StudioUser`, `route?:EventManagerRoute` | Coordinator entry point for project loading, active drafts, navigation, save/approval callbacks, and editor lifecycle |
 | `features/event-manager/StudioDashboard.tsx` default `StudioDashboard` | `user:StudioUser`, `go:(r:Route)=>void` | Event Manager dashboard overview, theme inspiration, and drawing board |

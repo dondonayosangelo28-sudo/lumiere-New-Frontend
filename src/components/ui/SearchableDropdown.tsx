@@ -122,7 +122,9 @@ export default function SearchableDropdown({
           value ? "text-foreground" : "text-muted-foreground/70!",
         )}
       >
-        <Combobox.Value placeholder={placeholder} />
+        <span className="min-w-0 truncate">
+          <Combobox.Value placeholder={placeholder} />
+        </span>
       </Combobox.Trigger>
       <Combobox.Portal container={container}>
         <Combobox.Positioner

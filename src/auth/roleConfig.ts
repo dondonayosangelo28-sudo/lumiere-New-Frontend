@@ -1,7 +1,6 @@
 // Role-based navigation and frontend route access. Prototype access control only: the real
 // backend must authorize every request regardless of what the UI shows.
 import {
-  Bell,
   Boxes,
   CalendarClock,
   ClipboardCheck,
@@ -64,13 +63,12 @@ export const adminModules: RoleModule[] = [
   { key: 'security', label: 'Security', icon: Shield, description: 'Locked accounts, login activity, and active sessions.' },
   { key: 'audit-logs', label: 'Audit Logs', icon: ScrollText, description: 'Read-only record of account and security events.' },
 ]
-export const notificationsModule: RoleModule = { key: 'notifications', label: 'Notifications', icon: Bell, description: 'Updates relevant to your role.' }
 
 // Screens only the System Admin may open.
 const ADMIN_ROUTES = new Set(['accounts', 'accounts-deleted', 'security', 'audit-logs'])
 // The sample Projects screens are retired; Event Manager work lives in saved pitches.
 const PROJECT_ROUTES = new Set(['projects', 'projects-deleted'])
-const SHARED_ROUTES = new Set(['overview', 'notifications', 'settings-profile', 'settings-security', 'settings-app'])
+const SHARED_ROUTES = new Set(['overview', 'settings-profile', 'settings-security', 'settings-app'])
 
 export const isAdminRoute = (route: string) => ADMIN_ROUTES.has(route)
 

@@ -7,7 +7,6 @@ import type { Role } from '../../auth/store'
 import OverlayLayer from '../overlay/OverlayLayer'
 
 const baseItems: { title: string; desc: string; tag: string; route: Route }[] = [
-  { title: 'Notifications', desc: 'Updates relevant to your role', tag: 'Pages', route: 'notifications' },
   { title: 'Security', desc: 'Locked accounts, login activity, and sessions', tag: 'Admin', route: 'security' },
   { title: 'Audit Logs', desc: 'Read-only account and security events', tag: 'Admin', route: 'audit-logs' },
   { title: 'Overview', desc: 'Dashboard overview with key metrics and project status', tag: 'Pages', route: 'overview' },

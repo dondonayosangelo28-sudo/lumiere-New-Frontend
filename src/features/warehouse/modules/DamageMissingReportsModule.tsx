@@ -586,6 +586,7 @@ export default function DamageMissingReportsModule({
           actions={
             <ExportMenu
               label="Export Report"
+              variant="outline"
               onExportPdf={printReportsPdf}
               onExportCsv={downloadReportsCsv}
             />
@@ -604,6 +605,7 @@ export default function DamageMissingReportsModule({
           <ExportMenu
             compact
             label="Export Report"
+            variant="outline"
             onExportPdf={printReportsPdf}
             onExportCsv={downloadReportsCsv}
           />

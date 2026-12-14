@@ -10,6 +10,7 @@ import {
 import {
   AlertTriangle,
   ArrowDownToLine,
+  Download,
   CalendarDays,
   Check,
   ChevronDown,
@@ -28,6 +29,7 @@ import Modal from "../../../components/overlay/Modal"
 import StatCards from "../../../components/dashboard/StatCards"
 import DatePicker from "../../../components/ui/DatePicker"
 import Dropdown from "../../../components/ui/Dropdown"
+import SearchableDropdown from "../../../components/ui/SearchableDropdown"
 import Tooltip from "../../../components/ui/Tooltip"
 import {
   Badge,
@@ -1607,13 +1609,14 @@ export default function ReplenishmentDeficitsModule({
         title="Replenishment"
         subtitle="Track stock for upcoming events and general inventory."
         actions={
-          <Button
+          <button
             type="button"
-            icon={ArrowDownToLine}
+            className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-border bg-transparent px-4 text-[14px] font-medium text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             onClick={() => setExportOpen(true)}
           >
+            <Download size={16} className="shrink-0" aria-hidden />
             Export Report
-          </Button>
+          </button>
         }
       />
 
@@ -3258,7 +3261,7 @@ function ExportReportModal({
             {historyCount === 1 ? "record" : "records"} from History.
           </p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button type="button" variant="ghost" className="mr-auto" onClick={onClose}>
               Cancel
             </Button>
             <Button
@@ -3286,7 +3289,7 @@ function ExportReportModal({
           you filter.
         </p>
 
-        <Field label="Scope">
+        <Field label="Scope *">
           <SelectField
             label="Scope"
             value={scope}
@@ -3334,7 +3337,7 @@ function ExportReportModal({
 
         {preset === "Custom" && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="From">
+            <Field label="From *">
               <DatePicker
                 aria-label="From date"
                 value={from}
@@ -3342,7 +3345,7 @@ function ExportReportModal({
                 onChange={setFrom}
               />
             </Field>
-            <Field label="To">
+            <Field label="To *">
               <DatePicker
                 aria-label="To date"
                 value={to}
@@ -3366,19 +3369,34 @@ function ExportReportModal({
             </Field>
           </div>
           <div className="min-w-0">
-            <Field label="Item (optional)">
-              <SelectField label="Item" value={itemId} onChange={setItemId}>
-                <option value="">All items</option>
-                {availableItems.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {it.name}
-                  </option>
-                ))}
-              </SelectField>
+            <Field label="Item">
+              <div className="relative">
+                <SearchableDropdown
+                  aria-label="Item"
+                  value={itemId}
+                  onChange={setItemId}
+                  options={[
+                    { value: "", label: "All items" },
+                    ...availableItems.map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                    })),
+                  ]}
+                  placeholder="All items"
+                  searchPlaceholder="Search items…"
+                  emptyMessage="No matching items."
+                  className={cx(fieldCls, "filter-control appearance-none pr-9")}
+                />
+                <ChevronDown
+                  size={16}
+                  aria-hidden
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+              </div>
             </Field>
           </div>
           <div className="min-w-0">
-            <Field label="Event (optional)">
+            <Field label="Event">
               {(() => {
                 const selectedEventLabel =
                   events.find((ev) => ev.eventId === eventId)?.eventTitle ??
@@ -3386,22 +3404,25 @@ function ExportReportModal({
                 return (
                   <div className="relative">
                     <Tooltip content={selectedEventLabel} onlyWhenTruncated>
-                      <Dropdown
-                        aria-label={`Event: ${selectedEventLabel}`}
+                      <SearchableDropdown
+                        aria-label="Event"
                         value={eventId}
-                        onChange={(e) => setEventId(e.target.value)}
+                        onChange={setEventId}
+                        options={[
+                          { value: "", label: "All events" },
+                          ...events.map((event) => ({
+                            value: event.eventId,
+                            label: event.eventTitle,
+                          })),
+                        ]}
+                        placeholder="All events"
+                        searchPlaceholder="Search events…"
+                        emptyMessage="No matching events."
                         className={cx(
                           fieldCls,
-                          "filter-control min-w-0 appearance-none overflow-hidden whitespace-nowrap pr-9 [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate",
+                          "filter-control appearance-none pr-9",
                         )}
-                      >
-                        <option value="">All events</option>
-                        {events.map((ev) => (
-                          <option key={ev.eventId} value={ev.eventId}>
-                            {ev.eventTitle}
-                          </option>
-                        ))}
-                      </Dropdown>
+                      />
                     </Tooltip>
                     <ChevronDown
                       size={16}
@@ -3425,7 +3446,7 @@ function ExportReportModal({
         </div>
 
         <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" className="mr-auto" onClick={onClose}>
             Cancel
           </Button>
           <Button
