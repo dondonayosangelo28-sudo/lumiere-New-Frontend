@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   confirmEventCrewPlan,
+  flagEventCrewShortage,
   getAvailableGroundCrewAccounts,
   hasInSessionOperationsNavigation,
   useOperationsStore,
@@ -169,6 +170,7 @@ export default function PersonnelDeploymentModule({
       (embedded ? undefined : state.orderRequests[0]),
     [embedded, effectiveEventId, state.orderRequests],
   )
+  const shortageFlagged = Boolean(order?.crewShortageFlaggedAt)
 
   const eventJobs = useMemo(
     () =>
@@ -189,7 +191,7 @@ export default function PersonnelDeploymentModule({
       if (status === "Received") received++
       else if (status === "Planned") crewGenerated++
       else if (status === "Confirmed") confirmed++
-      if (conflictEventIds.has(o.eventId)) crewShortage++
+      if (o.crewShortageFlaggedAt || conflictEventIds.has(o.eventId)) crewShortage++
     }
     return {
       all: state.orderRequests.length,
@@ -206,7 +208,7 @@ export default function PersonnelDeploymentModule({
       const jobs = state.fabricationJobs.filter((j) => j.eventId === o.eventId)
       const status = getEventPlanningStatus(o, jobs)
       if (eventStatusFilter === "Crew shortage") {
-        if (!conflictEventIds.has(o.eventId)) return false
+        if (!o.crewShortageFlaggedAt && !conflictEventIds.has(o.eventId)) return false
       } else if (eventStatusFilter !== "all" && status !== eventStatusFilter) {
         return false
       }
@@ -247,7 +249,6 @@ export default function PersonnelDeploymentModule({
   const [onsiteLeadDraft, setOnsiteLeadDraft] = useState("")
   const [desiredOnsiteCount, setDesiredOnsiteCount] = useState(1)
   const [planGenerated, setPlanGenerated] = useState(false)
-  const [shortageFlagged, setShortageFlagged] = useState(false)
   const [isEditingConfirmed, setIsEditingConfirmed] = useState(false)
   const [editResetOpen, setEditResetOpen] = useState(false)
   const [referenceJobId, setReferenceJobId] = useState<string | null>(null)
@@ -337,7 +338,6 @@ export default function PersonnelDeploymentModule({
         (j) => (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
       )
     setPlanGenerated(hasExistingAssignments)
-    setShortageFlagged(false)
     setIsEditingConfirmed(false)
     setEditResetOpen(false)
     setGeneratedSignature(null)
@@ -559,7 +559,6 @@ export default function PersonnelDeploymentModule({
     ) {
       setGeneratedSignature(null)
       setPlanGenerated(false)
-      setShortageFlagged(false)
       setPlanInvalidated(true)
       setJobDrafts((prev) => {
         const next = { ...prev }
@@ -657,7 +656,6 @@ export default function PersonnelDeploymentModule({
     setOnsiteDraftEmails(preview.onsiteEmails)
     setOnsiteLeadDraft(preview.onsiteLeadEmail)
     setPlanGenerated(true)
-    setShortageFlagged(false)
     setGeneratedSignature(currentPlanSignature)
     setPlanInvalidated(false)
   }
@@ -698,19 +696,12 @@ export default function PersonnelDeploymentModule({
       : (nextOnsite[0] ?? "")
     setOnsiteDraftEmails(nextOnsite)
     setOnsiteLeadDraft(nextLead)
-    if (
-      wholePeriodPool.length >=
-      laborSummary.recommendedProductionCrew + count
-    ) {
-      setShortageFlagged(false)
-    }
     notify(`Onsite crew updated to ${count}.`)
   }
 
   const handleResetConfirmedForEdit = () => {
     setIsEditingConfirmed(true)
     setPlanGenerated(false)
-    setShortageFlagged(false)
     setGeneratedSignature(null)
     setPlanInvalidated(false)
     setJobDrafts((prev) => {
@@ -853,7 +844,6 @@ export default function PersonnelDeploymentModule({
     isWindowValid &&
     laborSummary.allValid &&
     planGenerated &&
-    !shortageFlagged &&
     shortageCount === 0 &&
     onsiteDraftEmails.length > 0 &&
     (eventJobs.length === 0 ||
@@ -1166,6 +1156,7 @@ export default function PersonnelDeploymentModule({
                               >
                                 {statusLabel}
                               </Badge>
+                              {ev.crewShortageFlaggedAt && <Badge tone="danger">Crew shortage flagged</Badge>}
                               <span className="text-[11px] text-muted-foreground">
                                 {evJobs.length} custom{" "}
                                 {evJobs.length === 1 ? "asset" : "assets"}
@@ -1216,6 +1207,7 @@ export default function PersonnelDeploymentModule({
                           ? "Crew generated"
                           : planningStatus}
                       </Badge>
+                      {shortageFlagged && <Badge tone="danger">Crew shortage flagged</Badge>}
                     </div>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                       {order.venue}
@@ -2153,7 +2145,7 @@ export default function PersonnelDeploymentModule({
                         </>
                       )}
 
-                      {planGenerated && shortageCount > 0 && (
+                      {(planGenerated || shortageFlagged) && shortageCount > 0 && (
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs">
                           <div className="flex items-start gap-2.5">
                             <AlertTriangle
@@ -2176,8 +2168,8 @@ export default function PersonnelDeploymentModule({
                             className="h-8 px-3 text-xs"
                             disabled={shortageFlagged || assignmentReadOnly}
                             onClick={() => {
-                              setShortageFlagged(true)
-                              notify("Crew shortage flagged.")
+                              const result = flagEventCrewShortage(actor, order.eventId)
+                              notify(result.ok ? "Crew shortage flagged." : result.error)
                             }}
                           >
                             {shortageFlagged
@@ -2203,7 +2195,7 @@ export default function PersonnelDeploymentModule({
                         <div className="flex flex-wrap items-center gap-3">
                           {!canConfirmNow && (
                             <span className="text-xs text-muted-foreground">
-                              {shortageCount > 0 || shortageFlagged
+                              {shortageCount > 0
                                 ? "Resolve the crew shortage before continuing."
                                 : !planGenerated
                                   ? "Generate a valid crew assignment before continuing."

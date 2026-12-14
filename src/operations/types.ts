@@ -785,6 +785,7 @@ export type WarehouseOrderRequest = {
   rentals: EventRentalRecord[]
   /** Event Crew Group (Roster) */
   eventRoster?: EventRosterMember[]
+  crewShortageFlaggedAt?: string
   /** Assigned Ground Crew members (legacy + event-ops compatibility) */
   crewAssignments: CrewMemberAssignment[]
   /** Structured worker assignments across event operations */

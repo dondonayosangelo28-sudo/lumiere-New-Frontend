@@ -1462,6 +1462,27 @@ export function submitLeaveLetter(
   })
 }
 
+export function flagEventCrewShortage(
+  actor: OpsActor,
+  eventId: string,
+): { ok: true } | { ok: false; error: string } {
+  if (actor.role !== "Warehouse Operations Manager") {
+    return { ok: false, error: "Only the Warehouse Operations Manager can flag a crew shortage." }
+  }
+  try {
+    return mutateOperationsStore((draft) => {
+      const order = draft.orderRequests.find((event) => event.eventId === eventId)
+      if (!order || order.warehouseClosed) {
+        return { ok: false, error: "This event is unavailable or already closed." }
+      }
+      order.crewShortageFlaggedAt ??= new Date().toISOString()
+      return { ok: true }
+    }, { rollbackOnStorageFailure: true })
+  } catch {
+    return { ok: false, error: "Could not save the crew shortage flag. Please try again." }
+  }
+}
+
 /**
  * Warehouse Operations Manager:
  * Validates the entire crew & production plan before writing, then saves the
@@ -1776,6 +1797,7 @@ export function confirmEventCrewPlan(
           job.updatedAt = now
         }
 
+        delete order.crewShortageFlaggedAt
         return { ok: true }
       },
       { rollbackOnStorageFailure: true },

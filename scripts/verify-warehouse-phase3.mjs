@@ -1682,6 +1682,17 @@ localStorageMock.setItem(
   }),
 )
 
+// A flag is saved per event and stays active until the crew plan is confirmed.
+assert.equal(store.flagEventCrewShortage(crewActorA, atomicOrderId).ok, false)
+assert.equal(store.flagEventCrewShortage(warehouseActor, atomicOrderId).ok, true)
+const flaggedOrder = store.readOperationsStore().orderRequests.find((order) => order.eventId === atomicOrderId)
+assert.ok(flaggedOrder?.crewShortageFlaggedAt)
+assert.equal(store.flagEventCrewShortage(warehouseActor, atomicOrderId).ok, true)
+assert.equal(
+  store.readOperationsStore().orderRequests.find((order) => order.eventId === atomicOrderId)?.crewShortageFlaggedAt,
+  flaggedOrder.crewShortageFlaggedAt,
+)
+
 // 2a. Validation failure on second job must leave roster & first job untouched
 const invalidConfirm = store.confirmEventCrewPlan(warehouseActor, {
   eventId: atomicOrderId,
@@ -1760,6 +1771,11 @@ localStorageMock.setItem = origSetItem
 assert.equal(failedSaveRes.ok, false, "Storage failure must return ok: false")
 const afterFailedSave = store.readOperationsStore()
 assert.equal(
+  afterFailedSave.orderRequests.find((order) => order.eventId === atomicOrderId)?.crewShortageFlaggedAt,
+  flaggedOrder.crewShortageFlaggedAt,
+  "A failed confirmation must preserve the saved shortage flag",
+)
+assert.equal(
   afterFailedSave.orderRequests.find((o) => o.eventId === atomicOrderId)?.eventRoster?.length,
   0,
   "Storage failure must leave previous roster intact",
@@ -1804,6 +1820,7 @@ assert.equal(retryTwiceOk.ok, true, "Second confirmation must be idempotent")
 const afterRetryConfirm = store.readOperationsStore()
 const confirmedOrder = afterRetryConfirm.orderRequests.find((o) => o.eventId === atomicOrderId)
 assert.equal(confirmedOrder?.eventRoster?.length, 1, "Retry must not duplicate roster entries")
+assert.equal(confirmedOrder?.crewShortageFlaggedAt, undefined, "Successful confirmation clears the shortage flag")
 assert.equal(confirmedOrder?.teamLeadEmail, realCrew.email)
 assert.equal(confirmedOrder?.teamLeadHistory?.length, 1, "Retry must not duplicate teamLeadHistory")
 assert.equal(
