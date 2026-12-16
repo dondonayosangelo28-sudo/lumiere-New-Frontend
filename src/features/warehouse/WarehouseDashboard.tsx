@@ -63,15 +63,15 @@ const ACTION_CATEGORY_FILTERS: {
   key: "all" | WarehouseActionQueueCategory
   label: string
 }[] = [
-  { key: "all", label: "All Actions" },
-  { key: "awaiting-verification", label: "Awaiting Verification" },
-  { key: "crew-blocker", label: "Crew Blockers" },
-  { key: "unconfirmed-production-window", label: "Unconfirmed Windows" },
-  { key: "schedule-workload-conflict", label: "Schedule / Workload" },
-  { key: "shared-shift-shortfall", label: "Shared-Shift Shortfalls" },
-  { key: "legacy-review-flag", label: "Legacy Review" },
-  { key: "event-stock-deficit", label: "Stock Deficits" },
-]
+    { key: "all", label: "All Actions" },
+    { key: "awaiting-verification", label: "Awaiting Verification" },
+    { key: "crew-blocker", label: "Crew Blockers" },
+    { key: "unconfirmed-production-window", label: "Unconfirmed Windows" },
+    { key: "schedule-workload-conflict", label: "Schedule / Workload" },
+    { key: "shared-shift-shortfall", label: "Shared-Shift Shortfalls" },
+    { key: "legacy-review-flag", label: "Legacy Review" },
+    { key: "event-stock-deficit", label: "Stock Deficits" },
+  ]
 
 /**
  * Returns the current date in Asia/Manila timezone as a standard Date object set to noon.
@@ -1364,11 +1364,10 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                       <div className="text-muted-foreground">Driver &amp; Vehicle</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.outboundDeparture?.driverName
-                          ? `${selectedOrder.outboundDeparture.driverName}${
-                              selectedOrder.outboundDeparture.vehiclePlate
-                                ? ` · ${selectedOrder.outboundDeparture.vehiclePlate}`
-                                : ""
-                            }`
+                          ? `${selectedOrder.outboundDeparture.driverName}${selectedOrder.outboundDeparture.vehiclePlate
+                            ? ` · ${selectedOrder.outboundDeparture.vehiclePlate}`
+                            : ""
+                          }`
                           : "Not configured"}
                       </div>
                     </div>

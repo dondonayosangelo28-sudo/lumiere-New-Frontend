@@ -1,7 +1,7 @@
 import * as opsStore from '../../operations/store';
 import { recordWorkflowAudit } from '../../auth/crossRoleAudit';
 import { hasEventEnded } from './shared';
-import { isVenueLocation, type VenueLocation } from '../../operations/venue-location';
+import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS, type VenueLocation } from '../../operations/venue-location';
 import { validateBudget } from './pitch-editor/budget';
 import { assets, themes, type Availability, type Brief, type Project } from './model';
 import { unconfirmedStockWarnings, withStockState } from './stock-policy';
@@ -40,6 +40,7 @@ function buildSeedRecords(user: StudioUser): Record[] {
       end: '2026-12-18T23:30',
       pax: 100,
       venue: 'Metro Manila function hall',
+      venueLocation: SEED_EVENT_VENUE_LOCATIONS['evt-angelo-22'],
       theme: 'Midnight Blue',
       estimatedBudget: 320000,
       notes: 'Midnight Blue lounge layout for 100 guests. 12 glass vases and 24 LED candles on cocktail and VIP tables; backlit 22 backdrop centered behind main stage.',
@@ -105,6 +106,7 @@ function buildSeedRecords(user: StudioUser): Record[] {
       end: '2027-02-11T22:00',
       pax: 80,
       venue: 'Alabang garden pavilion',
+      venueLocation: SEED_EVENT_VENUE_LOCATIONS['evt-silky-23'],
       theme: 'Blush Garden',
       estimatedBudget: 285000,
       notes: 'Blush Garden twilight dinner for 80 guests. 10 floral centerpieces and 16 lanterns along the pavilion tables; floral welcome arch at garden entry.',
@@ -170,6 +172,7 @@ function buildSeedRecords(user: StudioUser): Record[] {
       end: '2027-02-13T23:00',
       pax: 90,
       venue: 'Quezon City events loft',
+      venueLocation: SEED_EVENT_VENUE_LOCATIONS['evt-shunrenn-22'],
       theme: 'Retro Arcade',
       estimatedBudget: 310000,
       notes: 'Retro Arcade evening party for 90 guests. 8 cocktail tables, 12 display stands for collectibles, two arcade cabinets, and pixel-art photo wall.',
@@ -235,6 +238,7 @@ function buildSeedRecords(user: StudioUser): Record[] {
       end: '2027-10-27T23:59',
       pax: 120,
       venue: 'Makati ballroom',
+      venueLocation: SEED_EVENT_VENUE_LOCATIONS['evt-alexia-23'],
       theme: 'Silver & Lilac',
       estimatedBudget: 420000,
       notes: 'Silver & Lilac formal celebration for 120 guests. 15 table vases and 30 LED candles across 15 banquet tables; mirrored 23 photo backdrop at foyer.',
@@ -329,7 +333,28 @@ const read = (user: StudioUser): Record[] => {
       localStorage.setItem(storageKey(user), JSON.stringify(seeded));
       return seeded;
     }
-    return parsed;
+    let changed = false;
+    const backfilled = parsed.map((rec) => {
+      const seedLoc = rec?.project?.id ? SEED_EVENT_VENUE_LOCATIONS[rec.project.id] : undefined;
+      if (seedLoc && rec.project?.brief && !isVenueLocation(rec.project.brief.venueLocation)) {
+        changed = true;
+        return {
+          ...rec,
+          project: {
+            ...rec.project,
+            brief: {
+              ...rec.project.brief,
+              venueLocation: seedLoc,
+            },
+          },
+        };
+      }
+      return rec;
+    });
+    if (changed) {
+      localStorage.setItem(storageKey(user), JSON.stringify(backfilled));
+    }
+    return backfilled;
   } catch {
     return buildSeedRecords(user);
   }
@@ -501,6 +526,7 @@ function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandof
     }
   }
 
+  let warehouseErrorMessage = '';
   if (!next.warehouseSaved) {
     try {
       const hadWarning = Boolean(opsStore.getOperationsPersistenceWarning?.());
@@ -521,7 +547,8 @@ function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandof
       } else {
         next.warehouseSaved = false;
       }
-    } catch {
+    } catch (err) {
+      warehouseErrorMessage = err instanceof Error ? err.message : '';
       next.warehouseSaved = false;
     }
   }
@@ -532,11 +559,13 @@ function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandof
   }
 
   savePendingHandoff(user, next);
-  const msg = !next.eventManagerSaved && !next.warehouseSaved
-    ? 'Approval handoff failed: neither Event Manager nor Warehouse records could be saved to browser storage. Retry handoff once storage space is available.'
-    : !next.eventManagerSaved
-      ? 'Approval handoff incomplete: Warehouse order saved, but Event Manager approval could not be saved to browser storage. Retry handoff to finish saving.'
-      : 'Approval handoff incomplete: Event Manager approval saved, but Warehouse order could not be saved to browser storage. Retry handoff to finish publishing.';
+  const msg = warehouseErrorMessage
+    ? warehouseErrorMessage
+    : !next.eventManagerSaved && !next.warehouseSaved
+      ? 'Approval handoff failed: neither Event Manager nor Warehouse records could be saved to browser storage. Retry handoff once storage space is available.'
+      : !next.eventManagerSaved
+        ? 'Approval handoff incomplete: Warehouse order saved, but Event Manager approval could not be saved to browser storage. Retry handoff to finish saving.'
+        : 'Approval handoff incomplete: Event Manager approval saved, but Warehouse order could not be saved to browser storage. Retry handoff to finish publishing.';
   throw new ApprovalHandoffError(msg, next);
 }
 

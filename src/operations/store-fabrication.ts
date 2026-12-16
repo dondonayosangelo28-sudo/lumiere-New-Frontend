@@ -628,6 +628,7 @@ export function submitDailyGroupProgressReport(
     eventId: string
     jobId: string
     manilaDate: string
+    cumulativeQty?:number
     summary: string
     photoUrls: string[]
   },
@@ -647,7 +648,9 @@ export function submitDailyGroupProgressReport(
       job.inheritedLeadEmail ??
       ""
     ).toLowerCase()
-    if (actorEmail !== leadEmail) {
+    const workers=job.participantEmails?.length?job.participantEmails:job.assignedCrewEmails
+    const single=job.assignmentMode==="individual" && workers.length===1
+    if (single ? (payload.cumulativeQty===undefined || workers[0].toLowerCase()!==actorEmail) : actorEmail !== leadEmail) {
       return {
         ok: false,
         error:
@@ -656,7 +659,19 @@ export function submitDailyGroupProgressReport(
     }
 
     const now = new Date().toISOString()
+    const qty=payload.cumulativeQty
+    if(qty!==undefined){
+      const order=draft.orderRequests.find(o=>o.eventId===job.eventId)
+      const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila"}).format(new Date())
+      if(!order || order.warehouseClosed || !job.productionWindow?.confirmed || today<job.productionWindow.startDate || ["Ready to Load","Awaiting Verification"].includes(job.status))
+        return {ok:false,error:"This production job is locked."}
+      if(!Number.isInteger(qty)||qty<job.completedQty||qty>job.spec.requestedQty)
+        return {ok:false,error:"Check the current asset count."}
+      job.completedQty=qty
+      job.progressPercent=Math.round(100*qty/job.spec.requestedQty)
+    }
     const report: DailyGroupProgressReport = {
+      cumulativeQty:qty,
       id: `gpr-${Date.now().toString().slice(-6)}-${(job.groupProgressReports?.length ?? 0) + 1}`,
       jobId: job.id,
       eventId: job.eventId,

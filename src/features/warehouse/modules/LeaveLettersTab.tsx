@@ -260,9 +260,7 @@ export default function LeaveLettersTab({
                     colSpan={6}
                     className="px-4 py-10 text-center text-sm text-muted-foreground"
                   >
-                    No leave letters in the operations store yet. When Ground
-                    Crew leave requests are connected, pending and decided
-                    requests will appear here.
+                    No leave requests yet.
                   </td>
                 </tr>
               ) : (
@@ -442,6 +440,7 @@ export default function LeaveLettersTab({
                 <div className="rounded-lg border border-line bg-elev/40 p-3">
                   <p className="text-sm text-foreground">
                     {activeLetter.message}
+                    {activeLetter.photoUrls?.map((src,i)=><a className="mt-2 block underline" href={src} key={i} download={'leave-proof-'+(i+1)+'.jpg'}>Download attachment {i+1}</a>)}
                   </p>
                 </div>
               </section>

@@ -311,13 +311,51 @@ export default function Editor({
   }
 
   const approve = async () => {
-    if (!saved || busy) return
+    if (!saved || busy || readOnly) return
+    if (dirty) {
+      const e = validate(true)
+      setErrors(e)
+      if (Object.keys(e).length) {
+        setStep(0)
+        setFlash({
+          tone: "error",
+          text: "Complete the client brief before recording approval.",
+        })
+        return
+      }
+      if (!baseReadinessOk || !presentable) {
+        setFlash({
+          tone: "error",
+          text: "Resolve the readiness checklist before recording approval.",
+        })
+        return
+      }
+    }
     setBusy("approve")
     try {
+      let target = saved
+      if (dirty) {
+        target = await previewStudio(user, {
+          action: "save",
+          brief: {
+            ...brief,
+            title: brief.title.trim(),
+            client: brief.client.trim(),
+            clientEmail: (brief.clientEmail ?? "").trim(),
+            venue: brief.venue.trim(),
+            theme: brief.theme.trim(),
+          },
+          id: saved.id,
+          revision: saved.revision,
+          eventId: draftEventId,
+          status: "ready",
+        })
+        accept(target, "Changes saved.")
+      }
       const p = await previewStudio(user, {
         action: "approve",
-        id: saved.id,
-        revision: saved.revision,
+        id: target.id,
+        revision: target.revision,
         approvalNote: note,
       })
       setPendingHandoff(null)

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 import {
   ArrowLeft,
-  PackageCheck,
   Plus,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
@@ -13,12 +12,10 @@ import {
   getEventDispatchBatchBalances,
   getEventManifestLines,
   getOperationsPersistenceWarning,
-  getStockLinesPendingRelease,
   isBatchOutboundInTransit,
   isBatchReturnInTransit,
   isBatchReturnPhase,
   OPERATIONS_PERSISTENCE_WARNING_TEXT,
-  prepareStockManifest,
   reconcileLegacyReturnManually,
   retryPersistOperationsStore,
   setOperationsNavigationContext,
@@ -303,22 +300,6 @@ export default function DispatchReturnsModule({
   }
 
   const manifestLines = getEventManifestLines(state, order.eventId)
-  const prepareManifestAction = actor.role === "Warehouse Operations Manager" &&
-    !order.warehouseClosed && !order.outboundDeparture &&
-    !order.dispatchBatches?.some((batch) => batch.departedAt) &&
-    getStockLinesPendingRelease(order).length > 0 && (
-      <Button
-        type="button"
-        variant="outline"
-        icon={PackageCheck}
-        onClick={() => {
-          const result = prepareStockManifest(actor, order.eventId)
-          notifyMutationResult(notify, result, "Manifest updated.")
-        }}
-      >
-        Prepare Manifest
-      </Button>
-    )
   const uncertainReturnLines = manifestLines.filter(
     (l) => l.loadedQty > 0 && l.legacyReturnUncertain,
   )
@@ -471,7 +452,6 @@ export default function DispatchReturnsModule({
               }
               actions={!order.warehouseClosed && (
                 <>
-                  {prepareManifestAction}
                   {actor.role === "Warehouse Operations Manager" &&
                     uncertainReturnLines.length > 0 && (
                       <Button

@@ -7,6 +7,7 @@ import {
 import { v51ContractApis } from "./apiClients"
 import { validateAndComputeShiftSchedule } from "./staffing-calculator"
 import { buildSeedVendors, SEED_RENTAL_VENDOR_IDS } from "./store-vendors"
+import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS } from "./venue-location"
 import type {
   AfterShiftPhoto,
   CustomFabricationSpec,
@@ -416,8 +417,11 @@ export function migrateOperationsStore(
       return line
     })
 
-    return {
+    const migratedOrder: WarehouseOrderRequest = {
       ...order,
+      ...(!isVenueLocation(order.venueLocation) && SEED_EVENT_VENUE_LOCATIONS[order.eventId]
+        ? { venueLocation: SEED_EVENT_VENUE_LOCATIONS[order.eventId] }
+        : {}),
       stockLines: updatedStockLines,
       eventRoster: roster,
       eventAssignments: Array.isArray(order.eventAssignments)
@@ -442,6 +446,13 @@ export function migrateOperationsStore(
           ? { moodBoardId: `pitch:${order.projectId}` }
           : {}),
     }
+    autoReleaseApprovedOrderManifest(
+      state,
+      migratedOrder,
+      "Auto-released on approval",
+      now,
+    )
+    return migratedOrder
   })
 
   // Migrate Fabrication Jobs non-destructively
@@ -887,6 +898,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     clientName: "Angelo Dondonayos",
     clientEmail: "angelo.dondonayos@example.ph",
     venue: "Metro Manila function hall",
+    venueLocation: SEED_EVENT_VENUE_LOCATIONS["evt-angelo-22"],
     startDateTime: "2026-12-18T18:00",
     endDateTime: "2026-12-18T23:30",
     theme: "Midnight Blue",
@@ -1008,6 +1020,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     clientName: "Silky Francisco",
     clientEmail: "silky.francisco@example.ph",
     venue: "Alabang garden pavilion",
+    venueLocation: SEED_EVENT_VENUE_LOCATIONS["evt-silky-23"],
     startDateTime: "2027-02-11T16:30",
     endDateTime: "2027-02-11T22:00",
     theme: "Blush Garden",
@@ -1129,6 +1142,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     clientName: "Shunrenn Locaylocay",
     clientEmail: "shunrenn.locaylocay@example.ph",
     venue: "Quezon City events loft",
+    venueLocation: SEED_EVENT_VENUE_LOCATIONS["evt-shunrenn-22"],
     startDateTime: "2027-02-13T17:00",
     endDateTime: "2027-02-13T23:00",
     theme: "Retro Arcade",
@@ -1250,6 +1264,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     clientName: "Alexia Villaverde",
     clientEmail: "alexia.villaverde@example.ph",
     venue: "Makati ballroom",
+    venueLocation: SEED_EVENT_VENUE_LOCATIONS["evt-alexia-23"],
     startDateTime: "2027-10-27T18:30",
     endDateTime: "2027-10-27T23:59",
     theme: "Silver & Lilac",
@@ -1812,6 +1827,77 @@ export function tryAutoCompleteWarehouseDispatch(
   return { completed: true, alreadyClosed: false }
 }
 
+export function canUpdateManifestBeforeDeparture(
+  order: WarehouseOrderRequest,
+): boolean {
+  return !(
+    order.warehouseClosed ||
+    order.outboundDeparture ||
+    order.dispatchBatches?.some((batch) => Boolean(batch.departedAt))
+  )
+}
+
+export function autoReleaseApprovedOrderManifest(
+  draft: Pick<OperationsStoreState, "inventory">,
+  order: WarehouseOrderRequest,
+  actorLabel = "Auto-released on approval",
+  now = new Date().toISOString(),
+): boolean {
+  if (!canUpdateManifestBeforeDeparture(order)) return false
+
+  let changed = false
+  let releasedChanged = false
+
+  for (const line of order.stockLines) {
+    if (line.category === "Custom Fabrication") continue
+
+    if (
+      !line.requiresWarehouseRelease &&
+      !order.manifestPrepared &&
+      line.allocatedQty === 0 &&
+      line.deficitQty === 0 &&
+      line.approvedRequestedQty > 0
+    ) {
+      const inv = draft.inventory.find((item) => item.assetId === line.assetId)
+      const available = inv ? Math.max(0, inv.availableStock) : 0
+      const addAlloc = Math.min(line.approvedRequestedQty, available)
+      line.allocatedQty = addAlloc
+      line.deficitQty = Math.max(0, line.approvedRequestedQty - addAlloc)
+      if (inv && addAlloc > 0) {
+        inv.allocatedStock += addAlloc
+        inv.availableStock = Math.max(0, inv.availableStock - addAlloc)
+      }
+      changed = true
+    }
+
+    if (line.requiresWarehouseRelease) {
+      line.requiresWarehouseRelease = false
+      changed = true
+    }
+
+    if (line.releasedForLoadQty !== line.allocatedQty) {
+      line.releasedForLoadQty = line.allocatedQty
+      releasedChanged = true
+      changed = true
+    }
+  }
+
+  const hasStockLines = order.stockLines.some(
+    (line) => line.category !== "Custom Fabrication" && line.approvedRequestedQty > 0,
+  )
+  if (changed || (!order.manifestPrepared && hasStockLines)) {
+    order.manifestPrepared = true
+    order.manifestPreparedAt = order.manifestPreparedAt || order.approvedAt || now
+    order.manifestPreparedBy = order.manifestPreparedBy || actorLabel
+  }
+
+  if (releasedChanged && order.loadingChecklist) {
+    order.loadingChecklist = undefined
+  }
+
+  return changed
+}
+
 export function getStockLinePlannedLoadQty(stock: StockAllocationLine): number {
   return stock.requiresWarehouseRelease || stock.releasedForLoadQty > 0
     ? stock.releasedForLoadQty
@@ -1843,6 +1929,8 @@ export function getEventManifestLines(
         category: stock.category,
         unit: stock.unit,
         plannedQty: planned,
+        requestedQty: stock.approvedRequestedQty,
+        missingQty: stock.deficitQty,
         loadedQty: stock.loadedQty,
         loadingCounted: Boolean(
           stock.loadingCounted ||

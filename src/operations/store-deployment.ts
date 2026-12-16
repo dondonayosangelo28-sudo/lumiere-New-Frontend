@@ -1,3 +1,4 @@
+import { crewWorkDays } from './crew-plan'
 import { getState as getAuthState } from "../auth/store"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
@@ -1417,6 +1418,7 @@ export function submitLeaveLetter(
     requestedStart: string
     requestedEnd: string
     message: string
+    photoUrls?:string[]
   },
 ): { ok: true; letter: LeaveLetterRecord } | { ok: false; error: string } {
   const start = payload.requestedStart.trim()
@@ -1452,6 +1454,7 @@ export function submitLeaveLetter(
       ...(resolvedAccountId ? { crewAccountId: resolvedAccountId } : {}),
       crewEmail: normalizedEmail,
       crewName: actor.name,
+      photoUrls:payload.photoUrls,
       requestedStart: start,
       requestedEnd: end,
       message,
@@ -1495,6 +1498,7 @@ export function confirmEventCrewPlan(
   payload: {
     eventId: string
     rosterEmails: string[]
+    onsiteEmails?: string[]
     onsiteLeadEmail?: string
     reason?: string
     startDate: string
@@ -1679,7 +1683,12 @@ export function confirmEventCrewPlan(
           }
         }
 
+        const onsite = payload.onsiteEmails?.map(email => email.trim().toLowerCase())
         for (const member of roster) {
+          if (onsite) {
+            const email = member.crewEmail.trim().toLowerCase()
+            member.onsite = email === cleanLeadEmail || onsite.includes(email)
+          }
           if (
             !member.removedAt &&
             !allToRoster.has(member.crewEmail.trim().toLowerCase())
@@ -2163,6 +2172,9 @@ export function saveLeadAttendanceRoster(
       if (order.teamLeadEmail) eligibleEmails.add(order.teamLeadEmail.trim().toLowerCase())
     }
 
+    if (payload.entries.some(entry => !crewWorkDays(order, entry.crewEmail, job).includes(dateKey))) {
+      return {ok:false,error:"Only crew scheduled on this date can be marked."}
+    }
     const targetList = job
       ? (job.contributions ?? (job.contributions = []))
       : (order.eventContributions ?? (order.eventContributions = []))

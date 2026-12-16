@@ -1,3 +1,4 @@
+import { isOnsiteWorker } from "../../../operations/crew-plan"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
@@ -378,7 +379,7 @@ export function getCrewBookingsForRange(
       }
     }
 
-    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
+    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
     if (
       activeRoster.length > 0 &&
       eventDay &&
@@ -823,7 +824,7 @@ export function buildCrewScheduleIndex(
       }
     }
 
-    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
+    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
     const evStart = extractManilaDateKey(order.startDateTime)
     const evEnd = extractManilaDateKey(order.endDateTime) || evStart
     if (activeRoster.length > 0 && evStart) {
@@ -1120,7 +1121,7 @@ export function getScheduleCellData(
       }
     }
 
-    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
+    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
     const onRoster = activeRoster.some(
       (r) => normalizeCrewEmail(r.crewEmail) === email,
     )

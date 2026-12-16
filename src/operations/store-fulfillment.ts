@@ -8,7 +8,12 @@ import type {
   StockAllocationLine,
   WarehouseOrderRequest,
 } from "./types"
-import { mutateOperationsStore, type OpsActor } from "./store-core"
+import {
+  autoReleaseApprovedOrderManifest,
+  canUpdateManifestBeforeDeparture,
+  mutateOperationsStore,
+  type OpsActor,
+} from "./store-core"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
 
 function reserveApprovedStock(
@@ -20,14 +25,17 @@ function reserveApprovedStock(
   const previous = line.allocatedQty
   const available = inventory ? Math.max(0, inventory.availableStock) : 0
   const requested = Math.max(0, line.approvedRequestedQty)
-  line.allocatedQty = Math.min(requested, previous + available)
-  line.deficitQty = requested - line.allocatedQty
-  line.requiresWarehouseRelease = true
+  const nextAllocated =
+    requested <= previous ? requested : Math.min(requested, previous + available)
+  const delta = nextAllocated - previous
 
-  if (inventory) {
-    const nextAllocated = Math.max(0, inventory.allocatedStock + line.allocatedQty - previous)
-    inventory.availableStock = Math.max(0, available - (nextAllocated - inventory.allocatedStock))
-    inventory.allocatedStock = nextAllocated
+  line.allocatedQty = nextAllocated
+  line.deficitQty = Math.max(0, requested - nextAllocated)
+  line.requiresWarehouseRelease = false
+
+  if (inventory && delta !== 0) {
+    inventory.allocatedStock = Math.max(0, inventory.allocatedStock + delta)
+    inventory.availableStock = Math.max(0, inventory.availableStock - delta)
   }
 
   const deficit = draft.deficitQueue.find((entry) =>
@@ -119,6 +127,33 @@ export function publishApprovedEventToWarehouse(
     }
 
     if (existingOrder) {
+      // Check departed/closed state & block removing items that already have recorded physical loading counts
+      const canReviseAllocations = canUpdateManifestBeforeDeparture(existingOrder)
+      const requestedAssets = new Set(brief.requirements.map((req) => req.assetId))
+      if (canReviseAllocations) {
+        const blockedRemovals = existingOrder.stockLines.filter(
+          (line) =>
+            line.category !== "Custom Fabrication" &&
+            !requestedAssets.has(line.assetId) &&
+            line.loadedQty > 0,
+        )
+        if (blockedRemovals.length > 0) {
+          const itemSummary = blockedRemovals
+            .map((line) => `${line.name} (${line.loadedQty} loaded)`)
+            .join(", ")
+          throw new Error(
+            `Cannot remove manifest item(s) with recorded physical loading counts: ${itemSummary}. Reconcile the physical loading count in Warehouse before re-approving.`,
+          )
+        }
+      }
+
+      const prevManifestSnapshot = existingOrder.stockLines
+        .filter((line) => line.category !== "Custom Fabrication")
+        .map((line) => ({
+          assetId: line.assetId,
+          releasedForLoadQty: line.releasedForLoadQty,
+        }))
+
       // Idempotent update on retry/re-approval (Scenario 9)
       existingOrder.projectId = existingOrder.projectId ?? project.id
       existingOrder.moodBoardId = existingOrder.moodBoardId ?? `pitch:${project.id}`
@@ -139,11 +174,8 @@ export function publishApprovedEventToWarehouse(
       existingOrder.customSpecs = customSpecs
       existingOrder.rentals = mapRentals(existingOrder.rentals)
 
-      // Keep the quantities used by an active loading or dispatch plan intact.
-      const canReviseAllocations = !existingOrder.warehouseClosed &&
-        !existingOrder.outboundDeparture && !existingOrder.manifestPrepared &&
-        !existingOrder.loadingChecklist && !(existingOrder.dispatchBatches?.length) &&
-        !existingOrder.stockLines.some((line) => line.loadedQty > 0 || line.releasedForLoadQty > 0)
+      // Keep the quantities used by an already departed or closed event intact.
+      // Before departure, reopening/retrying updates requested counts while preserving recorded loading counts.
       for (const req of canReviseAllocations ? brief.requirements : []) {
         const cat = catalogAssets.find((a) => a.id === req.assetId)
         const inv = draft.inventory.find((i) => i.assetId === req.assetId)
@@ -169,7 +201,6 @@ export function publishApprovedEventToWarehouse(
         }
       }
       if (canReviseAllocations) {
-        const requestedAssets = new Set(brief.requirements.map((req) => req.assetId))
         for (const line of existingOrder.stockLines) {
           if (line.category === "Custom Fabrication" || requestedAssets.has(line.assetId)) continue
           line.approvedRequestedQty = 0
@@ -180,6 +211,26 @@ export function publishApprovedEventToWarehouse(
         )
         for (const line of existingOrder.stockLines) {
           if (line.category !== "Custom Fabrication") reserveApprovedStock(draft, existingOrder, line)
+        }
+        autoReleaseApprovedOrderManifest(
+          draft,
+          existingOrder,
+          actor.name || "Event Manager Approval",
+        )
+        const nextManifestSnapshot = existingOrder.stockLines
+          .filter((line) => line.category !== "Custom Fabrication")
+          .map((line) => ({
+            assetId: line.assetId,
+            releasedForLoadQty: line.releasedForLoadQty,
+          }))
+        const manifestChanged =
+          prevManifestSnapshot.length !== nextManifestSnapshot.length ||
+          prevManifestSnapshot.some((prev) => {
+            const next = nextManifestSnapshot.find((n) => n.assetId === prev.assetId)
+            return !next || next.releasedForLoadQty !== prev.releasedForLoadQty
+          })
+        if (manifestChanged && existingOrder.loadingChecklist) {
+          existingOrder.loadingChecklist = undefined
         }
       }
 
@@ -304,6 +355,12 @@ export function publishApprovedEventToWarehouse(
     for (const line of stockLines) {
       if (line.category !== "Custom Fabrication") reserveApprovedStock(draft, newOrder, line)
     }
+    autoReleaseApprovedOrderManifest(
+      draft,
+      newOrder,
+      actor.name || "Event Manager Approval",
+      newOrder.approvedAt,
+    )
 
     // Create linked production jobs for any custom items (start Unassigned without auto demo crew)
     for (const spec of customSpecs) {

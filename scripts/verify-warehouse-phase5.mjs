@@ -827,15 +827,17 @@ const bundleText = jsFiles
   .join("\n")
 
 const requiredUiStrings = [
-  "Start Production Assignment",
-  "Save Daily Hours &amp; Contribution",
-  "Submit My Contribution",
-  "Submit Group Daily Progress Report",
-  "Submit Finished Job for Verification",
-  "Completed assignments cannot be reopened by a worker.",
-  "Roster Member — No Scheduled Assignments Yet:",
-  "No assigned events or scheduled work yet",
-  "Submit Final Loading Checklist (Team Lead)",
+  "Assigned events",
+  "Search events, assets, stages",
+  "Cumulative count",
+  "Submit attendance",
+  "Submit for verification",
+  "This production job is locked.",
+  "Nothing assigned today.",
+  "Confirm truck dispatch",
+  "Submit venue arrival",
+  "Finish Post-Event Pull-Out",
+  "Submit return audit",
   "Not saved—changes may be lost on refresh.",
   "match client-approved specifications.",
 ]

@@ -368,7 +368,7 @@ export function AssetStep({
                   r.stockConfirmation === stockConfirmationKey(brief, a.id, r.quantity, av.available)
                 return (
                   <div className={cx("em-req-row", warning && "bg-amber-500/5 ring-1 ring-inset ring-amber-500/25")} role="row" key={a.id}>
-                    <span role="cell" className="em-req-asset">
+                    <span role="cell" className="em-req-asset pl-1">
                       <Visual
                         src={a.image}
                         label={a.name}

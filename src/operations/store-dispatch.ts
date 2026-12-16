@@ -10,6 +10,7 @@ import {
   type OpsActor,
 } from "./store-core"
 import type {
+  CheckpointEvidence,
   DispatchBatchDirection,
   DispatchBatchItem,
   DispatchBatchRecord,
@@ -124,6 +125,7 @@ export function submitFinalLoadingChecklist(
   actor: OpsActor,
   eventId: string,
   notes: string,
+  evidence?:CheckpointEvidence,
 ): { ok: true } | { ok: false; error: string } {
   let eventLabel = eventId
   const res = mutateOperationsStore((draft) => {
@@ -173,6 +175,7 @@ export function submitFinalLoadingChecklist(
     }
 
     const submission = {
+      location:evidence?.location,
       submittedByEmail: actor.email.toLowerCase(),
       submittedByName: actor.name,
       submittedAt: new Date().toISOString(),
@@ -351,6 +354,8 @@ export function submitArrivalCheckpoint(
   payload: {
     eventId: string
     checkpoint: "Venue Arrival" | "Warehouse Arrival"
+    location?:CheckpointEvidence["location"]
+    photoUrls?:string[]
     photoUrl: string
     notes: string
   },
@@ -376,6 +381,8 @@ export function submitArrivalCheckpoint(
     }
 
     const record = {
+      location:payload.location,
+      photoUrls:payload.photoUrls,
       checkpoint: payload.checkpoint,
       photoUrl: payload.photoUrl.trim(),
       notes:
@@ -1470,7 +1477,7 @@ export function getPostEventPullOutReadiness(
 export function confirmPostEventPullOut(
   actor: OpsActor,
   eventId: string,
-  payload: { notes: string; photoUrl?: string },
+  payload: CheckpointEvidence & { notes: string; photoUrl?: string },
 ): { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string } {
   let eventLabel = eventId
   const res = mutateOperationsStore((draft) => {
@@ -1506,6 +1513,8 @@ export function confirmPostEventPullOut(
 
     const now = new Date().toISOString()
     order.postEventPullOut = {
+      location:payload.location,
+      photoUrls:payload.photoUrls,
       confirmedByEmail: actor.email.trim().toLowerCase(),
       confirmedByName: actor.name,
       confirmedAt: now,

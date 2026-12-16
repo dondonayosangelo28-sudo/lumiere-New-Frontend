@@ -23,6 +23,12 @@ function handleOperationsNavigate(
   route: string,
   contextOrEventId?: string | Partial<OperationsNavigationContext>,
 ) {
+  // The shared Events route resets its context. Select the crew task afterwards.
+  if (typeof contextOrEventId === 'object' && contextOrEventId?.groundCrewOperation) {
+    go(route as Route)
+    setOperationsNavigationContext(contextOrEventId, { merge: false })
+    return
+  }
   if (typeof contextOrEventId === 'string') {
     if (contextOrEventId) {
       setWarehouseSelectedEventId(contextOrEventId)

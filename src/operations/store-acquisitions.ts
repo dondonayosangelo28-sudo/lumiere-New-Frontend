@@ -9,6 +9,7 @@ import type {
   WarehouseInventoryItem,
 } from "./types"
 import {
+  canUpdateManifestBeforeDeparture,
   mutateOperationsStore,
   readOperationsStore,
   zoneForInventoryCategory,
@@ -759,6 +760,9 @@ function syncLinkedDeficitsAfterStockPosting(
     const order = !isGeneral
       ? draft.orderRequests.find((o) => o.eventId === def.eventId)
       : undefined
+    if (order && !canUpdateManifestBeforeDeparture(order)) {
+      continue
+    }
     const line = order?.stockLines.find((s) => s.assetId === assetId)
 
     if (line) {
@@ -949,17 +953,27 @@ export function createAcquisitionOrder(payload: {
       )
       for (const evtId of affectedEventIds) {
         const order = draft.orderRequests.find((o) => o.eventId === evtId)
-        const line = order?.stockLines.find((s) => s.assetId === acq.assetId)
-        if (line && line.deficitQty > 0) {
+        if (!order || !canUpdateManifestBeforeDeparture(order)) continue
+        const line = order.stockLines.find((s) => s.assetId === acq.assetId)
+        if (line && line.deficitQty > 0 && inv.availableStock > 0) {
           const addAlloc = Math.min(line.deficitQty, inv.availableStock)
           line.allocatedQty += addAlloc
-          if (!line.requiresWarehouseRelease) line.releasedForLoadQty = line.allocatedQty
           line.deficitQty = Math.max(
             0,
             line.approvedRequestedQty - line.allocatedQty,
           )
           inv.allocatedStock += addAlloc
           inv.availableStock = Math.max(0, inv.availableStock - addAlloc)
+          const prevReleased = line.releasedForLoadQty
+          line.requiresWarehouseRelease = false
+          line.releasedForLoadQty = line.allocatedQty
+          order.manifestPrepared = true
+          order.manifestPreparedAt = order.manifestPreparedAt || now
+          order.manifestPreparedBy =
+            order.manifestPreparedBy || "Warehouse Replenishment"
+          if (prevReleased !== line.releasedForLoadQty && order.loadingChecklist) {
+            order.loadingChecklist = undefined
+          }
         }
       }
 
@@ -1079,17 +1093,29 @@ export function receiveAcquisitionOrder(
     if (inv) {
       for (const evtId of affectedEventIds) {
         const order = draft.orderRequests.find((o) => o.eventId === evtId)
-        const line = order?.stockLines.find((s) => s.assetId === acq.assetId)
+        if (!order || !canUpdateManifestBeforeDeparture(order)) continue
+        const line = order.stockLines.find((s) => s.assetId === acq.assetId)
         if (line && line.deficitQty > 0 && inv.availableStock > 0) {
           const addAlloc = Math.min(line.deficitQty, inv.availableStock)
           line.allocatedQty += addAlloc
-          if (!line.requiresWarehouseRelease) line.releasedForLoadQty = line.allocatedQty
           line.deficitQty = Math.max(
             0,
             line.approvedRequestedQty - line.allocatedQty,
           )
           inv.allocatedStock += addAlloc
           inv.availableStock = Math.max(0, inv.availableStock - addAlloc)
+          const prevReleased = line.releasedForLoadQty
+          line.requiresWarehouseRelease = false
+          line.releasedForLoadQty = line.allocatedQty
+          order.manifestPrepared = true
+          order.manifestPreparedAt = order.manifestPreparedAt || now
+          order.manifestPreparedBy =
+            order.manifestPreparedBy ||
+            options?.actorName ||
+            "Warehouse Replenishment"
+          if (prevReleased !== line.releasedForLoadQty && order.loadingChecklist) {
+            order.loadingChecklist = undefined
+          }
         }
       }
     }

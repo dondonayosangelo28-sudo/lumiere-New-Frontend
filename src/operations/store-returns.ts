@@ -1,3 +1,4 @@
+import {isOnsiteWorker} from './crew-plan'
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
 import type {
@@ -149,6 +150,7 @@ export function submitFieldIncidentReport(
     quantity: number
     description: string
     photoUrl: string
+    photoUrls?:string[]
   },
 ): { ok: true; report: FieldIncidentReport } | { ok: false; error: string } {
   if (!payload.itemName.trim()) {
@@ -171,6 +173,7 @@ export function submitFieldIncidentReport(
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
+    if(actor.role==="Ground Crew" && !isOnsiteWorker(order,actor.email)) return {ok:false,error:"An active onsite assignment is required."}
     const cleanCode = payload.itemCode.trim() || "AST-GEN"
     const cleanName = payload.itemName.trim()
 
@@ -291,7 +294,8 @@ export function submitFieldIncidentReport(
       originalQuantity: payload.quantity,
       reportSource: "manual-field-report",
       description: payload.description.trim(),
-      photoUrl: payload.photoUrl.trim() || "/event-manager-images/planning.jpg",
+      photoUrls:payload.photoUrls,
+      photoUrl:payload.photoUrl.trim(),
       submittedByEmail: actor.email.toLowerCase(),
       submittedByName: actor.name,
       submittedAt: new Date().toISOString(),

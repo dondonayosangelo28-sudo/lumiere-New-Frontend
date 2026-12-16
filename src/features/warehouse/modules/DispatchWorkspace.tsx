@@ -271,6 +271,7 @@ type CargoRow = {
   name: string
   kind: string
   expected: number
+  missingQty?: number
   actual: number
   returned?: number | null
   note?: string
@@ -525,7 +526,7 @@ function CargoManifest({ rows, actualLabel, eventManifest, onExportPdf, onExport
             <tbody>
               {rows.map((row) => (
                 <tr key={row.id}>
-                  <th scope="row"><span>{row.name}</span><small>{row.code}{row.onHold && " · Review hold"}{row.note ? ` · ${row.note}` : ""}</small></th>
+                  <th scope="row"><span>{row.name}</span><small>{row.code}{row.onHold && " · Review hold"}{row.missingQty && row.missingQty > 0 ? ` · ${row.expected} ready to load · ${row.missingQty} missing` : ""}{row.note ? ` · ${row.note}` : ""}</small></th>
                   <td>{row.kind}</td><td>{row.expected}</td><td>{row.actual}</td>
                   {eventManifest && <td>{row.returned ?? "—"}</td>}
                 </tr>
@@ -815,12 +816,41 @@ export default function DispatchWorkspace({
         note: notes.length ? notes.join(" · ") : undefined,
       }
     })
-    : manifest.map((item) => ({
-      id: item.lineId, name: item.name, code: item.code, kind: item.sourceType === "stock" ? "Stock" : "Custom",
-      expected: item.plannedQty, actual: item.loadedQty,
-      returned: item.returnCounted && !item.legacyReturnUncertain ? item.returnedQty : null,
-      onHold: item.blockedByLegacyReview,
-    }))
+    : [
+        ...manifest.map((item) => ({
+          id: item.lineId,
+          name: item.name,
+          code: item.code,
+          kind: item.sourceType === "stock" ? "Stock" : "Custom",
+          expected: item.plannedQty,
+          missingQty: item.missingQty,
+          actual: item.loadedQty,
+          returned:
+            item.returnCounted && !item.legacyReturnUncertain
+              ? item.returnedQty
+              : null,
+          onHold: item.blockedByLegacyReview,
+        })),
+        ...order.stockLines
+          .filter(
+            (s) =>
+              s.category !== "Custom Fabrication" &&
+              s.deficitQty > 0 &&
+              !manifest.some(
+                (m) => m.sourceType === "stock" && m.sourceId === s.assetId,
+              ),
+          )
+          .map((s) => ({
+            id: `stk-deficit-${s.assetId}`,
+            name: s.name,
+            code: s.assetCode,
+            kind: "Stock",
+            expected: 0,
+            missingQty: s.deficitQty,
+            actual: s.loadedQty,
+            returned: null,
+          })),
+      ]
   const actualLabel = batchInReturn ? "Returned" : "Loaded"
   const returnLines = batch ? [] : manifest.filter((line) => line.loadedQty > 0)
   const counted = returnLines.filter((line) => line.returnCounted && !line.legacyReturnUncertain).length
@@ -894,6 +924,17 @@ export default function DispatchWorkspace({
           <RouteMapCard direction={batchInReturn ? "return" : "outbound"} order={order} />
           <CargoBalance checkpoints={checkpoints} rows={rows} actualLabel={actualLabel} returnCounted={returnLines.length ? String(counted) + " / " + String(returnLines.length) : undefined} />
         </div>
+        {[{name:'Venue arrival',record:order.venueArrival},{name:'Post-Event Pull-Out',record:order.postEventPullOut},{name:'Warehouse arrival',record:order.warehouseArrival}].map(({name,record})=>{
+          if(!record)return null
+          const photos=record.photoUrls?.length?record.photoUrls:record.photoUrl?[record.photoUrl]:[]
+          const time='submittedAt' in record?record.submittedAt:record.confirmedAt
+          const by='submittedByName' in record?record.submittedByName:record.confirmedByName
+          return <details className="rounded-xl border border-edge bg-card p-4 text-sm" key={name}>
+          <summary className="cursor-pointer font-semibold">{name} · {by}</summary>
+          <p className="mt-2 text-xs text-muted-foreground">{new Date(time).toLocaleString('en-PH',{timeZone:'Asia/Manila'})}{record.location?.status==='captured'&&' · '+record.location.latitude.toFixed(5)+', '+record.location.longitude.toFixed(5)}</p>
+          <div className="mt-2 flex flex-wrap gap-2">{photos.map((src,i)=><a href={src} key={i} download={name+'-'+(i+1)+'.jpg'}><img src={src} alt={name+' proof '+(i+1)} className="size-24 rounded-lg object-cover"/></a>)}</div>
+          </details>
+        })}
         <OperationDetails entry={entry} readOnly={readOnly} onMarkLoaded={onMarkLoaded} onMarkInTransit={onMarkInTransit} onMarkDelivered={onMarkDelivered} onStartReturn={onStartReturn} onMarkReturnInTransit={onMarkReturnInTransit} onMarkReturned={onMarkReturned} onEditBatch={openEditModal} onDeleteBatch={onDeleteBatch} />
         <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExportPdf={onExportPdf} onExportCsv={onExportCsv} />
       </div>

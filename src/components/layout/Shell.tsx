@@ -385,6 +385,12 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     setNotes([])
     setGcReadIds(isGroundCrew ? getNotificationReadSet(account.email) : new Set())
   }, [account.email, isGroundCrew])
+  useEffect(()=>{
+    if(!isGroundCrew)return
+    const open=()=>setMenu('bell')
+    window.addEventListener('crew:updates',open)
+    return ()=>window.removeEventListener('crew:updates',open)
+  },[isGroundCrew])
   const markAllGcRead = () => {
     const next = new Set(gcNotifications.map((n) => n.id))
     setGcReadIds(next)
@@ -473,7 +479,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                   <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', dotClass)} />
                   <div className="min-w-0 flex-1">
                     <p className="pr-8 text-[13px] font-semibold leading-snug">{n.title}</p>
-                    <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">{n.detail}</p>
+                    <p className="mt-0.5 text-[12px] leading-[18px] whitespace-pre-line text-muted-foreground">{n.detail}</p>
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <span className="text-[11px] text-muted-foreground">
                         {n.timestamp ? fmtStamp(n.timestamp) : ''}
@@ -483,6 +489,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                           type="button"
                           onClick={() => {
                             markOneGcRead(n.id)
+                            go(n.actionTarget!.route as Route)
                             const op = n.actionTarget!.op
                             setOperationsNavigationContext(
                               {
@@ -493,7 +500,6 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                               { merge: false },
                             )
                             setMenu(null)
-                            go(n.actionTarget!.route as Route)
                           }}
                           className="rounded-md border border-edge bg-elev px-2.5 py-1 text-[11px] font-semibold text-foreground transition-colors hover:bg-fg/10"
                         >

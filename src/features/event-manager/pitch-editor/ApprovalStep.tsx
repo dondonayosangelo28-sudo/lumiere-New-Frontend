@@ -78,10 +78,10 @@ export function ApprovalStep({
     ? opsState.orderRequests.find((o) => o.eventId === saved.id)
     : undefined
   const approved = saved?.status === "approved"
-  const isReady = saved?.status === "ready" && !dirty
+  const isSavedReady = saved?.status === "ready"
   const hasUnconfirmedStock = shortageItems.length > 0
   const canApprove =
-    isReady &&
+    isSavedReady &&
     presentable &&
     !hasUnconfirmedStock &&
     note.trim().length > 0 &&
@@ -96,17 +96,15 @@ export function ApprovalStep({
     ? ""
     : !saved
       ? "Save the pitch, then mark it for presentation before recording approval."
-      : dirty
-        ? saved.status === "ready"
-          ? "Save your changes before recording approval."
-          : "Save your changes and mark the pitch for presentation to record approval."
-        : saved.status !== "ready"
-          ? presentable
+      : !isSavedReady
+        ? dirty
+          ? "Save your changes and mark the pitch for presentation to record approval."
+          : presentable
             ? "Mark the pitch for presentation before recording approval."
             : "Resolve the checklist above, then mark the pitch for presentation."
-          : hasUnconfirmedStock || !presentable
-            ? "Confirm the required replenishment request in the Asset Plan before recording approval."
-            : ""
+        : hasUnconfirmedStock || !presentable
+          ? "Confirm the required replenishment request in the Asset Plan before recording approval."
+          : ""
   const facts: [LucideIcon, string, string][] = [
     [CalendarDays, "Event date", brief.start ? displayDate(brief.start) : "Date to be decided"],
     [MapPin, "Venue", brief.venue.trim() || "Venue to be added"],
@@ -203,9 +201,9 @@ export function ApprovalStep({
           <div className="mt-2.5">
             <button
               type="button"
-              className={cx("em-text-btn em-presentation-btn", isReady && "is-selected")}
+              className={cx("em-text-btn em-presentation-btn", isSavedReady && "is-selected")}
               onClick={onReady}
-              disabled={!!busy || !presentable || isReady}
+              disabled={!!busy || !presentable || isSavedReady}
               aria-busy={busy === "ready"}
             >
               {busy === "ready" ? (
@@ -213,7 +211,7 @@ export function ApprovalStep({
               ) : (
                 <Eye size={15} strokeWidth={1.5} aria-hidden />
               )}
-              {isReady
+              {isSavedReady
                 ? "Marked for presentation"
                 : busy === "ready"
                   ? "Saving…"
@@ -283,7 +281,7 @@ export function ApprovalStep({
               <textarea
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                disabled={!isReady || hasUnconfirmedStock || !presentable}
+                disabled={!isSavedReady || hasUnconfirmedStock || !presentable}
                 maxLength={1000}
                 placeholder="Who approved, when, and the email or message reference…"
                 className={textareaCls}
@@ -295,7 +293,7 @@ export function ApprovalStep({
                 className="em-check mt-0.5"
                 checked={ack}
                 onChange={(e) => setAck(e.target.checked)}
-                disabled={!isReady || hasUnconfirmedStock || !presentable}
+                disabled={!isSavedReady || hasUnconfirmedStock || !presentable}
               />
               <span>I confirm the client approved this saved design and brief.</span>
             </label>

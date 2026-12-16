@@ -1,238 +1,455 @@
-import './ground-crew.css'
-import type { Account } from '../../auth/store'
+import { productionStatus } from "./home-production"
+import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
+import "./ground-crew.css"
+import { useEffect, useState } from "react"
+import { createPortal } from "react-dom"
+import { Check, ClipboardCheck, Package, Users } from "lucide-react"
+import type { Account } from "../../auth/store"
 import {
-  setOperationsNavigationContext,
+  submitLeaveLetter,
   useOperationsNavigationContext,
   useOperationsStore,
   type OperationsNavigationContext,
   type OpsActor,
-} from '../../operations/store'
+} from "../../operations/store"
+import { shiftDays } from "../../operations/crew-plan"
 import {
-  getGroundCrewWorkspaceData,
-  type OnsiteStageKey,
-} from './ground-crew-model'
-import HomeView from './HomeView'
-import EventsView from './EventsView'
-import EventDetailView from './EventDetailView'
-import ProductionAssetView from './ProductionAssetView'
-import OnsiteStageView from './OnsiteStageView'
-import AttendanceView from './AttendanceView'
-import CalendarView from './CalendarView'
-import ProfileView from './ProfileView'
+  compressImageToDataUrl,
+  getNotificationReadSet,
+  normalizeEmail,
+} from "./ground-crew-model"
+import { buildWorkspace, needsUpdate, type Attendance } from "./workspace"
+import { EventsView, EventPage, HomeView, MoreView } from "./CrewPages"
+import { EventDetail } from "./assigned-event-detail"
+import { AttendancePage, ProductionPage } from "./CrewForms"
+import { StagePage, stageIcons } from "./stage-page"
+import { WorkRow } from "./work-row"
+import {
+  attendanceWindowState,
+  onsiteStages,
+  stageCheckedItems,
+  stageNames,
+  type Stage,
+} from "./events"
+import { shortDate, useNow } from "./schedule-dates"
+import CrewCalendar, { type LeaveRequest } from "./crew-calendar"
+import type { TodayRow, TodayGroup, PersonalStatus } from "./today-section"
+import ReturnAudit from "./ReturnAudit"
 
-export function GroundCrewDashboardSummary({
-  account,
-  actor,
-  onNavigate,
-}: {
+type Props = {
   account: Account
   actor: OpsActor
+  moduleKey?: string
+  rawRoute?: string
   onNavigate: (
     route: string,
-    ctx?: string | Partial<OperationsNavigationContext>,
+    context?: string | Partial<OperationsNavigationContext>,
   ) => void
   onLogout?: () => void
-}) {
-  return <HomeView account={account} actor={actor} onNavigate={onNavigate} />
 }
-
+export function GroundCrewDashboardSummary(props: Props) {
+  return <GroundCrewModulePage {...props} moduleKey="home" />
+}
 export default function GroundCrewModulePage({
-  moduleKey,
   account,
   actor,
+  moduleKey,
   onNavigate,
   onLogout,
-}: {
-  moduleKey: string
-  rawRoute?: string
-  account: Account
-  actor: OpsActor
-  onNavigate: (
-    route: string,
-    ctx?: string | Partial<OperationsNavigationContext>,
-  ) => void
-  onLogout?: () => void
-}) {
-  const state = useOperationsStore()
-  const navCtx = useOperationsNavigationContext()
-  const { eventScopes } = getGroundCrewWorkspaceData(state, actor.email)
-
-  if (moduleKey === 'calendar') {
-    return <CalendarView actor={actor} onNavigate={onNavigate} />
+}: Props) {
+  const store = useOperationsStore()
+  const ctx = useOperationsNavigationContext()
+  const notify = useGroundCrewNotify()
+  const now = useNow()
+  const [searchQuery, setSearchQuery] = useState("")
+  const [filter, setFilter] = useState("All")
+  const [read, setRead] = useState(() => getNotificationReadSet(actor.email))
+  useEffect(() => {
+    const sync = () => setRead(getNotificationReadSet(actor.email))
+    sync()
+    window.addEventListener("crew:read", sync)
+    return () => window.removeEventListener("crew:read", sync)
+  }, [actor.email])
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [moduleKey, ctx.eventId, ctx.jobId, ctx.groundCrewOperation])
+  const { entries, notifications, todayKey, marks, myLeaves } = buildWorkspace(
+    store,
+    actor.email,
+  )
+  const unread = notifications.filter((n) => !read.has(n.id))
+  const list = () =>
+    onNavigate("module-events", { groundCrewOperation: "overview" })
+  const showEvent = (eventId: string) =>
+    onNavigate("module-events", { eventId, groundCrewOperation: "event" })
+  const openAsset = (jobId: string, i: number, sourceRoute: string) =>
+    onNavigate("module-events", {
+      eventId: entries[i].event.id,
+      jobId,
+      groundCrewOperation: "evidence",
+      sourceRoute,
+    })
+  const openStage = (i: number, stage: Stage, sourceRoute: string) =>
+    onNavigate("module-events", {
+      eventId: entries[i].event.id,
+      groundCrewOperation: stage === "arrival" ? "venue-arrival" : stage,
+      sourceRoute,
+    })
+  const openAttendance = (row: Attendance, sourceRoute: string) =>
+    onNavigate("module-events", {
+      eventId: row.eventId,
+      jobId: row.jobId,
+      workGroup: row.group,
+      attendanceDate: row.day,
+      groundCrewOperation: "attendance",
+      sourceRoute,
+    })
+  const search = {
+    searchQuery,
+    setSearchQuery,
+    searchEvents: entries,
+    productionAssets: entries.flatMap((e) => e.assets),
+    stages: onsiteStages,
+    stageNames,
+    lockFor: (i: number, s: Stage) => entries[i].locks[s],
+    openAsset,
+    openStage,
   }
-
-  if (moduleKey === 'profile') {
-    return (
-      <ProfileView
-        account={account}
-        actor={actor}
-        onNavigate={onNavigate}
-        onLogout={onLogout}
-      />
-    )
-  }
-
-  // Events & deep operational sub-views strictly scoped to actor's assigned events & jobs
-  const activeEventScope = navCtx.eventId
-    ? eventScopes.find((es) => es.order.eventId === navCtx.eventId)
-    : undefined
-
-  const activeJobScope =
-    activeEventScope && navCtx.jobId
-      ? activeEventScope.assignedJobs.find((js) => js.job.id === navCtx.jobId)
-      : undefined
-
-  const op = navCtx.groundCrewOperation
-
-  if (activeEventScope && op === 'attendance') {
-    const workGroup =
-      navCtx.workGroup === 'Production' || (activeJobScope && navCtx.workGroup !== 'Onsite')
-        ? 'Production'
-        : 'Onsite'
-    return (
-      <AttendanceView
-        actor={actor}
-        eventScope={activeEventScope}
-        workGroup={workGroup}
-        jobId={activeJobScope?.job.id}
-        initialDate={navCtx.attendanceDate}
-        onBack={() =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              jobId: activeJobScope?.job.id,
-              groundCrewOperation: activeJobScope ? 'evidence' : 'event',
-            },
-            { merge: false },
+  function home() {
+    const groups: TodayGroup[] = [],
+      attendanceRows: TodayRow[] = [],
+      personalStatuses: PersonalStatus[] = []
+    for (const {
+      event,
+      scope,
+      assets,
+      attendance,
+      stages,
+      index,
+      locks,
+      names,
+    } of entries) {
+      if (scope.order.warehouseClosed) continue
+      const rows: TodayRow[] = []
+      for (const row of attendance) {
+        if (!row.lead) {
+          const log = row.members.find(
+            (m) => m.crewEmail === normalizeEmail(actor.email),
+          )?.log
+          personalStatuses.push(
+            !log
+              ? "Not yet taken"
+              : log.attendance === "Absent"
+                ? "Absent"
+                : "Present",
           )
+          continue
         }
-      />
-    )
-  }
-
-  if (activeEventScope && activeJobScope && op === 'evidence') {
-    return (
-      <ProductionAssetView
-        actor={actor}
-        eventScope={activeEventScope}
-        jobScope={activeJobScope}
-        onBack={() =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              groundCrewOperation: 'event',
-            },
-            { merge: false },
-          )
-        }
-        onOpenAttendance={(jobId) =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              jobId,
-              workGroup: 'Production',
-              groundCrewOperation: 'attendance',
-            },
-            { merge: true },
-          )
-        }
-      />
-    )
-  }
-
-  const mappedStage: OnsiteStageKey | null =
-    op === 'loading'
-      ? 'loading'
-      : op === 'venue-arrival'
-        ? 'arrival'
-        : op === 'pullout'
-          ? 'pullout'
-          : op === 'return-audit'
-            ? 'return-audit'
-            : null
-
-  if (activeEventScope && mappedStage) {
-    return (
-      <OnsiteStageView
-        actor={actor}
-        eventScope={activeEventScope}
-        stage={mappedStage}
-        onSelectStage={(nextStage) =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              groundCrewOperation: nextStage === 'arrival' ? 'venue-arrival' : nextStage,
-            },
-            { merge: true },
-          )
-        }
-        onBack={() =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              groundCrewOperation: 'event',
-            },
-            { merge: false },
-          )
-        }
-      />
-    )
-  }
-
-  if (activeEventScope && (op === 'event' || op === 'overview' || !op)) {
-    return (
-      <EventDetailView
-        actor={actor}
-        eventScope={activeEventScope}
-        onBack={() =>
-          setOperationsNavigationContext(
-            { eventId: undefined, jobId: undefined, groundCrewOperation: 'overview' },
-            { merge: false },
-          )
-        }
-        onOpenAsset={(jobId) =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              jobId,
-              groundCrewOperation: 'evidence',
-            },
-            { merge: true },
-          )
-        }
-        onOpenStage={(stage) =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              groundCrewOperation: stage === 'arrival' ? 'venue-arrival' : stage,
-            },
-            { merge: true },
-          )
-        }
-        onOpenAttendance={(workGroup, jobId) =>
-          setOperationsNavigationContext(
-            {
-              eventId: activeEventScope.order.eventId,
-              jobId,
-              workGroup,
-              groundCrewOperation: 'attendance',
-            },
-            { merge: true },
-          )
-        }
-      />
-    )
-  }
-
-  return (
-    <EventsView
-      actor={actor}
-      onOpenEvent={(eventId) =>
-        setOperationsNavigationContext(
-          { eventId, jobId: undefined, groundCrewOperation: 'event' },
-          { merge: false },
-        )
+        attendanceRows.push({
+          key: [event.id, row.group, row.jobId, row.day].join("-"),
+          title: row.reason ? "Correct attendance" : "Take attendance",
+          icon: <Users size={18} />,
+          detail: [
+            row.group,
+            shortDate(row.day),
+            row.marked + " of " + row.members.length + " marked",
+            row.title,
+          ].join(" · "),
+          status: row.done ? "Done" : "Open",
+          tone: row.done ? "done" : "open",
+          done: row.done,
+          onOpen: () => openAttendance(row, "Home"),
+        })
       }
-    />
+      for (const asset of assets) {
+        const job = scope.assignedJobs.find((j) => j.job.id === asset.id)!
+        if (
+          !job.mySchedules.some((s) => shiftDays(s).includes(todayKey)) &&
+          !(
+            asset.starts &&
+            asset.starts <= todayKey &&
+            (job.job.productionWindow!.deadlineDate >= todayKey ||
+              job.job.status === "Needs Correction")
+          )
+        )
+          continue
+        const done = job.job.status === "Ready to Load"
+        const urgent = needsUpdate(asset)
+        rows.push({
+          key: asset.id,
+          title: asset.name,
+          icon: done ? <Check size={18} /> : <Package size={18} />,
+          detail: asset.count + " of " + asset.total,
+          status: productionStatus(asset, urgent),
+          tone: done ? "done" : urgent ? "urgent" : "open",
+          done,
+          onOpen: () => openAsset(asset.id, index, "Home"),
+        })
+      }
+      if (
+        event.onsite &&
+        (scope.myOnsiteSchedules.some((s) => shiftDays(s).includes(todayKey)) ||
+          (event.dispatchDate <= todayKey && todayKey <= scope.eventEndDate) ||
+          (scope.stageStatus.departedWarehouse &&
+            !scope.stageStatus.pulloutDone))
+      ) {
+        for (const stage of onsiteStages) {
+          const Icon = stageIcons[stage],
+            locked = locks[stage]
+          const done = !!stages.records[stage]?.completed
+          const count = stageCheckedItems(stage, names, stages).length
+          rows.push({
+            key: stage,
+            icon: done ? <Check size={18} /> : <Icon size={18} />,
+            title: stageNames[stage],
+            detail:
+              locked ??
+              count +
+                " of " +
+                names.length +
+                (stage === "loading" ? " loaded" : " checked"),
+            status: locked ? "Locked" : done ? "Done" : "Open",
+            tone: locked ? "locked" : done ? "done" : "open",
+            done,
+            disabled: !!locked,
+            onOpen: () => openStage(index, stage, "Home"),
+          })
+        }
+      }
+      if (rows.length) groups.push({ key: event.id, event, rows })
+    }
+    return (
+      <HomeView
+        {...search}
+        origin="Home"
+        firstName={account.firstName}
+        now={now}
+        assignedCount={entries.length}
+        openTaskCount={
+          [...attendanceRows, ...groups.flatMap((g) => g.rows)].filter(
+            (r) => !r.done && !r.disabled,
+          ).length
+        }
+        groups={groups}
+        attendanceRows={attendanceRows}
+        personalStatuses={personalStatuses}
+        unreadCount={unread.length}
+        notificationsOn
+        onOpenNotifications={() =>
+          window.dispatchEvent(new Event("crew:updates"))
+        }
+        updates={unread
+          .slice(0, 2)
+          .map((n) => ({
+            id: n.id,
+            title: n.title,
+            message: n.detail,
+            time: shortDate(n.timestamp.slice(0, 10)),
+          }))}
+        openEvent={(i) => showEvent(entries[i].event.id)}
+      />
+    )
+  }
+  async function sendLeave(req: LeaveRequest) {
+    try {
+      const photoUrls = await Promise.all(
+        (req.photos ?? []).map((p) => compressImageToDataUrl(p.file!)),
+      )
+      return notifyGroundCrewResult(
+        notify,
+        submitLeaveLetter(actor, {
+          requestedStart: req.from,
+          requestedEnd: req.to,
+          message: req.message,
+          photoUrls,
+        }),
+        "",
+      )
+    } catch {
+      notify("Choose valid leave attachments.")
+      return false
+    }
+  }
+  function content() {
+    if (moduleKey === "home") return home()
+    if (moduleKey === "profile")
+      return (
+        <MoreView
+          actor={actor}
+          onOpenSheet={(s) =>
+            onNavigate(s === "password" ? "settings-security" : "settings-app")
+          }
+          onLogout={() => onLogout?.()}
+        />
+      )
+    if (moduleKey === "calendar") {
+      const requests: LeaveRequest[] = myLeaves.map((l) => ({
+        id: Date.parse(l.submittedAt),
+        from: l.requestedStart,
+        to: l.requestedEnd,
+        message: l.message,
+        status:
+          l.status === "Approved" &&
+          ((l.startDate && l.startDate !== l.requestedStart) ||
+            (l.endDate && l.endDate !== l.requestedEnd))
+            ? "Adjusted"
+            : l.status,
+        adjustedFrom: l.startDate,
+        adjustedTo: l.endDate,
+        decisionNote: l.decisionNote,
+        photos: l.photoUrls?.map((src, i) => ({
+          id: l.id + i,
+          label: "Attachment " + (i + 1),
+          src,
+        })),
+      }))
+      return (
+        <CrewCalendar
+          requests={requests}
+          setRequests={sendLeave}
+          events={entries.map((e) => e.event)}
+          attendanceMarks={marks}
+          personalAttendance={Object.fromEntries(
+            Object.entries(marks).map(([day, values]) => [day, values[0]]),
+          )}
+          onsiteEventLead={
+            entries.find((e) => e.event.onsite && e.event.dateKey === todayKey)
+              ?.scope.order.teamLeadName ?? ""
+          }
+        />
+      )
+    }
+    const entry = entries.find((e) => e.event.id === ctx.eventId)
+    if (!entry || ctx.groundCrewOperation === "overview")
+      return (
+        <EventsView
+          {...search}
+          origin="Events"
+          assignedEvents={entries}
+          todayKey={todayKey}
+          filter={filter}
+          setFilter={setFilter}
+          onOpen={(i) => showEvent(entries[i].event.id)}
+        />
+      )
+    const { event, scope, index, assets, attendance, locks, stages, names } =
+      entry
+    const op = ctx.groundCrewOperation
+    const source = ctx.sourceRoute ?? "Events"
+    const back = () =>
+      source === "Home" ? onNavigate("overview") : showEvent(event.id)
+    const task = attendance.find(
+      (a) =>
+        a.lead &&
+        a.group === ctx.workGroup &&
+        a.jobId === ctx.jobId &&
+        a.day === ctx.attendanceDate,
+    )
+    if (op === "attendance" && task && !scope.order.warehouseClosed)
+      return (
+        <AttendancePage
+          key={[event.id, task.jobId, task.day].join("-")}
+          row={task}
+          actor={actor}
+          onBack={back}
+        />
+      )
+    const asset = assets.find((a) => a.id === ctx.jobId)
+    if (op === "evidence" && asset)
+      return (
+        <ProductionPage
+          key={asset.id}
+          entry={entry}
+          asset={asset}
+          actor={actor}
+          onBack={back}
+        />
+      )
+    const stage =
+      op === "venue-arrival"
+        ? "arrival"
+        : op === "loading" || op === "pullout"
+          ? op
+          : null
+    if (stage && event.onsite && !locks[stage])
+      return (
+        <StagePage
+          key={event.id + stage}
+          actor={actor}
+          entry={entry}
+          stage={stage}
+          onBack={back}
+          onStageChange={(s) => openStage(index, s, source)}
+        />
+      )
+    function attendanceLabel(group: "Onsite" | "Production") {
+      const rows = attendance.filter((r) => r.group === group)
+      if (rows.length) return rows.every((r) => r.done) ? "Submitted" : "Open"
+      const status = attendanceWindowState(event, todayKey, group, false)
+      return status.open ? "No shift today" : status.text
+    }
+    const audit = scope.isOnsiteLead && scope.stageStatus.pulloutDone
+    if (op === "return-audit" && audit)
+      return (
+        <ReturnAudit key={event.id} actor={actor} entry={entry} onBack={back} />
+      )
+    return (
+      <div className="event-page-transition" key={event.id}>
+        <EventPage event={event} onBack={list}>
+          {!scope.order.warehouseClosed &&
+            attendance
+              .filter((a) => a.lead)
+              .map((a) => (
+                <WorkRow
+                  key={[a.group, a.jobId, a.day].join("-")}
+                  icon={<Users size={18} />}
+                  title={a.group + " attendance"}
+                  detail={a.title + " · " + shortDate(a.day)}
+                  status={a.done ? "Done" : "Open"}
+                  tone={a.done ? "done" : "open"}
+                  onOpen={() => openAttendance(a, "Events")}
+                />
+              ))}
+          <EventDetail
+            productionAttendanceStatus={attendanceLabel("Production")}
+            onsiteAttendanceStatus={attendanceLabel("Onsite")}
+            event={event}
+            assets={assets}
+            manifest={names}
+            todayKey={todayKey}
+            onsiteLead={scope.isOnsiteLead}
+            state={stages}
+            lockReasons={locks}
+            needsUpdate={needsUpdate}
+            onOpenAsset={(id) => openAsset(id, index, "Events")}
+            onOpenStage={(s) => openStage(index, s, "Events")}
+          />
+          {audit && (
+            <WorkRow
+              icon={<ClipboardCheck size={18} />}
+              title="Warehouse Return Audit"
+              detail="Count returned items at the warehouse"
+              status={scope.order.returnChecklist ? "Done" : "Open"}
+              tone={scope.order.returnChecklist ? "done" : "open"}
+              onOpen={() =>
+                onNavigate("module-events", {
+                  eventId: event.id,
+                  groundCrewOperation: "return-audit",
+                })
+              }
+            />
+          )}
+        </EventPage>
+      </div>
+    )
+  }
+  return (
+    <div className="crew-ui crew-content" key={actor.email}>
+      {content()}
+      {createPortal(
+        <div className="crew-ui" id="crew-overlays" />,
+        document.body,
+      )}
+    </div>
   )
 }

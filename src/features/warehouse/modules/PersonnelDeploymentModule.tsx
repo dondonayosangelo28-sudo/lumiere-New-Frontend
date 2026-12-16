@@ -16,6 +16,13 @@ import {
   X,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
+import type {
+  FabricationJob,
+  OperationsStoreState,
+  WarehouseOrderRequest,
+} from "../../../operations/store"
+
+import { isCrewPlanConfirmedForEmail, isOnsiteWorker } from "../../../operations/crew-plan"
 import {
   useCloseOnOverlay,
   useOverlayContainer,
@@ -241,7 +248,8 @@ export default function PersonnelDeploymentModule({
     ? getEventPlanningStatus(order, eventJobs)
     : "Received"
 
-  // Stepper & draft state (keyed per selected event)
+  // Stepper & draft state (synchronized synchronously when selected event changes)
+  const [syncedEventId, setSyncedEventId] = useState<string | null>(null)
   const [step, setStep] = useState<StepKey>(0)
   const [maxReachedStep, setMaxReachedStep] = useState<StepKey>(0)
   const [startDate, setStartDate] = useState("")
@@ -262,9 +270,10 @@ export default function PersonnelDeploymentModule({
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [savingPlan, setSavingPlan] = useState(false)
 
-  // Re-initialize drafts whenever the selected event changes
-  useEffect(() => {
-    if (!order) return
+  // Synchronize drafts in the same render pass whenever the selected event changes
+  // so no frame ever pairs the new event header with the previous event's schedule or crew.
+  if (order && syncedEventId !== order.eventId) {
+    setSyncedEventId(order.eventId)
     const jobs = state.fabricationJobs.filter(
       (j) => j.eventId === order.eventId,
     )
@@ -326,7 +335,7 @@ export default function PersonnelDeploymentModule({
     setJobDrafts(nextDrafts)
 
     const activeRoster = (order.eventRoster ?? [])
-      .filter((r) => !r.removedAt)
+      .filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
       .map((r) => r.crewEmail)
     const guestRange = getOnsiteGuestRange(order.pax)
     setOnsiteDraftEmails(activeRoster)
@@ -371,8 +380,7 @@ export default function PersonnelDeploymentModule({
       setStep(0)
       setMaxReachedStep(0)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.eventId])
+  }
 
   const isConfirmedProductionInStore =
     eventJobs.length > 0 &&
@@ -750,6 +758,7 @@ export default function PersonnelDeploymentModule({
       const res = confirmEventCrewPlan(actor, {
         eventId: order.eventId,
         rosterEmails: uniqueEventTeamEmails,
+        onsiteEmails: onsiteDraftEmails,
         onsiteLeadEmail: onsiteLeadDraft || undefined,
         reason: "Confirmed in Crew & Scheduling",
         startDate,
@@ -1148,8 +1157,11 @@ export default function PersonnelDeploymentModule({
                         : allAssignedEmails.some((em) => prodCrew.has(em))
                           ? "Production"
                           : "Onsite"
+                      const isEmailNotified = (em: string) =>
+                        deliverySet.has(em) ||
+                        isCrewPlanConfirmedForEmail(state, order, em)
                       const widestStatusLabel = allAssignedEmails.some(
-                        (em) => !deliverySet.has(em),
+                        (em) => !isEmailNotified(em),
                       )
                         ? "Delivery status unavailable"
                         : "Notified"
@@ -1199,7 +1211,7 @@ export default function PersonnelDeploymentModule({
                                   : isProd
                                     ? "Production"
                                     : "Onsite"
-                              const isNotified = deliverySet.has(em)
+                              const isNotified = isEmailNotified(em)
                               return (
                                 <tr key={em}>
                                   <td className="px-4 py-2.5 font-medium text-foreground">
@@ -1427,7 +1439,7 @@ export default function PersonnelDeploymentModule({
                           type="button"
                           onClick={() => setSelectedEventId(ev.eventId)}
                           className={cx(
-                            "flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                            "flex w-full items-start gap-3 rounded-xl border p-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                             selected
                               ? "border-ring/50 bg-elev/80"
                               : "border-transparent hover:bg-elev/50",
@@ -1486,7 +1498,7 @@ export default function PersonnelDeploymentModule({
               Select an event to plan production and crew schedules.
             </Card>
           ) : (
-            <div className="min-w-0 space-y-4">
+            <div key={order.eventId} className="min-w-0 space-y-4">
               {/* Event Details Header Card */}
               <Card className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2748,8 +2760,11 @@ export default function PersonnelDeploymentModule({
                                 : allEmails.some((em) => prodCrew.has(em))
                                   ? "Production"
                                   : "Onsite"
+                              const isEmailNotified = (em: string) =>
+                                deliverySet.has(em) ||
+                                isCrewPlanConfirmedForEmail(state, order, em)
                               const widestStatusLabel = allEmails.some(
-                                (em) => !deliverySet.has(em),
+                                (em) => !isEmailNotified(em),
                               )
                                 ? "Delivery status unavailable"
                                 : "Notified"
@@ -2799,7 +2814,7 @@ export default function PersonnelDeploymentModule({
                                           : isProd
                                             ? "Production"
                                             : "Onsite"
-                                      const isNotified = deliverySet.has(em)
+                                      const isNotified = isEmailNotified(em)
                                       return (
                                         <tr key={em}>
                                           <td className="px-4 py-2.5 font-medium text-foreground">

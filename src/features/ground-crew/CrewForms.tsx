@@ -1,0 +1,239 @@
+import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
+import { useState } from "react"
+import { ArrowLeft } from "lucide-react"
+import { Button } from "../../components/ui/ui"
+import {
+  saveLeadAttendanceRoster,
+  submitDailyGroupProgressReport,
+  submitProductionJobForVerification,
+  type OpsActor,
+} from "../../operations/store"
+import {
+  compressImageToDataUrl,
+  formatShortDateKey,
+  getManilaTodayKey,
+} from "./ground-crew-model"
+import { AssetPage } from "./asset-page"
+import { ProofUpload } from "./proof-upload"
+import { needsUpdate, type Attendance, type CrewEntry } from "./workspace"
+import type { HomeAsset } from "./home-production"
+
+export function AttendancePage({
+  row,
+  actor,
+  onBack,
+}: {
+  row: Attendance
+  actor: OpsActor
+  onBack: () => void
+}) {
+  const notify = useGroundCrewNotify()
+  const [draft, setDraft] = useState<Record<string, boolean>>({})
+  const members = row.members.map((m) => ({
+    ...m,
+    present:
+      draft[m.crewEmail] ?? (m.log ? m.log.attendance !== "Absent" : undefined),
+  }))
+  const marked = members.filter((m) => m.present !== undefined)
+  const present = marked.filter((m) => m.present).length
+  function submit() {
+    if (!row.lead || row.done || marked.length !== members.length) return
+    const result = saveLeadAttendanceRoster(actor, {
+      eventId: row.eventId,
+      workGroup: row.group,
+      jobId: row.jobId,
+      manilaDate: row.day,
+      entries: members
+        .filter((m) => !m.log || m.log.status === "Sent back")
+        .map((m) => ({
+          crewEmail: m.crewEmail,
+          crewName: m.crewName,
+          present: !!m.present,
+        })),
+    })
+    notifyGroundCrewResult(notify, result, "Attendance submitted.")
+  }
+  return (
+    <section className="attendance-page">
+      <button className="back-link attendance-page-back" onClick={onBack}>
+        <ArrowLeft size={16} /> Back
+      </button>
+      <header className="attendance-page-header">
+        <div className="eyebrow">ATTENDANCE</div>
+        <h1>{row.group} attendance</h1>
+        <p>
+          {formatShortDateKey(row.day)} · {row.title}
+        </p>
+      </header>
+      {row.reason && (
+        <p className="attendance-return attendance-page-return" role="status">
+          <b>Sent back by Warehouse Operations</b> {row.reason}
+        </p>
+      )}
+      <section className="attendance-roster flat-card">
+        {members.map((m) => (
+          <div className="attendance-row" key={m.crewEmail}>
+            <span className="attendance-avatar">
+              {m.crewName
+                .split(" ")
+                .map((p) => p[0])
+                .join("")
+                .slice(0, 2)}
+            </span>
+            <span className="attendance-name">{m.crewName}</span>
+            {m.log && m.log.status !== "Sent back" ? (
+              <span
+                className={
+                  "attendance-status " +
+                  (m.present ? "is-present" : "is-absent")
+                }
+              >
+                {m.log.attendance}
+              </span>
+            ) : (
+              <div
+                className="attendance-options"
+                role="group"
+                aria-label={m.crewName + " attendance"}
+              >
+                {[true, false].map((v) => (
+                  <button
+                    key={String(v)}
+                    aria-pressed={m.present === v}
+                    className={m.present === v ? "selected" : ""}
+                    onClick={() => setDraft(prev => ({ ...prev, [m.crewEmail]: v }))}
+                  >
+                    {v ? "Present" : "Absent"}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+      <p className="attendance-page-count">
+        <span>
+          {marked.length} of {members.length} marked
+        </span>
+        <span>
+          {present} Present · {marked.length - present} Absent
+        </span>
+      </p>
+      {!row.done && (
+        <button
+          className="attendance-submit"
+          disabled={!members.length || marked.length !== members.length}
+          onClick={submit}
+        >
+          Submit attendance
+        </button>
+      )}
+    </section>
+  )
+}
+
+export function ProductionPage({
+  entry,
+  asset,
+  actor,
+  onBack,
+}: {
+  entry: CrewEntry
+  asset: HomeAsset
+  actor: OpsActor
+  onBack: () => void
+}) {
+  const notify = useGroundCrewNotify()
+  const [photos, setPhotos] = useState<File[]>([])
+  const [summary, setSummary] = useState("")
+  const [busy, setBusy] = useState(false)
+  const today = getManilaTodayKey()
+  const job = entry.scope.assignedJobs.find((j) => j.job.id === asset.id)!.job
+  const startsLabel =
+    today < asset.starts ? formatShortDateKey(asset.starts) : undefined
+  function saveAsset(jobId: string, count: number) {
+    const result = submitDailyGroupProgressReport(actor, {
+      jobId,
+      eventId: entry.event.id,
+      manilaDate: today,
+      summary: count + " of " + asset.total + " complete",
+      cumulativeQty: count,
+      photoUrls: [],
+    })
+    return notifyGroundCrewResult(notify, result, "")
+  }
+  async function submit() {
+    if (busy) return
+    setBusy(true)
+    try {
+      const photoUrls = await Promise.all(
+        photos.map((f) => compressImageToDataUrl(f)),
+      )
+      notifyGroundCrewResult(
+        notify,
+        submitProductionJobForVerification(actor, {
+          jobId: asset.id,
+          completedQty: asset.count,
+          photoUrls,
+          summary,
+        }),
+        "Sent to Warehouse for verification.",
+      )
+    } catch {
+      notify("Choose a valid photo.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <AssetPage
+        asset={asset}
+        event={{
+          ...entry.event,
+          productionApproved: job.status === "Ready to Load",
+        }}
+        production={{ saveAsset, needsUpdate }}
+        canUpdate={asset.canUpdate}
+        startsLabel={startsLabel}
+        backLabel="Back"
+        onBack={onBack}
+      />
+      <div className="mt-3 max-w-[720px] space-y-3 text-sm">
+        {job.status === "Needs Correction" && (
+          <p>
+            {job.correctionNotes || job.correctionRequests?.at(-1)?.explanation}
+          </p>
+        )}
+        {asset.canUpdate && !startsLabel && asset.count === asset.total ? (
+          <section className="panel-card space-y-3">
+            <h2>Warehouse verification</h2>
+            <ProofUpload
+              id="finished-proof"
+              title="Finished work"
+              files={photos}
+              onChange={setPhotos}
+              compact
+              disabled={busy}
+            />
+            <textarea
+              aria-label="Work summary"
+              placeholder="Work summary"
+              className="w-full rounded-lg border border-edge bg-elev p-3"
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+            />
+            <Button
+              disabled={busy || !photos.length || !summary.trim()}
+              onClick={submit}
+            >
+              Submit for verification
+            </Button>
+          </section>
+        ) : (
+          <p className="text-muted-foreground">{job.status}</p>
+        )}
+      </div>
+    </>
+  )
+}

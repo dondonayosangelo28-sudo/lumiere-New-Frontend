@@ -80,6 +80,8 @@ export type MigrationResolutionAudit = {
 }
 
 export type EventRosterMember = {
+  /** Set when the crew plan distinguishes onsite from production-only members. */
+  onsite?: boolean
   crewEmail: string
   crewName: string
   addedAt: string
@@ -203,6 +205,7 @@ export type WorkerContributionLog = {
 }
 
 export type DailyGroupProgressReport = {
+  cumulativeQty?: number
   id: string
   jobId: string
   eventId: string
@@ -516,6 +519,8 @@ export type ManifestLineItem = {
   category: string
   unit: string
   plannedQty: number
+  requestedQty?: number
+  missingQty?: number
   loadedQty: number
   loadingCounted?: boolean
   returnedQty: number
@@ -528,7 +533,12 @@ export type ManifestLineItem = {
   legacyReviewReason?: string
 }
 
-export type LoadingChecklistSubmission = {
+export type CheckpointEvidence = {
+  location?: {status:"captured"; latitude:number;longitude:number;accuracy:number} | {status:"not-shared"}
+  photoUrls?: string[]
+}
+
+export type LoadingChecklistSubmission = CheckpointEvidence & {
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -544,7 +554,7 @@ export type OutboundDepartureConfirmation = {
   notes: string
 }
 
-export type ArrivalConfirmation = {
+export type ArrivalConfirmation = CheckpointEvidence & {
   checkpoint: "Venue Arrival" | "Warehouse Arrival"
   photoUrl: string
   notes: string
@@ -563,6 +573,7 @@ export type ReturnChecklistSubmission = {
 }
 
 export type FieldIncidentReport = {
+  photoUrls?:string[]
   id: string
   eventId: string
   eventTitle: string
@@ -813,7 +824,7 @@ export type WarehouseOrderRequest = {
   loadingChecklist?: LoadingChecklistSubmission
   outboundDeparture?: OutboundDepartureConfirmation
   venueArrival?: ArrivalConfirmation
-  postEventPullOut?: {
+  postEventPullOut?: CheckpointEvidence & {
     confirmedByEmail: string
     confirmedByName: string
     confirmedAt: string
@@ -945,6 +956,7 @@ export type CancelledEventAuditRecord = {
 export type LeaveLetterStatus = "Waiting for checking" | "Approved" | "Declined"
 
 export type LeaveLetterRecord = {
+  photoUrls?: string[]
   id: string
   crewAccountId?: string
   crewEmail: string
