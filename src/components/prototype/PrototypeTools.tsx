@@ -7,7 +7,7 @@ import { formatWait } from '../../auth/messages'
 import { useNow } from '../auth/AuthShell'
 import { cx } from '../ui/ui'
 
-// Development-only reviewer panel. App lazy-loads it only when import.meta.env.DEV is true.
+// Reviewer panel. App lazy-loads it only when prototypeToolsEnabled is true (DEV or VITE_ENABLE_PROTOTYPE_TOOLS=true).
 export default function PrototypeTools({
   openInvitation,
   openRecovery,
@@ -35,7 +35,7 @@ export default function PrototypeTools({
     { icon: Clock, label: 'Expire current OTP', disabled: false, run: () => act(prototypeAuth.expireOtp, 'Current code expired.', 'No active recovery code.') },
     { icon: Ban, label: 'Use up OTP attempts', disabled: false, run: () => act(prototypeAuth.exhaustOtpAttempts, 'Attempt limit reached for the current code.', 'No active recovery code.') },
     { icon: ShieldAlert, label: 'Expire reset authorization', disabled: false, run: () => act(prototypeAuth.expireRecoveryAuthorization, 'Recovery authorization expired.', 'No verified recovery yet.') },
-    { icon: WifiOff, label: 'Fail next request', disabled: false, run: () => act(prototypeAuth.failNextRequest, 'The next mock request will fail with a network error.', '') },
+    { icon: WifiOff, label: 'Fail next request', disabled: false, run: () => act(prototypeAuth.failNextRequest, 'The next mock request will fail with a network error.', 'Prototype tools are disabled.') },
     { icon: RotateCcw, label: 'Restore default demo state', disabled: false, run: () => setConfirmReset(true) },
   ]
 
@@ -82,7 +82,22 @@ export default function PrototypeTools({
               <p id="proto-reset-title" className="font-semibold text-foreground">Restore the default demo state?</p>
               <p id="proto-reset-desc" className="mt-1 text-muted-foreground">This removes created accounts, invitations, recovery codes, sessions, and audit events, restores the eight demo accounts with password demo123, and returns to Login.</p>
               <div className="mt-3 flex gap-2">
-                <button type="button" autoFocus onClick={() => (setConfirmReset(false), onReset(), prototypeAuth.reset(), setNote('Demo state restored.'))} className="h-8 rounded-full bg-invert px-3 text-[12px] font-semibold text-invert-fg">Restore</button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => {
+                    setConfirmReset(false)
+                    if (!prototypeAuth.reset()) {
+                      setNote('Demo state could not be restored.')
+                      return
+                    }
+                    onReset()
+                    setNote('Demo state restored.')
+                  }}
+                  className="h-8 rounded-full bg-invert px-3 text-[12px] font-semibold text-invert-fg"
+                >
+                  Restore
+                </button>
                 <button type="button" onClick={() => setConfirmReset(false)} className="h-8 rounded-full border border-edge px-3 text-[12px] font-semibold">Cancel</button>
               </div>
             </div>

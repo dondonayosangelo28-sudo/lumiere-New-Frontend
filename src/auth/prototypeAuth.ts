@@ -3,8 +3,10 @@ import { getState, resetDemoState, securityPolicy as P, update } from './store'
 
 export const demoAccounts = { eligible: 'eventmanager@demo.com', ineligible: 'Pending Activation and Inactive accounts' }
 
-const devOnly = <T,>(fn: () => T, fallback: T) =>
-  ((typeof import.meta !== 'undefined' && import.meta.env?.DEV) || process.env.NODE_ENV !== 'production') ? fn() : fallback
+export const prototypeToolsEnabled =
+  import.meta.env.DEV || import.meta.env.VITE_ENABLE_PROTOTYPE_TOOLS === 'true'
+
+const devOnly = <T,>(fn: () => T, fallback: T) => (prototypeToolsEnabled ? fn() : fallback)
 
 // Newest challenge issued to an eligible account (the one reviewers can actually complete).
 const eligibleChallenge = () => [...getState().challenges].filter((c) => c.code).sort((a, b) => b.issuedAt - a.issuedAt)[0]

@@ -17,12 +17,12 @@ import Login from './pages/auth/Login'
 import ForgotPassword from './pages/auth/ForgotPassword'
 import SetPassword from './pages/auth/SetPassword'
 import IosThemeDiagnostic from './components/prototype/IosThemeDiagnostic'
+import { prototypeToolsEnabled } from './auth/prototypeAuth'
 import { signOut, signOutForDemoReset, takeSignOutNotice, useSession } from './auth/session'
 import { projects as seedProjects, deletedProjects as seedDeletedProjects } from './data'
 
 // Excluded from production builds unless VITE_ENABLE_PROTOTYPE_TOOLS=true is set.
-const showPrototypeTools = import.meta.env.DEV || import.meta.env.VITE_ENABLE_PROTOTYPE_TOOLS === 'true'
-const PrototypeTools = showPrototypeTools ? lazy(() => import('./components/prototype/PrototypeTools')) : null
+const PrototypeTools = prototypeToolsEnabled ? lazy(() => import('./components/prototype/PrototypeTools')) : null
 
 export default function App() {
   const [dark, setDark] = useTheme()
