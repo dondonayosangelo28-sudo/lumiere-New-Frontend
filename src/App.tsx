@@ -20,8 +20,9 @@ import IosThemeDiagnostic from './components/prototype/IosThemeDiagnostic'
 import { signOut, signOutForDemoReset, takeSignOutNotice, useSession } from './auth/session'
 import { projects as seedProjects, deletedProjects as seedDeletedProjects } from './data'
 
-// Excluded from production builds: the import is only reachable when DEV is true.
-const PrototypeTools = import.meta.env.DEV ? lazy(() => import('./components/prototype/PrototypeTools')) : null
+// Excluded from production builds unless VITE_ENABLE_PROTOTYPE_TOOLS=true is set.
+const showPrototypeTools = import.meta.env.DEV || import.meta.env.VITE_ENABLE_PROTOTYPE_TOOLS === 'true'
+const PrototypeTools = showPrototypeTools ? lazy(() => import('./components/prototype/PrototypeTools')) : null
 
 export default function App() {
   const [dark, setDark] = useTheme()
