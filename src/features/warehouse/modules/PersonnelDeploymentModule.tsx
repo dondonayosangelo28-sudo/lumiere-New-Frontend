@@ -280,13 +280,19 @@ export default function PersonnelDeploymentModule({
         ?.deadlineDate ?? computedDeadline)
       : computedDeadline
 
-    const initialStart = isConfirmed
-      ? (savedStart ?? tomorrowKey)
-      : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
-        ? savedStart
+    const twoWeekStart = shiftManilaDateKey(savedDeadline, -14)
+    const defaultStart =
+      twoWeekStart >= tomorrowKey
+        ? twoWeekStart
         : tomorrowKey <= savedDeadline
           ? tomorrowKey
           : savedDeadline
+
+    const initialStart = isConfirmed
+      ? (savedStart ?? defaultStart)
+      : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
+        ? savedStart
+        : defaultStart
 
     setStartDate(initialStart <= savedDeadline ? initialStart : savedDeadline)
     setDeadlineDate(savedDeadline)

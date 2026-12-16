@@ -763,10 +763,17 @@ function buildInitialOperationsStore(): OperationsStoreState {
     return { eventAssignments, eventSchedules }
   }
 
+  const shiftManilaDate = (dateKey: string, deltaDays: number): string => {
+    const [y, m, d] = dateKey.split("-").map(Number)
+    const utc = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0))
+    return utc.toISOString().slice(0, 10)
+  }
+
   const makeFabJob = (params: {
     id: string
     eventId: string
     eventTitle: string
+    eventDateKey: string
     spec: CustomFabricationSpec
     leadEmail: string
     crewEmails: string[]
@@ -774,6 +781,8 @@ function buildInitialOperationsStore(): OperationsStoreState {
     endDateTime: string
     createdAt: string
   }): FabricationJob => {
+    const prodDeadlineDate = shiftManilaDate(params.eventDateKey, -2)
+    const prodStartDate = shiftManilaDate(prodDeadlineDate, -14)
     const schedule = validateAndComputeShiftSchedule({
       startDateTime: params.startDateTime,
       endDateTime: params.endDateTime,
@@ -790,6 +799,15 @@ function buildInitialOperationsStore(): OperationsStoreState {
       customItemId: params.spec.id,
       spec: params.spec,
       status: "In Production",
+      productionWindow: {
+        startDate: prodStartDate,
+        deadlineDate: prodDeadlineDate,
+        availableProductionDays: 15,
+        confirmed: true,
+        confirmedAt: params.createdAt,
+        confirmedByEmail: "warehouseops@demo.com",
+        confirmedByName: "Warehouse Operations Manager",
+      },
       assignedCrewEmails: params.crewEmails,
       participantEmails: params.crewEmails,
       assignmentMode: "group",
@@ -951,6 +969,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     id: "fab-angelo-22",
     eventId: "evt-angelo-22",
     eventTitle: "22nd Birthday Angelo Dondonayos",
+    eventDateKey: "2026-12-18",
     spec: specAngelo,
     leadEmail: "crew4@demo.com",
     crewEmails: ["crew4@demo.com", "crew1@demo.com", "crew3@demo.com"],
@@ -1071,6 +1090,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     id: "fab-silky-23",
     eventId: "evt-silky-23",
     eventTitle: "23rd Birthday Silky Francisco",
+    eventDateKey: "2027-02-11",
     spec: specSilky,
     leadEmail: "crew6@demo.com",
     crewEmails: ["crew6@demo.com", "crew7@demo.com"],
@@ -1191,6 +1211,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     id: "fab-shunrenn-22",
     eventId: "evt-shunrenn-22",
     eventTitle: "22nd Birthday Shunrenn Locaylocay",
+    eventDateKey: "2027-02-13",
     spec: specShunrenn,
     leadEmail: "crew4@demo.com",
     crewEmails: ["crew4@demo.com", "crew7@demo.com"],
@@ -1311,6 +1332,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     id: "fab-alexia-23",
     eventId: "evt-alexia-23",
     eventTitle: "23rd Birthday Alexia Villaverde",
+    eventDateKey: "2027-10-27",
     spec: specAlexia,
     leadEmail: "crew6@demo.com",
     crewEmails: ["crew6@demo.com", "crew1@demo.com", "crew3@demo.com"],

@@ -409,10 +409,7 @@ export function getCrewBookingsForRange(
       extractManilaDateKey(linkedOrder?.startDateTime)
     if (job.productionWindow?.confirmed) {
       const wStart = job.productionWindow.startDate
-      const wEnd =
-        evEnd && evEnd > job.productionWindow.deadlineDate
-          ? evEnd
-          : job.productionWindow.deadlineDate
+      const wEnd = job.productionWindow.deadlineDate
       if (rangesOverlap(wStart, wEnd, rangeStart, rangeEnd)) {
         const emails = new Set([
           ...(job.participantEmails ?? []),
