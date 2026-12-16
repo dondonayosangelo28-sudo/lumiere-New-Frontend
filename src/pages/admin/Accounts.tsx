@@ -3,7 +3,7 @@ import StatCards from '../../components/dashboard/StatCards'
 import { currentSession as summarySession } from '../../auth/session'
 import Dropdown from '../../components/ui/Dropdown'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Ban, CalendarClock, ChevronDown, CircleAlert, CircleCheck, Eye, KeyRound, Loader2, Plus, RefreshCw, RotateCcw, Search, Send, SquarePen, UserCheck, UserX, Users as UsersIcon } from 'lucide-react'
+import { Ban, CalendarClock, Check, ChevronDown, CircleAlert, Eye, KeyRound, Loader2, Plus, RefreshCw, RotateCcw, Search, Send, SquarePen, UserCheck, UserX, Users as UsersIcon } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Badge, Card, PageHeader, cx } from '../../components/ui/ui'
 import Modal from '../../components/overlay/Modal'
@@ -23,6 +23,7 @@ const PER = 10
 const STATUSES: LifecycleStatus[] = ['Active', 'Pending Activation', 'Inactive']
 const fmtDate = (t: number) => new Date(t).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
 const fmtDateTime = (t: number) => new Date(t).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const fmtShortDateTime = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 type ActionKey = 'view' | 'edit' | 'resend' | ConfirmKey
 interface ActionDef { key: ActionKey; label: string; icon: LucideIcon; danger?: boolean; disabled?: string }
@@ -281,14 +282,25 @@ export default function AccountsPage({ actor, onHome, openAccountId, onOpened, d
 
       {!deleted && <CreateDrawer open={creating} onClose={() => setCreating(false)} onCreated={(a) => (setCreated(a), resetFilters())} />}
 
-      <Modal open={!deleted && !!created} onClose={() => setCreated(null)} title="Account created">
+      <Modal open={!deleted && !!created} onClose={() => setCreated(null)} title="Account Created">
         {created && (
           <div>
-            <div role="status" className="flex gap-3 rounded-xl bg-fg/[0.05] p-4">
-              <CircleCheck size={20} className="mt-0.5 shrink-0 text-[#4ade80]" aria-hidden />
+            <div role="status" className="flex items-start gap-3.5 rounded-xl bg-fg/[0.05] p-4">
+              <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full border border-[#34d399]/30 bg-[#34d399]/10 text-[#34d399]" aria-hidden>
+                <Check size={16} strokeWidth={2.5} />
+              </span>
               <div className="min-w-0">
-                <p className="break-words text-[14px]">Account created for <span className="font-semibold">{accountName(created)}</span>. An invitation was sent to <span className="font-semibold">{created.email}</span>.</p>
-                <p className="mt-1 text-[12px] text-muted-foreground">Status: Pending Activation · Role: {created.role} · Invitation expires {getInvitationExpiry(created.id) ? fmtDateTime(getInvitationExpiry(created.id)!) : 'in 24 hours'}</p>
+                <p className="break-words text-[14px]">Invitation sent to <span className="font-semibold">{created.email}</span></p>
+                <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-muted-foreground">
+                  <span>{created.role}</span>
+                  <span aria-hidden>·</span>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="size-1.5 rounded-full bg-amber-400" aria-hidden />
+                    Pending activation
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span className="whitespace-nowrap">Expires {getInvitationExpiry(created.id) ? fmtShortDateTime(getInvitationExpiry(created.id)!) : 'in 24 hours'}</span>
+                </p>
               </div>
             </div>
             <div className="mt-5 flex flex-wrap justify-end gap-2">
