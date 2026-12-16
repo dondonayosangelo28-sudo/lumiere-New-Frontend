@@ -17,7 +17,7 @@ import { FieldError } from "../../event-manager/shared"
 import {
   notifyMutationResult,
   useNotify,
-} from "../../ground-crew/ground-crew-shared"
+} from "../warehouse-shared"
 import {
   createVendor,
   deleteOrArchiveVendor,

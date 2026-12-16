@@ -21,10 +21,18 @@ import {
 } from 'lucide-react'
 import { cx } from '../ui/ui'
 import CommandPalette from './CommandPalette'
+import GroundCrewMobileNav, { isIosMobileDevice } from './GroundCrewMobileNav'
 import { NavigationContext } from './NavigationContext'
 import { adminModules, roleModules } from '../../auth/roleConfig'
 import { accountName, type Account, type Role } from '../../auth/store'
-import { resolveOperationsRoute, setOperationsNavigationContext } from '../../operations/navigation-context'
+import { resolveOperationsRoute, setOperationsNavigationContext, useOperationsNavigationContext } from '../../operations/navigation-context'
+import { useOperationsStore } from '../../operations/store-core'
+import {
+  getGroundCrewWorkspaceData,
+  getNotificationReadSet,
+  saveNotificationReadSet,
+} from '../../features/ground-crew/ground-crew-model'
+import { fmtStamp } from '../../features/event-manager/shared'
 import type { Route } from '../../navigation'
 
 export type { Route }
@@ -99,6 +107,25 @@ function navFor(role: Role): NavGroup[] {
       {
         section: 'Execution',
         items: ['crew-scheduling', 'production', 'verification', 'damage-missing-reports'].map(toNavItem),
+      },
+      account,
+    ]
+  }
+  if (role === 'Ground Crew') {
+    const byKey = new Map(roleModules['Ground Crew'].map((m) => [m.key, m]))
+    const toNavItem = (key: string): NavItem => {
+      const m = byKey.get(key)!
+      return { label: m.label, icon: m.icon, route: `module-${m.key}` as Route }
+    }
+    return [
+      {
+        section: 'Ground Crew',
+        items: [
+          { label: 'Home', icon: Home, route: 'overview' },
+          toNavItem('events'),
+          toNavItem('calendar'),
+          toNavItem('profile'),
+        ],
       },
       account,
     ]
@@ -213,6 +240,8 @@ function Sidebar({ role, route, go, open, onClose, collapsed, onExpand, onLogout
                         else if (item.route) {
                           if (item.route === 'module-dispatch-returns') {
                             setOperationsNavigationContext({ eventId: undefined, subView: undefined }, { merge: false })
+                          } else if (role === 'Ground Crew' && item.route === 'module-events') {
+                            setOperationsNavigationContext({ eventId: undefined, jobId: undefined, groundCrewOperation: 'overview' }, { merge: false })
                           }
                           go(item.route)
                         }
@@ -253,10 +282,10 @@ function Sidebar({ role, route, go, open, onClose, collapsed, onExpand, onLogout
                                   'relative flex h-10 w-full cursor-pointer items-center gap-[11px] rounded-none pl-[13px] pr-2.5 text-[14px] leading-5 outline-none transition-[background-color,color] duration-300 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-fg/30',
                                   isUsersChild
                                     ? cx(
-                                        'before:pointer-events-none before:absolute before:top-1 before:bottom-1 before:-left-[3px] before:w-px before:bg-foreground before:transition-opacity before:duration-300',
-                                        isFlashing ? 'bg-[#f5f5f5] before:opacity-100 dark:bg-fg/[0.07]' : 'bg-transparent before:opacity-0',
-                                        isCurrent || isFlashing ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
-                                      )
+                                      'before:pointer-events-none before:absolute before:top-1 before:bottom-1 before:-left-[3px] before:w-px before:bg-foreground before:transition-opacity before:duration-300',
+                                      isFlashing ? 'bg-[#f5f5f5] before:opacity-100 dark:bg-fg/[0.07]' : 'bg-transparent before:opacity-0',
+                                      isCurrent || isFlashing ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+                                    )
                                     : isCurrent
                                       ? 'font-medium text-foreground before:absolute before:top-1 before:bottom-1 before:-left-[3px] before:w-px before:bg-foreground'
                                       : 'text-muted-foreground hover:text-foreground',
@@ -311,11 +340,62 @@ type AccountNotification = {
 function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, setPalette }: { account: Account; route: Route; dark: boolean; setDark: (v: boolean) => void; onMenu: () => void; go: (r: Route) => void; onLogout: () => void; palette: boolean; setPalette: (v: boolean | ((prev: boolean) => boolean)) => void }) {
   const [menu, setMenu] = useState<null | 'bell' | 'user'>(null)
   const [notes, setNotes] = useState<AccountNotification[]>([])
-  const unread = notes.filter((n) => n.unread).length
+  const opsState = useOperationsStore()
+  const navCtx = useOperationsNavigationContext()
+  const isGroundCrew = account.role === 'Ground Crew'
+  const [gcReadIds, setGcReadIds] = useState<Set<string>>(() =>
+    isGroundCrew ? getNotificationReadSet(account.email) : new Set(),
+  )
+  const gcNotifications = isGroundCrew
+    ? getGroundCrewWorkspaceData(opsState, account.email).notifications
+    : []
+  const unread = isGroundCrew
+    ? gcNotifications.filter((n) => !gcReadIds.has(n.id)).length
+    : notes.filter((n) => n.unread).length
+  const gcMobileTitle = (() => {
+    if (route === 'overview') return 'Home'
+    if (route === 'module-calendar') return 'Calendar'
+    if (route === 'module-profile') return 'Profile'
+    if (route.startsWith('settings')) return 'Settings'
+    const op = navCtx.groundCrewOperation
+    if (op === 'loading') return 'Dispatch Loading'
+    if (op === 'venue-arrival') return 'Venue Arrival'
+    if (op === 'pullout') return 'Post-Event Pull-Out'
+    if (op === 'return-audit') return 'Return Audit'
+    if (op === 'attendance') return 'Attendance'
+    if (op === 'evidence') return 'Production'
+    if (op === 'event' && navCtx.eventId) return 'Event'
+    return 'Events'
+  })()
+  const [gcScrolled, setGcScrolled] = useState(false)
+  useEffect(() => {
+    if (!isGroundCrew) {
+      setGcScrolled(false)
+      return
+    }
+    const update = () => setGcScrolled(window.scrollY > 24)
+    update()
+    window.addEventListener('scroll', update, { passive: true })
+    return () => window.removeEventListener('scroll', update)
+  }, [isGroundCrew, route, navCtx.groundCrewOperation, navCtx.eventId, navCtx.jobId])
   const ref = useClickOutside(() => setMenu(null))
   useCloseOnOverlay((root) => { setMenu(null); if (!root?.querySelector('[data-command-palette]')) setPalette(false) })
   useEffect(() => { setMenu(null) }, [route])
-  useEffect(() => { setNotes([]) }, [account.email])
+  useEffect(() => {
+    setNotes([])
+    setGcReadIds(isGroundCrew ? getNotificationReadSet(account.email) : new Set())
+  }, [account.email, isGroundCrew])
+  const markAllGcRead = () => {
+    const next = new Set(gcNotifications.map((n) => n.id))
+    setGcReadIds(next)
+    saveNotificationReadSet(account.email, next)
+  }
+  const markOneGcRead = (id: string) => {
+    const next = new Set(gcReadIds)
+    next.add(id)
+    setGcReadIds(next)
+    saveNotificationReadSet(account.email, next)
+  }
   const menuBackdrop = useOverlayPresence(menu === 'user', 200)
   const name = accountName(account)
   const ini = initials(name)
@@ -346,6 +426,126 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     buttons[next].focus()
   }
 
+  const bellPopover = menu === 'bell' && (
+    <div onKeyDown={menuKeys} className={cx(pop, 'w-[340px]')}>
+      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+        <span className="text-[14px] font-semibold">
+          Notifications{unread > 0 ? ` (${unread})` : ''}
+        </span>
+        {unread > 0 && (
+          <button
+            onClick={() =>
+              isGroundCrew
+                ? markAllGcRead()
+                : setNotes((ns) => ns.map((n) => ({ ...n, unread: false })))
+            }
+            className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Mark all read
+          </button>
+        )}
+      </div>
+      <ul className="max-h-[340px] divide-y divide-line overflow-y-auto">
+        {isGroundCrew ? (
+          gcNotifications.length === 0 ? (
+            <li className="px-4 py-10 text-center text-[13px] text-muted-foreground">
+              No notifications yet
+            </li>
+          ) : (
+            gcNotifications.map((n) => {
+              const itemUnread = !gcReadIds.has(n.id)
+              const dotClass =
+                n.tone === 'danger'
+                  ? 'bg-danger'
+                  : n.tone === 'warning'
+                    ? 'bg-amber-500'
+                    : n.tone === 'success'
+                      ? 'bg-emerald-500'
+                      : 'bg-sky-500'
+              return (
+                <li
+                  key={n.id}
+                  className={cx(
+                    'group relative flex gap-2.5 px-4 py-3 transition-colors',
+                    itemUnread ? 'bg-chip/60' : 'hover:bg-chip/40',
+                  )}
+                >
+                  <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', dotClass)} />
+                  <div className="min-w-0 flex-1">
+                    <p className="pr-8 text-[13px] font-semibold leading-snug">{n.title}</p>
+                    <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">{n.detail}</p>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        {n.timestamp ? fmtStamp(n.timestamp) : ''}
+                      </span>
+                      {n.actionTarget && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markOneGcRead(n.id)
+                            const op = n.actionTarget!.op
+                            setOperationsNavigationContext(
+                              {
+                                eventId: n.actionTarget!.eventId,
+                                jobId: n.actionTarget!.jobId,
+                                groundCrewOperation: op === 'arrival' ? 'venue-arrival' : op,
+                              },
+                              { merge: false },
+                            )
+                            setMenu(null)
+                            go(n.actionTarget!.route as Route)
+                          }}
+                          className="rounded-md border border-edge bg-elev px-2.5 py-1 text-[11px] font-semibold text-foreground transition-colors hover:bg-fg/10"
+                        >
+                          Open
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {itemUnread && (
+                    <div className="absolute right-3 top-2.5">
+                      <button
+                        aria-label="Mark as read"
+                        onClick={() => markOneGcRead(n.id)}
+                        className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <Check size={11} />
+                      </button>
+                    </div>
+                  )}
+                </li>
+              )
+            })
+          )
+        ) : (
+          <>
+            {notes.map((n) => (
+              <li key={n.id} className={cx('group relative flex gap-2.5 px-4 py-3 transition-colors', n.unread ? 'bg-chip/60' : 'hover:bg-chip/40')}>
+                <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', n.dot)} />
+                <div className="min-w-0 flex-1 pr-12">
+                  <p className="text-[13px] font-semibold leading-snug">{n.title}</p>
+                  <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">{n.body}</p>
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">{n.time}</p>
+                </div>
+                <div className="absolute right-3 top-2.5 flex gap-1">
+                  {n.unread && (
+                    <button aria-label="Mark as read" onClick={() => setNotes((ns) => ns.map((x) => (x.id === n.id ? { ...x, unread: false } : x)))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
+                      <Check size={11} />
+                    </button>
+                  )}
+                  <button aria-label="Dismiss" onClick={() => setNotes((ns) => ns.filter((x) => x.id !== n.id))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
+                    <X size={11} />
+                  </button>
+                </div>
+              </li>
+            ))}
+            {notes.length === 0 && <li className="px-4 py-10 text-center text-[13px] text-muted-foreground">No notifications yet</li>}
+          </>
+        )}
+      </ul>
+    </div>
+  )
+
   return (
     <>
       {/* User menu backdrop (bell opens as a popover without page dimming) */}
@@ -372,107 +572,133 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
           className="pointer-events-none absolute inset-x-0 top-0 bg-bg"
           style={{ height: 'calc(10px + env(safe-area-inset-top))' }}
         />
-        <header className="app-topbar relative z-10 flex h-16 items-center rounded-[14px] border border-edge not-dark:bg-chrome/95 backdrop-blur-xl">
+        <header ref={ref} className="app-topbar relative z-10 flex h-14 lg:h-16 items-center rounded-[14px] border border-edge not-dark:bg-chrome/95 backdrop-blur-xl">
           <div className="pointer-events-none absolute inset-0 rounded-[14px] dark:hidden" style={{ backgroundImage: 'radial-gradient(2800px 900px at 0% 0%, rgba(205,205,205,0.04) 0%, rgba(205,205,205,0) 30%, rgba(0,0,0,0) 70%)' }} />
-          <div className="relative flex w-60 items-center px-3">
-            <button onClick={onMenu} aria-label="Toggle sidebar" className={cx('mr-2 grid size-8 place-items-center rounded-full text-muted-foreground', chip)}>
-              <Menu size={16} />
-            </button>
-            <Logo />
-          </div>
-          <div className="flex-1" />
-          <div ref={ref} className="relative flex items-center gap-4 pr-6">
-            <button onClick={() => setPalette(true)} className={cx('search-control hidden h-8 w-52 items-center justify-between rounded-full px-3 text-[14px] text-muted-foreground md:flex', chip)}>
-              <span className="flex items-center gap-2"><Search size={16} /> Search...</span>
-              <kbd className="rounded-md border border-edge bg-nav px-1.5 py-0.5 font-mono text-[10px] leading-[14px]">Ctrl+K</kbd>
-            </button>
-            <div className="flex items-center gap-3">
-              <button onClick={() => setDark(!dark)} aria-label="Toggle theme" className={cx('grid size-8 place-items-center rounded-full', chip)}>
-                {dark ? <Sun size={16} /> : <Moon size={16} />}
+          {isGroundCrew && (
+            <div className="relative flex w-full items-center gap-2 px-3 lg:hidden">
+              <button
+                type="button"
+                onClick={() => go('overview')}
+                aria-label="Lumière Home"
+                className="grid size-9 shrink-0 place-items-center rounded-xl text-foreground transition-opacity hover:opacity-80"
+              >
+                <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
+                  <polygon
+                    points="12.0,0.0 12.8,10.2 15.7,8.3 13.8,11.2 24.0,12.0 13.8,12.8 15.7,15.7 12.8,13.8 12.0,24.0 11.2,13.8 8.3,15.7 10.2,12.8 0.0,12.0 10.2,11.2 8.3,8.3 11.2,10.2"
+                    fill="currentColor"
+                  />
+                </svg>
               </button>
-              <div className="relative">
-                <button onClick={() => toggle('bell')} aria-label="Notifications" aria-expanded={menu === 'bell'} className={cx('relative grid size-8 place-items-center rounded-full', chip)}>
-                  <Bell size={16} />
-                  {unread > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-[#f87171] text-[12px] leading-4 text-white">{unread}</span>}
-                </button>
-                {menu === 'bell' && (
-                  <div onKeyDown={menuKeys} className={cx(pop, 'w-[320px]')}>
-                    <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-                      <span className="text-[14px] font-semibold">Notifications</span>
-                      {unread > 0 && (
-                        <button onClick={() => setNotes((ns) => ns.map((n) => ({ ...n, unread: false })))} className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground">Mark all read</button>
-                      )}
-                    </div>
-                    <ul className="max-h-[300px] divide-y divide-line overflow-y-auto">
-                      {notes.map((n) => (
-                        <li key={n.id} className={cx('group relative flex gap-2.5 px-4 py-3 transition-colors', n.unread ? 'bg-chip/60' : 'hover:bg-chip/40')}>
-                          <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', n.dot)} />
-                          <div className="min-w-0 flex-1 pr-12">
-                            <p className="text-[13px] font-semibold leading-snug">{n.title}</p>
-                            <p className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">{n.body}</p>
-                            <p className="mt-1.5 text-[11px] text-muted-foreground">{n.time}</p>
-                          </div>
-                          <div className="absolute right-3 top-2.5 flex gap-1">
-                            {n.unread && (
-                              <button aria-label="Mark as read" onClick={() => setNotes((ns) => ns.map((x) => (x.id === n.id ? { ...x, unread: false } : x)))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
-                                <Check size={11} />
-                              </button>
-                            )}
-                            <button aria-label="Dismiss" onClick={() => setNotes((ns) => ns.filter((x) => x.id !== n.id))} className="grid size-5 place-items-center rounded-full bg-elev text-muted-foreground transition-colors hover:text-foreground">
-                              <X size={11} />
-                            </button>
-                          </div>
-                        </li>
-                      ))}
-                      {notes.length === 0 && <li className="px-4 py-10 text-center text-[13px] text-muted-foreground">No notifications yet</li>}
-                    </ul>
-                  </div>
-                )}
+              <div className="relative flex h-9 min-w-0 flex-1 items-center">
+                <span
+                  aria-hidden={gcScrolled}
+                  className={cx(
+                    'pointer-events-none absolute inset-0 flex items-center justify-center truncate px-2 text-center text-[15px] font-semibold tracking-tight text-foreground transition-opacity duration-150 motion-reduce:transition-none',
+                    gcScrolled ? 'opacity-0' : 'opacity-100',
+                  )}
+                >
+                  {gcMobileTitle}
+                </span>
+                <div
+                  aria-hidden={!gcScrolled}
+                  className={cx(
+                    'flex min-w-0 items-center gap-1.5 pl-0.5 text-[13px] transition-opacity duration-150 motion-reduce:transition-none',
+                    gcScrolled ? 'opacity-100' : 'pointer-events-none opacity-0',
+                  )}
+                >
+                  <span className="shrink-0 text-muted-foreground">Ground Crew</span>
+                  <ChevronRight size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate font-semibold text-foreground">{gcMobileTitle}</span>
+                </div>
               </div>
-              <div className="relative">
-                <button onClick={() => toggle('user')} aria-expanded={menu === 'user'} aria-haspopup="menu" className={cx('flex h-8 items-center gap-2 rounded-full pl-1 pr-2', chip)}>
-                  <span className="grid size-6 place-items-center rounded-full border-2 border-edge bg-[#3c3d41] text-[10px] text-white" aria-hidden>{ini}</span>
-                  <span className="hidden max-w-[160px] truncate text-[14px] font-semibold sm:inline">{account.firstName}</span>
-                  <span className="sr-only">Account menu for {name}</span>
-                  <ChevronDown size={16} className={cx('text-muted-foreground transition-transform duration-200', menu === 'user' && 'rotate-180')} />
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggle('bell')}
+                  aria-label="Notifications"
+                  aria-expanded={menu === 'bell'}
+                  className={cx('relative grid size-9 place-items-center rounded-xl', chip)}
+                >
+                  <Bell size={17} />
+                  {unread > 0 && (
+                    <span className="absolute -right-1 -top-1 grid min-w-4 h-4 px-1 place-items-center rounded-full bg-[#f87171] text-[10px] font-semibold leading-none text-white">
+                      {unread}
+                    </span>
+                  )}
                 </button>
-                {menu === 'user' && (
-                  <div
-                    onKeyDown={menuKeys}
-                    className={cx(
-                      'absolute right-0 top-[calc(100%+8px)] z-[100] w-64 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-88px)] overflow-y-auto overscroll-contain rounded-xl border text-foreground animate-pop [&_button]:outline-none [&_button:focus-visible]:bg-fg/10 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-fg/30 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60',
-                      dark
-                        ? 'border-white/[0.08] bg-[#191919] shadow-[0_16px_40px_-4px_rgba(0,0,0,0.55)]'
-                        : 'border-black/[0.08] bg-[#fcfcfd] shadow-[0_10px_28px_-4px_rgba(0,0,0,0.08),0_2px_8px_-2px_rgba(0,0,0,0.04)]',
-                    )}
-                  >
-                    <div className={cx('flex items-center gap-3 border-b px-4 py-3', dark ? 'border-white/[0.06]' : 'border-black/[0.06]')}>
-                      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#3c3d41] text-[13px] font-semibold text-white" aria-hidden>{ini}</span>
-                      <div className="min-w-0">
-                        <p className="truncate text-[15px] font-semibold leading-tight">{name}</p>
-                        <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{account.email}</p>
-                        <p className="mt-1 inline-flex rounded-full border border-edge px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">{account.role}</p>
+                {bellPopover}
+              </div>
+            </div>
+          )}
+          <div className={cx('relative w-full items-center', isGroundCrew ? 'hidden lg:flex' : 'flex')}>
+            <div className="relative flex w-60 items-center px-3">
+              <button onClick={onMenu} aria-label="Toggle sidebar" className={cx('mr-2 grid size-8 place-items-center rounded-full text-muted-foreground', chip)}>
+                <Menu size={16} />
+              </button>
+              <Logo />
+            </div>
+            <div className="flex-1" />
+            <div className="relative flex items-center gap-4 pr-6">
+              <button onClick={() => setPalette(true)} className={cx('search-control hidden h-8 w-52 items-center justify-between rounded-full px-3 text-[14px] text-muted-foreground md:flex', chip)}>
+                <span className="flex items-center gap-2"><Search size={16} /> Search...</span>
+                <kbd className="rounded-md border border-edge bg-nav px-1.5 py-0.5 font-mono text-[10px] leading-[14px]">Ctrl+K</kbd>
+              </button>
+              <div className="flex items-center gap-3">
+                <button onClick={() => setDark(!dark)} aria-label="Toggle theme" className={cx('grid size-8 place-items-center rounded-full', chip)}>
+                  {dark ? <Sun size={16} /> : <Moon size={16} />}
+                </button>
+                <div className="relative">
+                  <button onClick={() => toggle('bell')} aria-label="Notifications" aria-expanded={menu === 'bell'} className={cx('relative grid size-8 place-items-center rounded-full', chip)}>
+                    <Bell size={16} />
+                    {unread > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-[#f87171] text-[12px] leading-4 text-white">{unread}</span>}
+                  </button>
+                  {bellPopover}
+                </div>
+                <div className="relative">
+                  <button onClick={() => toggle('user')} aria-expanded={menu === 'user'} aria-haspopup="menu" className={cx('flex h-8 items-center gap-2 rounded-full pl-1 pr-2', chip)}>
+                    <span className="grid size-6 place-items-center rounded-full border-2 border-edge bg-[#3c3d41] text-[10px] text-white" aria-hidden>{ini}</span>
+                    <span className="hidden max-w-[160px] truncate text-[14px] font-semibold sm:inline">{account.firstName}</span>
+                    <span className="sr-only">Account menu for {name}</span>
+                    <ChevronDown size={16} className={cx('text-muted-foreground transition-transform duration-200', menu === 'user' && 'rotate-180')} />
+                  </button>
+                  {menu === 'user' && (
+                    <div
+                      onKeyDown={menuKeys}
+                      className={cx(
+                        'absolute right-0 top-[calc(100%+8px)] z-[100] w-64 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-88px)] overflow-y-auto overscroll-contain rounded-xl border text-foreground animate-pop [&_button]:outline-none [&_button:focus-visible]:bg-fg/10 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-fg/30 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60',
+                        dark
+                          ? 'border-white/[0.08] bg-[#191919] shadow-[0_16px_40px_-4px_rgba(0,0,0,0.55)]'
+                          : 'border-black/[0.08] bg-[#fcfcfd] shadow-[0_10px_28px_-4px_rgba(0,0,0,0.08),0_2px_8px_-2px_rgba(0,0,0,0.04)]',
+                      )}
+                    >
+                      <div className={cx('flex items-center gap-3 border-b px-4 py-3', dark ? 'border-white/[0.06]' : 'border-black/[0.06]')}>
+                        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#3c3d41] text-[13px] font-semibold text-white" aria-hidden>{ini}</span>
+                        <div className="min-w-0">
+                          <p className="truncate text-[15px] font-semibold leading-tight">{name}</p>
+                          <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{account.email}</p>
+                          <p className="mt-1 inline-flex rounded-full border border-edge px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">{account.role}</p>
+                        </div>
+                      </div>
+                      <div className="py-1.5">
+                        {(
+                          [
+                            ['Profile', UserRound, 'settings-profile'],
+                            ['Settings', Settings, 'settings-app'],
+                          ] as const
+                        ).map(([l, Icon, r]) => (
+                          <button key={l} onClick={() => (go(r), setMenu(null))} className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-[14px] transition-colors hover:bg-chip">
+                            <Icon size={14} /> {l}
+                          </button>
+                        ))}
+                      </div>
+                      <div className={cx('border-t py-1.5', dark ? 'border-white/[0.06]' : 'border-black/[0.06]')}>
+                        <button onClick={() => (setMenu(null), onLogout())} className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-[14px] text-[#f87171] transition-colors hover:bg-chip">
+                          <LogOut size={14} /> Logout
+                        </button>
                       </div>
                     </div>
-                    <div className="py-1.5">
-                      {(
-                        [
-                          ['Profile', UserRound, 'settings-profile'],
-                          ['Settings', Settings, 'settings-app'],
-                        ] as const
-                      ).map(([l, Icon, r]) => (
-                        <button key={l} onClick={() => (go(r), setMenu(null))} className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-[14px] transition-colors hover:bg-chip">
-                          <Icon size={14} /> {l}
-                        </button>
-                      ))}
-                    </div>
-                    <div className={cx('border-t py-1.5', dark ? 'border-white/[0.06]' : 'border-black/[0.06]')}>
-                      <button onClick={() => (setMenu(null), onLogout())} className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-[14px] text-[#f87171] transition-colors hover:bg-chip">
-                        <LogOut size={14} /> Logout
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -587,10 +813,24 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
               />
             </div>
             <div className="shell-content-height flex min-w-0 flex-1 flex-col">
-              <main key={route} className="shell-main-enter w-full flex-1 pt-[14px]">
+              <main
+                key={route}
+                className={cx(
+                  'shell-main-enter w-full flex-1 pt-[14px]',
+                  account.role === 'Ground Crew' &&
+                  (isIosMobileDevice()
+                    ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+                    : 'pb-20 lg:pb-0'),
+                )}
+              >
                 {children}
               </main>
-              <footer className="mt-4 flex items-center justify-between rounded-xl border border-edge bg-nav px-5 py-3 text-[12px] text-muted-foreground">
+              <footer
+                className={cx(
+                  'mt-4 items-center justify-between rounded-xl border border-edge bg-nav px-5 py-3 text-[12px] text-muted-foreground',
+                  account.role === 'Ground Crew' ? 'hidden lg:flex' : 'flex',
+                )}
+              >
                 <span>© 2026</span>
                 <span>
                   by <span className="font-bold text-foreground">Lumière</span>
@@ -598,6 +838,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
               </footer>
             </div>
           </div>
+          {account.role === 'Ground Crew' && <GroundCrewMobileNav route={route} go={go} />}
         </div>
       </NavigationContext.Provider>
     </ShellContext.Provider>

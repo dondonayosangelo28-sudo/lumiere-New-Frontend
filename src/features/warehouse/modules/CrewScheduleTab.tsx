@@ -1091,7 +1091,7 @@ export default function CrewScheduleTab({
                               </p>
                               <p className="font-medium text-foreground">
                                 {log.enteredByManager
-                                  ? `Warehouse manager (${log.enteredByName || log.submittedByName})`
+                                  ? log.enteredByName || log.submittedByName
                                   : log.submittedByName || log.crewName}
                               </p>
                             </div>

@@ -496,7 +496,9 @@ const prepRes = store.prepareStockManifest(warehouseActor, evt.eventId)
 assert.equal(prepRes.ok, true, "Manifest preparation should succeed")
 state = store.readOperationsStore()
 const manifestLines = store.getEventManifestLines(state, evt.eventId)
-const firstLine = manifestLines.find((l) => l.plannedQty > 0)
+const firstLine =
+  manifestLines.find((l) => l.plannedQty >= 2) ??
+  manifestLines.find((l) => l.plannedQty > 0)
 assert.ok(firstLine, "Event must have an allocated manifest line")
 
 // Load all lines fully for outbound
@@ -617,11 +619,12 @@ assert.equal(blockedUncountedChecklist.ok, false, "Uncounted item must block che
 assert.equal(store.readOperationsStore().orderRequests.find((o) => o.eventId === evt.eventId).warehouseClosed ?? false, false)
 
 // Record finalized count below outbound quantity on firstLine (valid finalized count)
+const returnFirstLine = returnManifest.find((l) => l.sourceId === firstLine.sourceId) ?? firstLine
 assert.equal(
   store.updateManifestReturnedQuantity(
     evt.eventId,
     firstLine.sourceId,
-    Math.max(0, firstLine.loadedQty - 1),
+    Math.max(0, returnFirstLine.loadedQty - 1),
   ).ok,
   true,
 )

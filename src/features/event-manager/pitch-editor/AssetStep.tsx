@@ -933,14 +933,33 @@ export function AssetStep({
           </p>
         </div>
       </aside>
-      <Modal open={!!requestPrompt} onClose={() => setRequestPrompt(null)} title="Request replenishment" compact>
-        <p className="text-sm text-muted-foreground">
-          {requestPrompt && assets.find((a) => a.id === requestPrompt.id)?.name}:{" "}
-          {requestPrompt?.shortage
-            ? `${requestPrompt.quantity} requested (${requestPrompt.available} available, short by ${requestPrompt.shortage}).`
-            : `${requestPrompt?.quantity} requested, leaving ${requestPrompt ? requestPrompt.available - requestPrompt.quantity : 0} available (at or below the configured threshold of ${requestPrompt ? stockThreshold(assets.find((a) => a.id === requestPrompt.id)?.stock ?? 0) : 0} pieces).`}{" "}
-          Confirming saves a replenishment request linked to this event and asset for Warehouse Ops → Replenishment. Available stock does not increase.
-        </p>
+      <Modal open={!!requestPrompt} onClose={() => setRequestPrompt(null)} title="Request Replenishment" compact>
+        {requestPrompt && (() => {
+          const asset = assets.find((a) => a.id === requestPrompt.id)
+          const remaining = Math.max(0, requestPrompt.available - requestPrompt.quantity)
+          return (
+            <div>
+              <div className="rounded-xl border border-line bg-fg/[0.02] px-4 py-3.5">
+                <p className="text-sm font-semibold text-foreground">{asset?.name ?? "Selected asset"}</p>
+                <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
+                  <span>{requestPrompt.quantity} requested</span>
+                  <span aria-hidden>·</span>
+                  <span>{requestPrompt.available} available</span>
+                  <span aria-hidden>·</span>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-amber-400">
+                    <span className="size-1.5 rounded-full bg-amber-400" aria-hidden />
+                    {requestPrompt.shortage > 0
+                      ? `short ${requestPrompt.shortage}`
+                      : `${remaining} left (≤ ${stockThreshold(asset?.stock ?? 0)})`}
+                  </span>
+                </p>
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Creates a linked request for Warehouse Operations. Available stock stays the same.
+              </p>
+            </div>
+          )
+        })()}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button type="button" variant="outline" onClick={() => { setRequestPrompt(null); requestAnimationFrame(() => setLocalPickerRequest((n) => n + 1)) }}>Choose alternatives</Button>
           <Button type="button" onClick={() => { if (!requestPrompt) return; setQty(requestPrompt.id, requestPrompt.quantity, true); setRequestPrompt(null) }}>Confirm request</Button>

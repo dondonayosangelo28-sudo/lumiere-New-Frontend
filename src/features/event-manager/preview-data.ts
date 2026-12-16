@@ -1,5 +1,6 @@
 import * as opsStore from '../../operations/store';
 import { recordWorkflowAudit } from '../../auth/crossRoleAudit';
+import { hasEventEnded } from './shared';
 import { isVenueLocation, type VenueLocation } from '../../operations/venue-location';
 import { validateBudget } from './pitch-editor/budget';
 import { assets, themes, type Availability, type Brief, type Project } from './model';
@@ -20,130 +21,263 @@ const day = 86_400_000;
 const storageKey = (user: StudioUser) => `${namespace}:${user.email.trim().toLowerCase()}`;
 
 function buildSeedRecords(user: StudioUser): Record[] {
-  const celesteProject: Project = {
-    id: 'evt-celeste-marcos',
-    status: 'approved',
-    revision: 3,
-    processedBy: user.name || 'Event Manager',
-    createdAt: '2026-04-10T10:00:00.000Z',
-    updatedAt: '2026-04-12T18:10:00.000Z',
-    approvedAt: '2026-04-12T18:10:00.000Z',
-    approvalNote: 'Approved by Celeste Villanueva after live presentation; reserve arch, crystal chandeliers, and chairs.',
-    brief: {
-      title: 'Celeste & Marcos Garden Reception',
-      client: 'Celeste Villanueva',
-      clientEmail: 'celeste.villanueva@velvetatelier.ph',
-      start: '2026-04-25T16:00',
-      end: '2026-04-25T23:00',
-      pax: 180,
-      venue: 'The Glasshouse at Fernbrook, Alabang',
-      theme: 'Garden romance',
-      estimatedBudget: 680000,
-      notes: 'Outdoor-to-glasshouse transition reception; custom monogram plinth pair at ceremony arch entrance.',
-      pins: [
-        { id: 'pin-celeste-1', title: 'Garden romance', image: '/event-manager-images/garden.jpg', x: 5, y: 5, width: 300, rotation: -2 },
-        { id: 'pin-celeste-2', title: 'Pink rose bouquet', image: '/event-manager-images/cutouts/evtast-0001.webp', x: 45, y: 12, width: 180, rotation: 1 },
-      ],
-      requirements: [
-        { assetId: 'evtast-0001', quantity: 12, manualQuantity: 12, boardQuantity: 1 },
-        { assetId: 'evtast-0010', quantity: 24, manualQuantity: 24, boardQuantity: 0 },
-        { assetId: 'evtast-0018', quantity: 1, manualQuantity: 1, boardQuantity: 0 },
-      ],
-      customItems: [
-        {
-          id: 'cust-celeste-monogram-arch',
-          name: 'Bespoke Brass & Travertine Monogram Plinth Pair',
-          quantity: 2,
-          dimensions: '2.4m H × 0.9m W × 0.6m D',
-          materials: 'Brushed brass framing, honed travertine panels, weighted steel baseplate',
-          colors: 'Warm Champagne Gold (#C8A96A) & Ivory Travertine (#F3EFE6)',
-          finish: 'Satin matte lacquer with weather-sealed seams',
-          instructions: 'Weld internal steel baseplate for wind stability at Glasshouse Lawn. Mount laser-cut C&M monogram at 1.65m eye level and conceal warm LED uplight channel in base.',
-          referenceImages: ['/event-manager-images/garden.jpg'],
-        },
-      ],
-      rentals: [
-        {
-          id: 'rnt-celeste-1',
-          entryType: 'supplier',
-          vendorId: 'sample-lighting',
-          name: 'Sinag Stage Lighting',
-          vendorName: 'Sinag Stage Lighting',
-          supplierType: 'Lighting supplier',
-          itemName: 'Low-profile aluminum box truss & warm architectural wash package (12m span)',
-          directToVenue: true,
-          note: 'Confirm low-profile chain hoist clearance with Fernbrook engineering before load-in.',
-          snapshot: {
-            itemName: 'Low-profile aluminum box truss & warm architectural wash package (12m span)',
-            vendorCompany: 'Sinag Stage Lighting',
-            supplierType: 'Lighting supplier',
-          },
-          quantity: 4,
-          optional: true,
-          selected: false,
-        },
-      ],
-    },
-  };
+  const actor = user.name || 'Event Manager';
 
-  const solsticeProject: Project = {
-    id: 'evt-solstice-gala',
-    status: 'ready',
+  const angeloProject: Project = {
+    id: 'evt-angelo-22',
+    status: 'approved',
     revision: 2,
-    processedBy: user.name || 'Event Manager',
-    createdAt: '2026-04-14T09:00:00.000Z',
-    updatedAt: '2026-04-14T15:30:00.000Z',
+    processedBy: actor,
+    createdAt: '2026-12-01T02:00:00.000Z',
+    updatedAt: '2026-12-03T08:00:00.000Z',
+    approvedAt: '2026-12-03T08:00:00.000Z',
+    approvalNote: 'Approved for Midnight Blue 22nd birthday celebration; stock vases, LED candles, AV wall/sound rental, and backlit 22 backdrop confirmed.',
     brief: {
-      title: 'Solstice Brand Launch & Gala',
-      client: 'Aurelia Meridian Group',
-      clientEmail: 'events@aureliameridian.ph',
-      start: '2026-05-09T18:00',
-      end: '2026-05-09T23:30',
-      pax: 240,
-      venue: 'Metropolitan Pavilion, BGC',
-      theme: 'Beautifully on brand',
-      estimatedBudget: 920000,
-      notes: 'Ready for client approval. Includes stock vessels & florals, custom illuminated sculptural podium, and direct-to-venue AV LED wall rental.',
+      title: '22nd Birthday Angelo Dondonayos',
+      client: 'Angelo Dondonayos',
+      clientEmail: 'angelo.dondonayos@example.ph',
+      start: '2026-12-18T18:00',
+      end: '2026-12-18T23:30',
+      pax: 100,
+      venue: 'Metro Manila function hall',
+      theme: 'Midnight Blue',
+      estimatedBudget: 320000,
+      notes: 'Midnight Blue lounge layout for 100 guests. 12 glass vases and 24 LED candles on cocktail and VIP tables; backlit 22 backdrop centered behind main stage.',
       pins: [
-        { id: 'pin-solstice-1', title: 'Beautifully on brand', image: '/event-manager-images/corporate.jpg', x: 6, y: 6, width: 300, rotation: -1 },
-        { id: 'pin-solstice-2', title: 'Gold eucalyptus spray', image: '/event-manager-images/cutouts/evtast-0013.webp', x: 48, y: 14, width: 180, rotation: 2 },
+        { id: 'pin-angelo-1', title: 'Midnight Blue', image: '/event-manager-images/newyear.jpg', x: 5, y: 5, width: 300, rotation: -1 },
+        { id: 'pin-angelo-2', title: 'Clear glass vase', image: '/event-manager-images/cutouts/evtast-0016.webp', x: 46, y: 12, width: 180, rotation: 1 },
       ],
       requirements: [
-        { assetId: 'evtast-0013', quantity: 18, manualQuantity: 18, boardQuantity: 1 },
-        { assetId: 'evtast-0019', quantity: 30, manualQuantity: 30, boardQuantity: 0 },
+        { assetId: 'evtast-0016', quantity: 12, manualQuantity: 12, boardQuantity: 1 },
+        { assetId: 'evtast-0019', quantity: 24, manualQuantity: 24, boardQuantity: 0 },
       ],
       customItems: [
         {
-          id: 'cust-solstice-podium',
-          name: 'Sculptural Fluted Ash & Brushed Bronze Keynote Podium',
+          id: 'cust-angelo-backdrop',
+          name: 'Backlit 22 backdrop',
           quantity: 1,
-          dimensions: '1.25m H × 0.85m W × 0.55m D',
-          materials: 'Kiln-dried fluted ash wood, brushed bronze inlay trim, concealed cable conduit',
-          colors: 'Smoked Walnut (#4A3B31) & Brushed Bronze (#A88456)',
-          finish: 'Low-glare studio polyurethane finish for stage lighting',
-          instructions: 'Route dual XLR and HDMI pass-through channels inside central column; recess laser-etched Aurelia crest on front fascia.',
-          referenceImages: ['/event-manager-images/corporate.jpg'],
+          dimensions: '2.4m H × 3.2m W × 0.45m D',
+          materials: 'CNC-routed matte midnight-blue acrylic face, powder-coated steel truss frame, 24V warm-cool LED strip array',
+          colors: 'Midnight Blue (#102542) & Cool Silver Glow (#E2E8F0)',
+          finish: 'Satin anti-glare architectural paint with diffused acrylic edge halo',
+          instructions: 'Recess 24V power supply in weighted rear plinth; test dimmer controller and stage-anchor ballast prior to dispatch.',
+          referenceImages: ['/event-manager-images/newyear.jpg'],
         },
       ],
       rentals: [
         {
-          id: 'rnt-solstice-1',
+          id: 'rnt-angelo-1',
           entryType: 'supplier',
           vendorId: 'sample-av',
           name: 'Hiraya Audiovisual',
           vendorName: 'Hiraya Audiovisual',
           supplierType: 'AV supplier',
-          itemName: 'Curved P2.6 Fine-Pitch LED Wall (8m × 3.5m) with redundant processor',
+          itemName: 'LED wall and sound system',
           directToVenue: true,
-          note: 'Direct-to-venue delivery to Metropolitan Pavilion Loading Dock C at 08:00 AM.',
+          note: '4m × 2.5m P2.6 LED wall with dual line-array speakers and wireless mics; load-in at 10:00 AM.',
           snapshot: {
-            itemName: 'Curved P2.6 Fine-Pitch LED Wall (8m × 3.5m) with redundant processor',
+            itemName: 'LED wall and sound system',
             vendorCompany: 'Hiraya Audiovisual',
             supplierType: 'AV supplier',
           },
+          quantity: 1,
+          optional: false,
+          selected: true,
+        },
+      ],
+    },
+  };
+
+  const silkyProject: Project = {
+    id: 'evt-silky-23',
+    status: 'approved',
+    revision: 2,
+    processedBy: actor,
+    createdAt: '2026-12-02T03:00:00.000Z',
+    updatedAt: '2026-12-04T09:15:00.000Z',
+    approvedAt: '2026-12-04T09:15:00.000Z',
+    approvalNote: 'Approved for Blush Garden 23rd birthday at Alabang garden pavilion; floral arch, canopy lighting, and table florals locked.',
+    brief: {
+      title: '23rd Birthday Silky Francisco',
+      client: 'Silky Francisco',
+      clientEmail: 'silky.francisco@example.ph',
+      start: '2027-02-11T16:30',
+      end: '2027-02-11T22:00',
+      pax: 80,
+      venue: 'Alabang garden pavilion',
+      theme: 'Blush Garden',
+      estimatedBudget: 285000,
+      notes: 'Blush Garden twilight dinner for 80 guests. 10 floral centerpieces and 16 lanterns along the pavilion tables; floral welcome arch at garden entry.',
+      pins: [
+        { id: 'pin-silky-1', title: 'Blush Garden', image: '/event-manager-images/garden.jpg', x: 6, y: 6, width: 300, rotation: -2 },
+        { id: 'pin-silky-2', title: 'Pink rose bouquet', image: '/event-manager-images/cutouts/evtast-0001.webp', x: 48, y: 12, width: 180, rotation: 2 },
+      ],
+      requirements: [
+        { assetId: 'evtast-0001', quantity: 10, manualQuantity: 10, boardQuantity: 1 },
+        { assetId: 'evtast-0022', quantity: 16, manualQuantity: 16, boardQuantity: 0 },
+      ],
+      customItems: [
+        {
+          id: 'cust-silky-arch',
+          name: 'Floral welcome arch',
+          quantity: 1,
+          dimensions: '2.6m H × 2.2m W × 0.5m D',
+          materials: 'Powder-coated champagne aluminum arch frame, high-density floral foam cages, silk-and-fresh blush florals',
+          colors: 'Blush Rose (#E8B4B8), Cream (#FAF3E8) & Sage (#7D8E74)',
+          finish: 'Satin champagne frame with concealed greenery ties',
+          instructions: 'Assemble two-piece arch with weighted lawn baseplates; hydrate floral foam 4 hours before venue load-in.',
+          referenceImages: ['/event-manager-images/garden.jpg'],
+        },
+      ],
+      rentals: [
+        {
+          id: 'rnt-silky-1',
+          entryType: 'supplier',
+          vendorId: 'sample-lighting',
+          name: 'Sinag Stage Lighting',
+          vendorName: 'Sinag Stage Lighting',
+          supplierType: 'Lighting supplier',
+          itemName: 'Clear canopy and festoon lights',
+          directToVenue: true,
+          note: '12m × 10m clear-span canopy with warm 2700K festoon string lighting rigged overhead.',
+          snapshot: {
+            itemName: 'Clear canopy and festoon lights',
+            vendorCompany: 'Sinag Stage Lighting',
+            supplierType: 'Lighting supplier',
+          },
+          quantity: 1,
+          optional: false,
+          selected: true,
+        },
+      ],
+    },
+  };
+
+  const shunrennProject: Project = {
+    id: 'evt-shunrenn-22',
+    status: 'approved',
+    revision: 2,
+    processedBy: actor,
+    createdAt: '2026-12-03T04:00:00.000Z',
+    updatedAt: '2026-12-05T10:30:00.000Z',
+    approvedAt: '2026-12-05T10:30:00.000Z',
+    approvalNote: 'Approved for Retro Arcade 22nd birthday at Quezon City events loft; cocktail tables, display stands, arcade cabinets, and pixel-art photo wall confirmed.',
+    brief: {
+      title: '22nd Birthday Shunrenn Locaylocay',
+      client: 'Shunrenn Locaylocay',
+      clientEmail: 'shunrenn.locaylocay@example.ph',
+      start: '2027-02-13T17:00',
+      end: '2027-02-13T23:00',
+      pax: 90,
+      venue: 'Quezon City events loft',
+      theme: 'Retro Arcade',
+      estimatedBudget: 310000,
+      notes: 'Retro Arcade evening party for 90 guests. 8 cocktail tables, 12 display stands for collectibles, two arcade cabinets, and pixel-art photo wall.',
+      pins: [
+        { id: 'pin-shunrenn-1', title: 'Retro Arcade', image: '/event-manager-images/birthday.jpg', x: 5, y: 6, width: 300, rotation: 1 },
+        { id: 'pin-shunrenn-2', title: 'Display centerpiece', image: '/event-manager-images/cutouts/evtast-0010.webp', x: 46, y: 14, width: 180, rotation: -1 },
+      ],
+      requirements: [
+        { assetId: 'evtast-0010', quantity: 8, manualQuantity: 8, boardQuantity: 1 },
+        { assetId: 'evtast-0023', quantity: 12, manualQuantity: 12, boardQuantity: 0 },
+      ],
+      customItems: [
+        {
+          id: 'cust-shunrenn-photowall',
+          name: 'Pixel-art photo wall',
+          quantity: 1,
+          dimensions: '2.4m H × 3.0m W × 0.4m D',
+          materials: 'Modular birch plywood grid, UV-printed 8-bit pixel tiles, anodized aluminum cleat frame',
+          colors: 'Charcoal (#1E1E24), Arcade Cyan (#22D3EE) & Neon Magenta (#EC4899)',
+          finish: 'Matte UV-sealed laminate for flash-free photography',
+          instructions: 'Number rear modular panels 1–6 for rapid loft elevator transport; include sandbagged rear A-frame braces.',
+          referenceImages: ['/event-manager-images/birthday.jpg'],
+        },
+      ],
+      rentals: [
+        {
+          id: 'rnt-shunrenn-1',
+          entryType: 'supplier',
+          vendorId: 'sample-equipment',
+          name: 'Bayanihan Equipment Rentals',
+          vendorName: 'Bayanihan Equipment Rentals',
+          supplierType: 'Equipment rental supplier',
+          itemName: 'Two arcade cabinets',
+          directToVenue: true,
+          note: '2 upright retro multi-game arcade cabinets with dedicated surge-protected 220V power strips.',
+          snapshot: {
+            itemName: 'Two arcade cabinets',
+            vendorCompany: 'Bayanihan Equipment Rentals',
+            supplierType: 'Equipment rental supplier',
+          },
           quantity: 2,
-          optional: true,
-          selected: false,
+          optional: false,
+          selected: true,
+        },
+      ],
+    },
+  };
+
+  const alexiaProject: Project = {
+    id: 'evt-alexia-23',
+    status: 'approved',
+    revision: 2,
+    processedBy: actor,
+    createdAt: '2026-12-04T05:00:00.000Z',
+    updatedAt: '2026-12-06T11:45:00.000Z',
+    approvedAt: '2026-12-06T11:45:00.000Z',
+    approvalNote: 'Approved for Silver & Lilac 23rd birthday at Makati ballroom; 15 table vases, 30 LED candles, dance floor & uplighting, and mirrored 23 backdrop confirmed.',
+    brief: {
+      title: '23rd Birthday Alexia Villaverde',
+      client: 'Alexia Villaverde',
+      clientEmail: 'alexia.villaverde@example.ph',
+      start: '2027-10-27T18:30',
+      end: '2027-10-27T23:59',
+      pax: 120,
+      venue: 'Makati ballroom',
+      theme: 'Silver & Lilac',
+      estimatedBudget: 420000,
+      notes: 'Silver & Lilac formal celebration for 120 guests. 15 table vases and 30 LED candles across 15 banquet tables; mirrored 23 photo backdrop at foyer.',
+      pins: [
+        { id: 'pin-alexia-1', title: 'Silver & Lilac', image: '/event-manager-images/corporate.jpg', x: 6, y: 5, width: 300, rotation: -1 },
+        { id: 'pin-alexia-2', title: 'Table vase', image: '/event-manager-images/cutouts/evtast-0021.webp', x: 47, y: 12, width: 180, rotation: 2 },
+      ],
+      requirements: [
+        { assetId: 'evtast-0021', quantity: 15, manualQuantity: 15, boardQuantity: 1 },
+        { assetId: 'evtast-0020', quantity: 30, manualQuantity: 30, boardQuantity: 0 },
+      ],
+      customItems: [
+        {
+          id: 'cust-alexia-backdrop',
+          name: 'Mirrored 23 photo backdrop',
+          quantity: 1,
+          dimensions: '2.5m H × 3.2m W × 0.45m D',
+          materials: 'Shatter-resistant silver mirror acrylic panels, lilac lacquer trim, steel perimeter frame',
+          colors: 'Brushed Silver (#D4D4D8) & Soft Lilac (#C4B5FD)',
+          finish: 'High-gloss protective film on mirror face (peel onsite after load-in)',
+          instructions: 'Transport in foam-lined A-frame crate; keep protective mirror film intact until Makati ballroom setup is complete.',
+          referenceImages: ['/event-manager-images/corporate.jpg'],
+        },
+      ],
+      rentals: [
+        {
+          id: 'rnt-alexia-1',
+          entryType: 'supplier',
+          vendorId: 'sample-lighting',
+          name: 'Sinag Stage Lighting',
+          vendorName: 'Sinag Stage Lighting',
+          supplierType: 'Lighting supplier',
+          itemName: 'Dance floor and uplighting',
+          directToVenue: true,
+          note: '6m × 6m seamless white-silver dance floor with 16 wireless lilac/warm-white perimeter uplights.',
+          snapshot: {
+            itemName: 'Dance floor and uplighting',
+            vendorCompany: 'Sinag Stage Lighting',
+            supplierType: 'Lighting supplier',
+          },
+          quantity: 1,
+          optional: false,
+          selected: true,
         },
       ],
     },
@@ -151,18 +285,31 @@ function buildSeedRecords(user: StudioUser): Record[] {
 
   return [
     {
-      project: solsticeProject,
+      project: angeloProject,
       audit: [
-        { actor: user.name || 'Event Manager', action: 'Marked ready for client presentation', at: '2026-04-14T15:30:00.000Z', revision: 2 },
-        { actor: user.name || 'Event Manager', action: 'Pitch created', at: '2026-04-14T09:00:00.000Z', revision: 1 },
+        { actor, action: 'Client approval recorded', at: '2026-12-03T08:00:00.000Z', revision: 2 },
+        { actor, action: 'Pitch created', at: '2026-12-01T02:00:00.000Z', revision: 1 },
       ],
     },
     {
-      project: celesteProject,
+      project: silkyProject,
       audit: [
-        { actor: user.name || 'Event Manager', action: 'Client approval recorded', at: '2026-04-12T18:10:00.000Z', revision: 3 },
-        { actor: user.name || 'Event Manager', action: 'Pitch revised', at: '2026-04-11T14:20:00.000Z', revision: 2 },
-        { actor: user.name || 'Event Manager', action: 'Pitch created', at: '2026-04-10T10:00:00.000Z', revision: 1 },
+        { actor, action: 'Client approval recorded', at: '2026-12-04T09:15:00.000Z', revision: 2 },
+        { actor, action: 'Pitch created', at: '2026-12-02T03:00:00.000Z', revision: 1 },
+      ],
+    },
+    {
+      project: shunrennProject,
+      audit: [
+        { actor, action: 'Client approval recorded', at: '2026-12-05T10:30:00.000Z', revision: 2 },
+        { actor, action: 'Pitch created', at: '2026-12-03T04:00:00.000Z', revision: 1 },
+      ],
+    },
+    {
+      project: alexiaProject,
+      audit: [
+        { actor, action: 'Client approval recorded', at: '2026-12-06T11:45:00.000Z', revision: 2 },
+        { actor, action: 'Pitch created', at: '2026-12-04T05:00:00.000Z', revision: 1 },
       ],
     },
   ];
@@ -490,7 +637,17 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
   if (body.id && (!existing || existing.project.revision !== body.revision)) {
     throw new Error('The pitch changed. Reload and review its latest revision.');
   }
-  if (existing?.project.status === 'approved') throw new Error('Approved events are read-only.');
+  if (existing?.project.status === 'approved') {
+    if (body.action === 'delete' && hasEventEnded(existing.project.brief.end)) {
+      // Ended approved events can be removed from Event Manager while preserving Warehouse records and audit history.
+    } else {
+      throw new Error(
+        body.action === 'delete'
+          ? 'Approved events must be cancelled before deletion.'
+          : 'Approved events are read-only.',
+      );
+    }
+  }
 
   const remaining = records.filter(record => record !== existing);
   if (body.action === 'delete') {

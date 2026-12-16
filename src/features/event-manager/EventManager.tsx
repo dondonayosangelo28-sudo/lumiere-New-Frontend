@@ -62,6 +62,7 @@ import Editor, { type Working } from "./pitch-editor/Editor"
 import ThemeBoardEditor from "./mood-board/ThemeBoardEditor"
 import { deleteThemeBoard, listThemeBoards, themePitchBrief, type ThemeBoard } from "./mood-board/theme-boards"
 import {
+  hasEventStarted,
   textareaCls,
   type StudioUser,
 } from "./shared"
@@ -150,6 +151,9 @@ export default function EventManager({
   const cancelEval = cancelTarget
     ? evaluateApprovedEventCancellation(opsState, cancelTarget.id)
     : null
+  const cancelStartBlocked = Boolean(
+    cancelTarget && !pendingCancelRetry && hasEventStarted(cancelTarget.brief.start),
+  )
   const seq = useRef(0)
 
   const todayKey = manilaTodayKey()
@@ -434,6 +438,12 @@ export default function EventManager({
     setCancelError("")
     try {
       if (!pending) {
+        if (hasEventStarted(cancelTarget.brief.start)) {
+          setCancelError(
+            "This event has already reached its scheduled start time and can no longer be cancelled.",
+          )
+          return
+        }
         const freshEval = evaluateApprovedEventCancellation(opsState, cancelTarget.id)
         if (!freshEval.canCancel) {
           setCancelError(
@@ -658,6 +668,10 @@ export default function EventManager({
             duplicate={duplicate}
             remove={setDel}
             onCancelApproved={openCancelModal}
+            canCancelApproved={(p) =>
+              Boolean(getPendingCancellationHandoff(user, p.id)) ||
+              !hasEventStarted(p.brief.start)
+            }
             startNew={() => open(null, undefined, 0)}
           />
         ) : view === "concepts" ? (
@@ -759,14 +773,26 @@ export default function EventManager({
       <Modal
         open={!!del}
         onClose={() => !busy && setDel(null)}
-        title="Delete this pitch?"
+        title={del?.status === "approved" ? "Delete this event?" : "Delete this pitch?"}
         compact
         lowered
       >
-        <p className="em-copy pr-6">
-          “{del?.brief.title}”{del?.brief.client ? ` for ${del.brief.client}` : ""}{" "}
-          will be removed from this browser, including its mood board, asset
-          plan and history. This can't be undone.
+        <p className="em-copy pr-6 text-muted-foreground">
+          {del?.status === "approved" ? (
+            <>
+              <strong className="font-semibold text-foreground">
+                {del.brief.title || "Untitled event"}
+              </strong>{" "}
+              will be permanently removed from Event Manager. This can’t be
+              undone.
+            </>
+          ) : (
+            <>
+              “{del?.brief.title}”{del?.brief.client ? ` for ${del.brief.client}` : ""}{" "}
+              will be removed from this browser, including its mood board, asset
+              plan and history. This can't be undone.
+            </>
+          )}
         </p>
         <div className="em-modal-actions">
           <button
@@ -863,12 +889,17 @@ export default function EventManager({
               />
             </div>
 
-            {(!cancelEval.canCancel || cancelError) && (
+            {(cancelStartBlocked || !cancelEval.canCancel || cancelError) && (
               <div
                 role="alert"
                 className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-red-400"
               >
-                {!cancelEval.canCancel ? (
+                {cancelStartBlocked ? (
+                  <>
+                    <strong>Cancellation blocked:</strong> This event has
+                    already reached its scheduled start time.
+                  </>
+                ) : !cancelEval.canCancel ? (
                   <>
                     <strong>Cancellation blocked:</strong> {cancelEval.reason}
                   </>
@@ -893,7 +924,8 @@ export default function EventManager({
                 onClick={() => void confirmCancelApproved()}
                 disabled={
                   cancelBusy ||
-                  (!pendingCancelRetry && (!cancelEval.canCancel || !cancelReason.trim()))
+                  (!pendingCancelRetry &&
+                    (cancelStartBlocked || !cancelEval.canCancel || !cancelReason.trim()))
                 }
                 aria-busy={cancelBusy}
               >

@@ -412,7 +412,9 @@ export default function LeaveLettersTab({
                       : "warning"
                 }
               >
-                {activeLetter.status}
+                {activeLetter.status === "Waiting for checking"
+                  ? "Pending review"
+                  : activeLetter.status}
               </Badge>
             </div>
 
@@ -423,15 +425,11 @@ export default function LeaveLettersTab({
                   className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-foreground"
                 >
                   <p className="font-semibold text-rose-400">
-                    Unresolved crew account link
+                    Crew account not linked
                   </p>
                   <p className="mt-1 text-muted-foreground">
-                    {crewResolution.reason}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    Approve is disabled until this request is linked to a
-                    verified Ground Crew account. You can still decline it with
-                    a reason.
+                    Link a verified Ground Crew account to approve. You can still
+                    decline with a reason.
                   </p>
                 </div>
               )}
@@ -481,7 +479,7 @@ export default function LeaveLettersTab({
               {/* Leave dates (editable for pending, saved for decided) */}
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Leave dates {isPending ? "(you decide)" : ""}
+                  Leave dates
                 </h3>
                 {isPending ? (
                   <>
@@ -560,7 +558,7 @@ export default function LeaveLettersTab({
               {/* Assigned tasks preview */}
               <section className="space-y-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Assigned tasks on these dates
+                  Assigned tasks
                 </h3>
                 {!hasBothDates ? (
                   <p className="text-xs text-muted-foreground">
@@ -572,7 +570,7 @@ export default function LeaveLettersTab({
                   </p>
                 ) : overlappingBookings.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
-                    No assigned tasks on these dates.
+                    No tasks on these dates.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -619,24 +617,49 @@ export default function LeaveLettersTab({
                   />
                 </section>
               ) : (
-                <section className="rounded-lg border border-line bg-elev/40 p-3 text-xs">
-                  <p className="text-muted-foreground">Decision</p>
-                  <p className="mt-1 font-medium text-foreground">
-                    {activeLetter.status}
-                    {activeLetter.decidedAt
-                      ? ` · ${fmtDateTime(Date.parse(activeLetter.decidedAt))}`
-                      : ""}
-                  </p>
-                  {activeLetter.decidedByName && (
-                    <p className="mt-0.5 text-muted-foreground">
-                      Reviewed by {activeLetter.decidedByName}
-                    </p>
-                  )}
-                  {activeLetter.decisionNote && (
-                    <p className="mt-1.5 text-foreground">
-                      {activeLetter.decisionNote}
-                    </p>
-                  )}
+                <section className="space-y-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Decision
+                  </h3>
+                  <div className="rounded-lg border border-line bg-elev/40 p-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`size-2 shrink-0 rounded-full ${
+                          activeLetter.status === "Approved"
+                            ? "bg-emerald-400"
+                            : activeLetter.status === "Declined"
+                              ? "bg-rose-400"
+                              : "bg-amber-400"
+                        }`}
+                        aria-hidden
+                      />
+                      <span className="text-xs font-semibold text-foreground">
+                        {activeLetter.status}
+                      </span>
+                      {activeLetter.decidedAt && Number.isFinite(Date.parse(activeLetter.decidedAt)) && (
+                        <span className="text-xs text-muted-foreground">
+                          ·{" "}
+                          {new Date(Date.parse(activeLetter.decidedAt)).toLocaleString([], {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      )}
+                    </div>
+                    {activeLetter.decidedByName && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Reviewed by {activeLetter.decidedByName}
+                      </p>
+                    )}
+                    {activeLetter.decisionNote && (
+                      <p className="mt-2.5 border-t border-line pt-2.5 text-xs text-foreground">
+                        {activeLetter.decisionNote}
+                      </p>
+                    )}
+                  </div>
                 </section>
               )}
             </div>

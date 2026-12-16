@@ -12,10 +12,12 @@ export default function PrototypeTools({
   openInvitation,
   openRecovery,
   onReset,
+  hideMobileTrigger = false,
 }: {
   openInvitation: (token: string) => void
   openRecovery: () => void
   onReset: () => void
+  hideMobileTrigger?: boolean
 }) {
   const [open, setOpen] = useState(false)
   useCloseOnOverlay(() => setOpen(false))
@@ -41,7 +43,10 @@ export default function PrototypeTools({
 
   return (
     <div
-      className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-[80] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] print:hidden"
+      className={cx(
+        'fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-[80] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] print:hidden',
+        hideMobileTrigger && 'hidden lg:block',
+      )}
     >
       {open ? (
         <section role="dialog" aria-label="Prototype tools" className="w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-line bg-card p-4 text-foreground shadow-2xl animate-fade-up">

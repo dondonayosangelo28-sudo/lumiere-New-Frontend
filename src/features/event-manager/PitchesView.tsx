@@ -26,6 +26,8 @@ import {
   TabBar,
   Visual,
   coverAlt,
+  hasEventEnded,
+  hasEventStarted,
   pitchCover,
 } from "./shared"
 
@@ -119,6 +121,7 @@ export function PitchesView({
   duplicate,
   remove,
   onCancelApproved,
+  canCancelApproved,
   startNew,
 }: {
   projects: Project[]
@@ -126,6 +129,7 @@ export function PitchesView({
   duplicate: (p: Project) => void
   remove: (p: Project) => void
   onCancelApproved?: (p: Project) => void
+  canCancelApproved?: (p: Project) => boolean
   startNew: () => void
 }) {
   const [q, setQ] = useState("")
@@ -220,13 +224,27 @@ export function PitchesView({
                     icon: Copy,
                     onClick: () => duplicate(p),
                   },
-                  ...(p.status === "approved" && onCancelApproved
+                  ...(p.status === "approved" &&
+                    onCancelApproved &&
+                    (canCancelApproved
+                      ? canCancelApproved(p)
+                      : !hasEventStarted(p.brief.start))
                     ? [
                       {
                         label: "Cancel event",
                         icon: Ban,
                         danger: true,
                         onClick: () => onCancelApproved(p),
+                      },
+                    ]
+                    : []),
+                  ...(p.status === "approved" && hasEventEnded(p.brief.end)
+                    ? [
+                      {
+                        label: "Delete event",
+                        icon: Trash2,
+                        danger: true,
+                        onClick: () => remove(p),
                       },
                     ]
                     : []),

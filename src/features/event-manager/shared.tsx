@@ -164,6 +164,27 @@ export const datePart = (v: string) => v.slice(0, 10)
 export const timePart = (v: string) => v.slice(11, 16)
 export const combine = (date: string, time: string) =>
   date ? (time ? `${date}T${time}` : date) : ""
+function parseManilaTimestampMs(value: string): number {
+  const trimmed = value.trim()
+  if (!trimmed) return NaN
+  return /[Z+-]\d{2}(:?\d{2})?$/.test(trimmed) || trimmed.endsWith("Z")
+    ? Date.parse(trimmed)
+    : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? Date.parse(`${trimmed}T00:00:00+08:00`)
+      : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+        ? Date.parse(`${trimmed.length === 16 ? `${trimmed}:00` : trimmed}+08:00`)
+        : Date.parse(trimmed)
+}
+
+export function hasEventStarted(start: string, nowMs = Date.now()): boolean {
+  const ms = parseManilaTimestampMs(start)
+  return Number.isFinite(ms) && nowMs >= ms
+}
+
+export function hasEventEnded(end: string, nowMs = Date.now()): boolean {
+  const ms = parseManilaTimestampMs(end)
+  return Number.isFinite(ms) && nowMs > ms
+}
 export function addOneHour(date: string, time: string): string {
   if (!date) return ""
   if (!time) return date
@@ -179,6 +200,23 @@ export function clientEmailError(value?: string): string | undefined {
   if (email && !emailPattern.test(email)) return "Enter a valid email address."
 }
 
+function manilaNowParts(): { dateKey: string; totalMinutes: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date())
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ""
+  return {
+    dateKey: `${get("year")}-${get("month")}-${get("day")}`,
+    totalMinutes: Number(get("hour")) * 60 + Number(get("minute")),
+  }
+}
+
 export type Errors = Partial<Record<"title" | "client" | "clientEmail" | "start" | "end" | "venue" | "pax" | "theme" | "estimatedBudget", string>>
 
 /** Drafts need a title and client; presentation readiness needs a complete brief. */
@@ -192,10 +230,30 @@ export function validateBrief(b: Brief, complete: boolean): Errors {
   if (emailError) e.clientEmail = emailError
   if (!Number.isInteger(b.pax) || b.pax < 1 || b.pax > 5000)
     e.pax = "Enter a guest count from 1 to 5,000."
-  if (complete && !timePart(b.start)) e.start = "Choose a start date and time."
-  if (complete && !timePart(b.end)) e.end = "Choose an end date and time."
-  if (timePart(b.start) && timePart(b.end) && Date.parse(b.end) <= Date.parse(b.start))
+  const startDate = datePart(b.start)
+  const startTime = timePart(b.start)
+  const endDate = datePart(b.end)
+  const endTime = timePart(b.end)
+  const now = manilaNowParts()
+
+  if (complete && !startTime) {
+    e.start = "Choose a start date and time."
+  } else if (startDate && startDate < now.dateKey) {
+    e.start = "Start date cannot be in the past."
+  } else if (complete && startDate === now.dateKey && startTime) {
+    const [sh, sm] = startTime.split(":").map(Number)
+    if (sh * 60 + sm <= now.totalMinutes) {
+      e.start = "Start time must be later today or on a future date."
+    }
+  }
+
+  if (complete && !endTime) {
+    e.end = "Choose an end date and time."
+  } else if (startDate && endDate && endDate < startDate) {
     e.end = "The end must be after the start."
+  } else if (startTime && endTime && Date.parse(b.end) <= Date.parse(b.start)) {
+    e.end = "The end must be after the start."
+  }
   if (complete && !b.venue.trim()) e.venue = "Enter the venue."
   if (complete && !b.theme.trim()) e.theme = "Enter an event theme."
   else if (b.theme.trim().length > 120) e.theme = "Keep the theme to 120 characters or fewer."

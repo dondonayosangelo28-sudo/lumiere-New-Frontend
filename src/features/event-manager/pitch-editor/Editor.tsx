@@ -8,7 +8,7 @@ import {
 } from "../mood-board/board-comments"
 import { formatBudget, parseBudget } from "./budget"
 import { useNotify } from '../../../components/ui/Notifications'
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeft,
   ArrowRight,
@@ -207,6 +207,23 @@ export default function Editor({
     },
   ]
   const presentable = checks.every((c) => c.ok)
+  const baseReadinessOk = checks.slice(0, 3).every((c) => c.ok)
+  const shortageItems = useMemo(
+    () =>
+      unconfirmedStock.map((row) => {
+        const available =
+          avail.find((entry) => entry.assetId === row.assetId)?.available ?? 0
+        const asset = assets.find((entry) => entry.id === row.assetId)
+        return {
+          assetId: row.assetId,
+          name: asset?.name ?? row.assetId,
+          requested: row.quantity,
+          available,
+          shortage: Math.max(0, row.quantity - available),
+        }
+      }),
+    [unconfirmedStock, avail],
+  )
 
   const fail = (e: unknown) => {
     const text =
@@ -249,7 +266,8 @@ export default function Editor({
       })
       return
     }
-    if (status === "ready" && !presentable) {
+    const wasReady = saved?.status === "ready"
+    if (status === "ready" && !(wasReady ? baseReadinessOk : presentable)) {
       setFlash({
         tone: "error",
         text: "Resolve the readiness checklist before marking the pitch ready.",
@@ -258,7 +276,6 @@ export default function Editor({
     }
     setBusy(status === "ready" ? "ready" : "save")
     try {
-      const wasReady = saved?.status === "ready"
       const p = await previewStudio(user, {
         action: "save",
         brief: {
@@ -278,7 +295,9 @@ export default function Editor({
         p,
         status === "ready"
           ? wasReady
-            ? "Changes saved. The pitch remains ready for presentation."
+            ? unconfirmedStock.length > 0
+              ? "Changes saved. Marked for presentation is preserved; confirm replenishment before approval."
+              : "Changes saved. The pitch remains ready for presentation."
             : "Pitch marked ready for the client presentation."
           : saved
             ? "Pitch saved."
@@ -550,6 +569,7 @@ export default function Editor({
             goStep={setStep}
             busy={busy}
             presentable={presentable}
+            shortageItems={shortageItems}
             onReady={() => save("ready")}
             note={note}
             setNote={setNote}

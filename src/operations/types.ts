@@ -149,6 +149,7 @@ export type WorkerAssignmentRecord = {
   isCorrectionAssignment?: boolean
   correctionRequestId?: string
   blockerReason?: string
+  blockerUpdatedAt?: string
   startedAt?: string
   submittedAt?: string
   completedAt?: string
@@ -181,6 +182,8 @@ export type WorkerContributionLog = {
   progressPercent?: number
   contributionSummary: string
   blockerReason?: string
+  blockerUpdated?: boolean
+  blockerUpdatedAt?: string
   photoUrls: string[]
   isLegacyImportedEvidence?: boolean
   submittedByEmail: string
@@ -468,6 +471,7 @@ export type CrewMemberAssignment = {
   shiftLabel: string
   taskStatus: CrewTaskStatus
   blockerReason?: string
+  blockerUpdatedAt?: string
   startedAt?: string
   completedAt?: string
   updatedAt: string
@@ -809,6 +813,13 @@ export type WarehouseOrderRequest = {
   loadingChecklist?: LoadingChecklistSubmission
   outboundDeparture?: OutboundDepartureConfirmation
   venueArrival?: ArrivalConfirmation
+  postEventPullOut?: {
+    confirmedByEmail: string
+    confirmedByName: string
+    confirmedAt: string
+    notes: string
+    photoUrl?: string
+  }
   warehouseArrival?: ArrivalConfirmation
   returnChecklist?: ReturnChecklistSubmission
   /** Prior return checklist submissions invalidated by later physical return count edits */

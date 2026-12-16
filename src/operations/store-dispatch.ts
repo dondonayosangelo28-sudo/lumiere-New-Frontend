@@ -1,5 +1,6 @@
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+import { parseManilaDateTimeMs } from "./staffing-calculator"
 import {
   getEventManifestLines,
   getStockLinePlannedLoadQty,
@@ -1410,4 +1411,119 @@ export function cancelDispatchBatch(
     })
   }
   return res as { ok: true } | { ok: false; error: string }
+}
+
+export type PostEventPullOutReadiness = {
+  venueArrivalRecorded: boolean
+  eventEndMs: number | null
+  eventEndPassed: boolean
+  canConfirmPullOut: boolean
+  blockReason: string | null
+}
+
+/**
+ * Shared readiness check for Stage 3 (Post-Event Pull-Out).
+ * Requires BOTH recorded Venue Arrival AND current time past the scheduled event end time.
+ */
+export function getPostEventPullOutReadiness(
+  order: Pick<WarehouseOrderRequest, "venueArrival" | "endDateTime" | "warehouseClosed">,
+  nowMs = Date.now(),
+): PostEventPullOutReadiness {
+  const venueArrivalRecorded = Boolean(order.venueArrival)
+  const rawEnd = order.endDateTime?.trim() || ""
+  const eventEndMs = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd)
+    ? parseManilaDateTimeMs(`${rawEnd}T23:59:59`)
+    : parseManilaDateTimeMs(rawEnd)
+  const eventEndPassed = eventEndMs !== null && nowMs >= eventEndMs
+
+  let blockReason: string | null = null
+  if (order.warehouseClosed) {
+    blockReason = "Cannot confirm Post-Event Pull-Out after Warehouse event accountability is closed."
+  } else if (!venueArrivalRecorded && !eventEndPassed) {
+    blockReason =
+      eventEndMs === null
+        ? "Confirm Venue Arrival and ensure a valid scheduled event end time has passed before confirming Post-Event Pull-Out."
+        : "Confirm Venue Arrival and wait until the scheduled event end time has passed before confirming Post-Event Pull-Out."
+  } else if (!venueArrivalRecorded) {
+    blockReason = "Confirm Venue Arrival before confirming Post-Event Pull-Out."
+  } else if (eventEndMs === null) {
+    blockReason = "Scheduled event end time must be set and passed before confirming Post-Event Pull-Out."
+  } else if (!eventEndPassed) {
+    blockReason = "Post-Event Pull-Out can only be confirmed after the scheduled event end time has passed."
+  }
+
+  return {
+    venueArrivalRecorded,
+    eventEndMs,
+    eventEndPassed,
+    canConfirmPullOut: !order.warehouseClosed && venueArrivalRecorded && eventEndPassed,
+    blockReason,
+  }
+}
+
+/**
+ * Stage 3 (POST-EVENT PULL-OUT) — separate from Warehouse Return Audit:
+ * Confirms post-event departure from the venue for the assigned event.
+ * Scoped strictly to the designated Onsite Event Lead for that event, and allowed only after
+ * venue arrival is recorded and the scheduled event end time has passed.
+ */
+export function confirmPostEventPullOut(
+  actor: OpsActor,
+  eventId: string,
+  payload: { notes: string; photoUrl?: string },
+): { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string } {
+  let eventLabel = eventId
+  const res = mutateOperationsStore((draft) => {
+    const order = draft.orderRequests.find((o) => o.eventId === eventId)
+    if (!order) return { ok: false as const, error: "Event Order Request not found." }
+    eventLabel = `${order.eventTitle} (${order.eventId})`
+
+    if (order.warehouseClosed) {
+      return {
+        ok: false,
+        error: "Cannot confirm Post-Event Pull-Out after Warehouse event accountability is closed.",
+      }
+    }
+
+    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.trim().toLowerCase()) {
+      return {
+        ok: false,
+        error: `Only the designated Onsite Event Lead (${order.teamLeadName || "Unassigned"}) can confirm Post-Event Pull-Out for this event.`,
+      }
+    }
+
+    if (order.postEventPullOut) {
+      return { ok: true, alreadyConfirmed: true }
+    }
+
+    const readiness = getPostEventPullOutReadiness(order)
+    if (!readiness.canConfirmPullOut) {
+      return {
+        ok: false,
+        error: readiness.blockReason || "Post-Event Pull-Out requirements are not met yet.",
+      }
+    }
+
+    const now = new Date().toISOString()
+    order.postEventPullOut = {
+      confirmedByEmail: actor.email.trim().toLowerCase(),
+      confirmedByName: actor.name,
+      confirmedAt: now,
+      notes: payload.notes.trim() || "Confirmed Post-Event Pull-Out departure from the venue.",
+      photoUrl: payload.photoUrl?.trim() || undefined,
+    }
+
+    return { ok: true as const, alreadyConfirmed: false }
+  })
+  if (res.ok && !res.alreadyConfirmed) {
+    recordWorkflowAudit({
+      actor,
+      fallbackRole: "Ground Crew",
+      action: "Dispatch batch stage updated",
+      target: { type: "order", id: eventId, label: eventLabel },
+      description: `Confirmed Post-Event Pull-Out for ${eventLabel}.`,
+      operationId: `post-event-pullout:${eventId}`,
+    })
+  }
+  return res as { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string }
 }

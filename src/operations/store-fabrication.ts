@@ -482,6 +482,11 @@ export function recordWorkerContributionAndHours(
         ? Math.max(0, Math.min(100, Math.round(payload.progressPercent)))
         : undefined
 
+    const hasBlockerUpdate = payload.blockerReason !== undefined
+    const cleanBlockerReason = hasBlockerUpdate
+      ? payload.blockerReason?.trim() || undefined
+      : undefined
+
     const nextStatus = payload.markContributionSubmitted ? "Submitted" : "Saved"
     let log: WorkerContributionLog
     if (existingLog) {
@@ -517,7 +522,11 @@ export function recordWorkerContributionAndHours(
         existingLog.progressPercent = normalizedProgress
       }
       existingLog.contributionSummary = payload.contributionSummary.trim()
-      existingLog.blockerReason = payload.blockerReason?.trim() || undefined
+      if (hasBlockerUpdate) {
+        existingLog.blockerReason = cleanBlockerReason
+        existingLog.blockerUpdated = true
+        existingLog.blockerUpdatedAt = now
+      }
       existingLog.photoUrls = (payload.photoUrls ?? []).filter((u) => u.trim().length > 0)
       existingLog.submittedByEmail = actorEmail
       existingLog.submittedByName = actor.name
@@ -555,7 +564,15 @@ export function recordWorkerContributionAndHours(
           ? { progressPercent: normalizedProgress }
           : {}),
         contributionSummary: payload.contributionSummary.trim(),
-        blockerReason: payload.blockerReason?.trim() || undefined,
+        ...(hasBlockerUpdate
+          ? {
+              blockerReason: cleanBlockerReason,
+              blockerUpdated: true,
+              blockerUpdatedAt: now,
+            }
+          : {
+              blockerUpdated: false,
+            }),
         photoUrls: (payload.photoUrls ?? []).filter((u) => u.trim().length > 0),
         submittedByEmail: actorEmail,
         submittedByName: actor.name,
@@ -565,7 +582,10 @@ export function recordWorkerContributionAndHours(
       }
       targetContributions.push(log)
     }
-    assignment.blockerReason = payload.blockerReason?.trim() || undefined
+    if (hasBlockerUpdate) {
+      assignment.blockerReason = cleanBlockerReason
+      assignment.blockerUpdatedAt = now
+    }
     if (
       typeof payload.progressPercent === "number" &&
       Number.isFinite(payload.progressPercent)

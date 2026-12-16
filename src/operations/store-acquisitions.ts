@@ -899,8 +899,7 @@ export function createAcquisitionOrder(payload: {
       assetId: inv.assetId,
       assetCode: inv.assetCode,
       assetName: inv.name,
-      supplierName:
-        resolvedSupplierName || "Lumière Preferred Supply Partner",
+      supplierName: resolvedSupplierName,
       quantity: qty,
       receivedQty: recQty,
       ...(payload.receiveImmediately ? { postedToInventoryQty: qty } : { postedToInventoryQty: 0 }),

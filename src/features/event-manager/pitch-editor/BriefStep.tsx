@@ -21,6 +21,7 @@ import {
   type Errors,
   type StudioUser,
 } from "../shared"
+import { getManilaNow } from "../calendar/calendar-helpers"
 import { parseBudget } from "./budget"
 import StepHead from "./StepHead"
 import VenueLocationPicker from "./VenueLocationPicker"
@@ -32,6 +33,7 @@ function DateTime({
   error,
   errKey,
   min,
+  today,
   disabled,
 }: {
   label: string
@@ -40,6 +42,7 @@ function DateTime({
   error?: string
   errKey: string
   min?: string
+  today?: string
   disabled: boolean
 }) {
   const id = `em-${errKey}`
@@ -56,6 +59,7 @@ function DateTime({
             aria-describedby={error ? `em-err-${errKey}` : undefined}
             value={datePart(value)}
             min={min}
+            today={today}
             disabled={disabled}
             onChange={(d) => onChange(d, timePart(value))}
           />
@@ -318,23 +322,33 @@ export function BriefStep({
             </Field>
             <FieldError id="em-err-title" text={errors.title} />
           </div>
-          <DateTime
-            label="Starts"
-            value={brief.start}
-            onChange={setStart}
-            error={errors.start}
-            errKey="start"
-            disabled={readOnly}
-          />
-          <DateTime
-            label="Ends"
-            value={brief.end}
-            onChange={(d, t) => update({ end: combine(d, t) })}
-            error={errors.end}
-            errKey="end"
-            min={datePart(brief.start) || undefined}
-            disabled={readOnly}
-          />
+          {(() => {
+            const todayKey = getManilaNow().dateKey
+            return (
+              <>
+                <DateTime
+                  label="Starts"
+                  value={brief.start}
+                  onChange={setStart}
+                  error={errors.start}
+                  errKey="start"
+                  min={todayKey}
+                  today={todayKey}
+                  disabled={readOnly}
+                />
+                <DateTime
+                  label="Ends"
+                  value={brief.end}
+                  onChange={(d, t) => update({ end: combine(d, t) })}
+                  error={errors.end}
+                  errKey="end"
+                  min={datePart(brief.start) || todayKey}
+                  today={todayKey}
+                  disabled={readOnly}
+                />
+              </>
+            )
+          })()}
           <div>
             <Field label="Venue">
               <VenueLocationPicker

@@ -37,7 +37,7 @@ function handleOperationsNavigate(
 }
 
 // projectData feeds the sample Projects card, which no longer appears for any role here.
-export function RoleDashboard({ account, go }: { account: Account; go: (r: Route) => void; projectData: RecentProjectsData }) {
+export function RoleDashboard({ account, go, onLogout }: { account: Account; go: (r: Route) => void; projectData: RecentProjectsData; onLogout?: () => void }) {
   const modules = roleModules[account.role]
   // The Event Manager dashboard is the studio's own landing page.
   if (account.role === 'Event Manager') return <StudioDashboard user={{ name: accountName(account), email: account.email }} go={go} />
@@ -54,6 +54,16 @@ export function RoleDashboard({ account, go }: { account: Account; go: (r: Route
   }
 
   const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
+  if (account.role === 'Ground Crew') {
+    return (
+      <GroundCrewDashboardSummary
+        account={account}
+        actor={actor}
+        onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
+        onLogout={onLogout}
+      />
+    )
+  }
   return (
     <div className={account.role === 'Executive' ? 'dashboard-surfaces' : undefined}>
       <PageHeader large onHome={() => go('overview')} crumbs={['Dashboard']} title={account.role === 'Executive' ? 'Executive' : `${greeting(new Date().getHours())}, ${account.firstName}`} subtitle={`${account.role} workspace`} />
@@ -61,12 +71,6 @@ export function RoleDashboard({ account, go }: { account: Account; go: (r: Route
         <div className="mb-4">
           <Hero name={account.firstName} />
         </div>
-      )}
-      {account.role === 'Ground Crew' && (
-        <GroundCrewDashboardSummary
-          actor={actor}
-          onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
-        />
       )}
       <StatCards key={`${account.id}-${account.role}`} userId={account.id} groupId={`role-dashboard-${account.role.replace(/ /g, "-")}`} gridCols="grid sm:grid-cols-2 xl:grid-cols-3" data={modules.map((m) => ({ id: m.key, title: m.label, value: '', icon: m.icon }))} renderCard={(card, handle) => {
         const m = modules.find((item) => item.key === card.id)!
@@ -103,7 +107,7 @@ export function ModulePlaceholder({ module, go, crumb }: { module: RoleModule; g
   )
 }
 
-export function RoleModulePage({ account, route, go }: { account: Account; route: string; go: (r: Route) => void }) {
+export function RoleModulePage({ account, route, go, onLogout }: { account: Account; route: string; go: (r: Route) => void; onLogout?: () => void }) {
   const m = moduleForRoute(account.role, route)
   if (!m) return <AccessDenied go={go} />
   const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
@@ -122,8 +126,10 @@ export function RoleModulePage({ account, route, go }: { account: Account; route
       <GroundCrewModulePage
         moduleKey={m.key}
         rawRoute={route}
+        account={account}
         actor={actor}
         onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
+        onLogout={onLogout}
       />
     )
   }

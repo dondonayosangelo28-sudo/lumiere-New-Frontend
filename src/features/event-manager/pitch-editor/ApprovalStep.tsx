@@ -40,6 +40,7 @@ export function ApprovalStep({
   goStep,
   busy,
   presentable,
+  shortageItems = [],
   onReady,
   note,
   setNote,
@@ -56,6 +57,13 @@ export function ApprovalStep({
   goStep: (n: number) => void
   busy: string
   presentable: boolean
+  shortageItems?: {
+    assetId: string
+    name: string
+    requested: number
+    available: number
+    shortage: number
+  }[]
   onReady: () => void
   note: string
   setNote: (v: string) => void
@@ -71,7 +79,14 @@ export function ApprovalStep({
     : undefined
   const approved = saved?.status === "approved"
   const isReady = saved?.status === "ready" && !dirty
-  const canApprove = isReady && note.trim().length > 0 && ack && !busy
+  const hasUnconfirmedStock = shortageItems.length > 0
+  const canApprove =
+    isReady &&
+    presentable &&
+    !hasUnconfirmedStock &&
+    note.trim().length > 0 &&
+    ack &&
+    !busy
   const pieces = brief.requirements.reduce((n, r) => n + r.quantity, 0)
   const customCount = (brief.customItems ?? []).reduce((n, c) => n + (c.quantity || 1), 0)
   const rentalCount = brief.rentals.length
@@ -89,7 +104,9 @@ export function ApprovalStep({
           ? presentable
             ? "Mark the pitch for presentation before recording approval."
             : "Resolve the checklist above, then mark the pitch for presentation."
-          : ""
+          : hasUnconfirmedStock || !presentable
+            ? "Confirm the required replenishment request in the Asset Plan before recording approval."
+            : ""
   const facts: [LucideIcon, string, string][] = [
     [CalendarDays, "Event date", brief.start ? displayDate(brief.start) : "Date to be decided"],
     [MapPin, "Venue", brief.venue.trim() || "Venue to be added"],
@@ -205,23 +222,56 @@ export function ApprovalStep({
           </div>
         )}
 
+        {!approved && shortageItems.length > 0 && (
+          <div
+            role="status"
+            className="mt-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-amber-300">
+                Stock shortage · replenishment confirmation required
+              </p>
+              <button
+                type="button"
+                className={ghostBtn}
+                onClick={() => goStep(2)}
+              >
+                Review Asset Plan
+              </button>
+            </div>
+            <ul className="mt-2 space-y-1 text-muted-foreground">
+              {shortageItems.map((item) => (
+                <li key={item.assetId} className="tabular-nums">
+                  <span className="font-medium text-foreground">{item.name}</span>{" "}
+                  · {item.requested} requested · {item.available} available
+                  {item.shortage > 0 ? ` · short ${item.shortage}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {approved ? (
           <div className="em-approved-note space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="em-label">Client approval reference</p>
               {warehouseOrder && (
                 <Badge tone={warehouseOrder.warehouseClosed ? "success" : "info"}>
-                  Warehouse Order Request: {warehouseOrder.id} (
-                  {warehouseOrder.warehouseClosed ? "Closed" : "Active"})
+                  {warehouseOrder.id} ·{" "}
+                  {warehouseOrder.warehouseClosed ? "Closed" : "Active"}
                 </Badge>
               )}
             </div>
             <p className="whitespace-pre-wrap break-words">
               {saved?.approvalNote}
             </p>
-            <p className="em-meta">
-              Approved {saved?.approvedAt && fmtStamp(saved.approvedAt)}. The
-              event is on the calendar and published to Warehouse → Order Requests.
+            <div className="h-px w-full bg-foreground/15" aria-hidden="true" />
+            <p className="em-meta flex items-center gap-1.5">
+              <Check size={13} strokeWidth={2.2} aria-hidden className="shrink-0" />
+              <span>
+                Approved {saved?.approvedAt && fmtStamp(saved.approvedAt)}. The
+                event is on the calendar and published to Warehouse → Order Requests.
+              </span>
             </p>
           </div>
         ) : (
@@ -233,7 +283,7 @@ export function ApprovalStep({
               <textarea
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                disabled={!isReady}
+                disabled={!isReady || hasUnconfirmedStock || !presentable}
                 maxLength={1000}
                 placeholder="Who approved, when, and the email or message reference…"
                 className={textareaCls}
@@ -245,7 +295,7 @@ export function ApprovalStep({
                 className="em-check mt-0.5"
                 checked={ack}
                 onChange={(e) => setAck(e.target.checked)}
-                disabled={!isReady}
+                disabled={!isReady || hasUnconfirmedStock || !presentable}
               />
               <span>I confirm the client approved this saved design and brief.</span>
             </label>

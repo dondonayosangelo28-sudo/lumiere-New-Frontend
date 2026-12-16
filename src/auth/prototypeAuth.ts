@@ -4,7 +4,9 @@ import { getState, resetDemoState, securityPolicy as P, update } from './store'
 export const demoAccounts = { eligible: 'eventmanager@demo.com', ineligible: 'Pending Activation and Inactive accounts' }
 
 export const prototypeToolsEnabled =
-  import.meta.env.DEV || import.meta.env.VITE_ENABLE_PROTOTYPE_TOOLS === 'true'
+  (typeof import.meta !== 'undefined' &&
+    Boolean(import.meta.env?.DEV || import.meta.env?.VITE_ENABLE_PROTOTYPE_TOOLS === 'true')) ||
+  (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production')
 
 const devOnly = <T,>(fn: () => T, fallback: T) => (prototypeToolsEnabled ? fn() : fallback)
 

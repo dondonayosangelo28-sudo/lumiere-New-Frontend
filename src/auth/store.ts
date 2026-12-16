@@ -12,7 +12,7 @@ import { removeSampleUsers } from './removeSampleUsers'
 import type { SummarySnapshot } from '../dashboard/summarySnapshots'
 
 export const STORE_VERSION = 1
-export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 2
+export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 3
 const STORAGE_KEY = 'lumiere.demo.store'
 
 /* ---------- Roles ---------- */
@@ -315,6 +315,10 @@ const SEED: { email: string; role: Role; displayName: string; firstName: string;
   { email: 'crew1@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 1', firstName: 'Demo', lastName: 'Ground Crew 1' },
   { email: 'crew2@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 2', firstName: 'Demo', lastName: 'Ground Crew 2' },
   { email: 'crew3@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 3', firstName: 'Demo', lastName: 'Ground Crew 3' },
+  { email: 'crew4@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 4', firstName: 'Demo', lastName: 'Ground Crew 4' },
+  { email: 'crew5@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 5', firstName: 'Demo', lastName: 'Ground Crew 5' },
+  { email: 'crew6@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 6', firstName: 'Demo', lastName: 'Ground Crew 6' },
+  { email: 'crew7@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 7', firstName: 'Demo', lastName: 'Ground Crew 7' },
 ]
 
 function seedState(): DemoState {
@@ -471,7 +475,50 @@ export function update<T>(mutator: (draft: DemoState) => T): T {
   return result
 }
 
+export const DEMO_STATE_RESET_EVENT = 'lumiere:demo-state-reset'
+
+function clearDemoFeatureStorage() {
+  if (typeof localStorage !== 'undefined') {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      if (
+        k === 'lumiere.operations.store.v51' ||
+        k.startsWith('lumiere-event-manager-preview-v1:') ||
+        k.startsWith('lumiere.ground-crew.') ||
+        k.startsWith('lumiere-moodboard-')
+      ) {
+        keysToRemove.push(k)
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k)
+    }
+  }
+  if (typeof sessionStorage !== 'undefined') {
+    const sessionKeys: string[] = []
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i)
+      if (!k) continue
+      if (
+        k === 'lumiere.warehouse.selectedEventId' ||
+        k.startsWith('lumiere-approval-handoff-v1:')
+      ) {
+        sessionKeys.push(k)
+      }
+    }
+    for (const k of sessionKeys) {
+      sessionStorage.removeItem(k)
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DEMO_STATE_RESET_EVENT))
+  }
+}
+
 export function resetDemoState() {
+  clearDemoFeatureStorage()
   state = seedState()
   save(state)
   notify()

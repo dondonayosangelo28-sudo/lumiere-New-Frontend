@@ -15,6 +15,7 @@ import {
   Store,
   TriangleAlert,
   Truck,
+  UserRound,
   UsersRound,
   CalendarDays,
   type LucideIcon,
@@ -55,7 +56,9 @@ export const roleModules: Record<Role, RoleModule[]> = {
     { key: 'dispatch-returns', label: 'Dispatch & Returns', icon: Truck, description: 'Track outbound manifests, returns, reconciliation, and incident reports.' },
   ],
   'Ground Crew': [
-    { key: 'my-work', label: 'My Work', icon: ClipboardCheck, description: 'View your production and event assignments and open event operations.' },
+    { key: 'events', label: 'Events', icon: ClipboardCheck, description: 'Open assigned events, production builds, onsite stages, and attendance.' },
+    { key: 'calendar', label: 'Calendar', icon: CalendarDays, description: 'View scheduled shifts by day and submit leave requests.' },
+    { key: 'profile', label: 'Profile', icon: UserRound, description: 'View account profile, role scope, notifications, and settings.' },
   ],
 }
 

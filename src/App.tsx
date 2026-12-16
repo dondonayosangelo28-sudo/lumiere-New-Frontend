@@ -68,6 +68,7 @@ export default function App() {
         openInvitation={(token) => (signOut(), navigate('/set-password', token))}
         openRecovery={() => (signOut(), navigate('/forgot-password'))}
         onReset={() => (setNotice(signOutForDemoReset()), setProjects(seedProjects), setDeletedProjects(seedDeletedProjects), resetRoute())}
+        hideMobileTrigger={account?.role === 'Ground Crew'}
       />
     </Suspense>
   )
@@ -79,10 +80,10 @@ export default function App() {
   const isAdmin = account.role === 'System Admin'
   const page = (
     <>
-      {route === 'overview' && (isAdmin ? <Overview onOpen={open} /> : <RoleDashboard account={account} go={go} projectData={projectProps} />)}
+      {route === 'overview' && (isAdmin ? <Overview onOpen={open} /> : <RoleDashboard account={account} go={go} projectData={projectProps} onLogout={logout} />)}
       {route === 'security' && <SecurityPage key={securityIntent ? intent!.id : 'security'} account={account} go={go} onLogout={logout} initialTab={securityIntent?.tab} initialFailedLast24h={securityIntent?.failedLast24h} />}
       {route === 'audit-logs' && <AuditLogsPage account={account} go={go} />}
-      {route.startsWith('module-') && !isEventManagerRoute(route) && <RoleModulePage account={account} route={route} go={go} />}
+      {route.startsWith('module-') && !isEventManagerRoute(route) && <RoleModulePage account={account} route={route} go={go} onLogout={logout} />}
       {isEventManagerRoute(route) && <EventManager key={`${account.id}:${account.email}:${route}`} route={route} user={{ name: accountName(account), email: account.email }} />}
       {route === 'accounts' && <AccountsPage key={accountsIntent ? intent!.id : 'accounts'} actor={account} onHome={home} openAccountId={openAccountId} onOpened={() => setOpenAccountId(null)} initialRole={accountsIntent?.role} initialStatus={accountsIntent?.status} />}
       {route === 'accounts-deleted' && <AccountsPage key="deleted" deleted actor={account} onHome={home} />}

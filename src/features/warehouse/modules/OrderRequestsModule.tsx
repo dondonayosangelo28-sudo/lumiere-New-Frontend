@@ -644,23 +644,9 @@ export default function OrderRequestsModule({
                   </Badge>
                 </span>
                 {openEventDeficits.length > 0 && (
-                  <>
-                    <Badge tone="danger">
-                      {openEventDeficits.length} shortage{openEventDeficits.length === 1 ? "" : "s"}
-                    </Badge>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onNavigate("module-replenishment-deficits", {
-                          eventId: order.eventId,
-                          subView: "deficits",
-                        })
-                      }
-                      className="text-xs font-semibold text-accent underline underline-offset-2 hover:opacity-80"
-                    >
-                      View shortages
-                    </button>
-                  </>
+                  <Badge tone="danger">
+                    {openEventDeficits.length} shortage{openEventDeficits.length === 1 ? "" : "s"}
+                  </Badge>
                 )}
               </div>
             </div>
@@ -1021,7 +1007,7 @@ export default function OrderRequestsModule({
                             <tr key={line.assetId}>
                               <th scope="row" className="py-3 pr-4 text-left font-medium">
                                 <div className="flex items-center gap-3">
-                                  <Visual src={line.image} label={line.name} icon={Box} className="size-10 shrink-0 rounded-md" />
+                                  <Visual src={line.image} label={line.name} icon={Box} fit="contain" className="size-10 shrink-0 rounded-md [&_img]:p-1" />
                                   <div>
                                     <div>{line.name}</div>
                                     <div className="text-xs font-normal text-muted-foreground">{line.assetCode} · {line.category}</div>

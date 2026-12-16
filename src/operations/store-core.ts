@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { accountName, getState, subscribe } from "../auth/store"
+import { accountName, DEMO_STATE_RESET_EVENT, getState, subscribe } from "../auth/store"
 import {
   assets as catalogAssets,
   syncCatalogAssetsFromInventory,
@@ -112,17 +112,20 @@ export function zoneForInventoryCategory(category: string): string {
 }
 
 function buildSeedInventory(): WarehouseInventoryItem[] {
+  const seedAllocatedByAsset: Record<string, number> = {
+    "evtast-0016": 12,
+    "evtast-0019": 24,
+    "evtast-0001": 10,
+    "evtast-0022": 16,
+    "evtast-0010": 8,
+    "evtast-0023": 12,
+    "evtast-0021": 15,
+    "evtast-0020": 30,
+  }
   return catalogAssets.slice(0, 23).map((item, index) => {
     const isSeating = item.category === "Furniture"
-    const totalStock = isSeating ? 160 : item.category === "Decor" ? 60 : 28
-    const allocatedStock =
-      item.id === "evtast-0001"
-        ? 12
-        : item.id === "evtast-0010"
-          ? 24
-          : item.id === "evtast-0018"
-            ? 1
-            : 0
+    const totalStock = Math.max(item.stock ?? 40, isSeating ? 160 : 48)
+    const allocatedStock = seedAllocatedByAsset[item.id] ?? 0
     return {
       assetId: item.id,
       assetCode: `AST-${String(index + 1).padStart(4, "0")}`,
@@ -672,251 +675,658 @@ export function migrateOperationsStore(
 function buildInitialOperationsStore(): OperationsStoreState {
   const inventory = buildSeedInventory()
   const findCatalog = (id: string) => catalogAssets.find((a) => a.id === id)
-  const chandelier = findCatalog("evtast-0001")
-  const chair = findCatalog("evtast-0010")
-  const arch = findCatalog("evtast-0018")
+  const makeStockLine = (assetId: string, fallbackName: string, qty: number): StockAllocationLine => {
+    const asset = findCatalog(assetId)
+    const index = catalogAssets.findIndex((a) => a.id === assetId)
+    return {
+      assetId,
+      assetCode: `AST-${String((index >= 0 ? index : 0) + 1).padStart(4, "0")}`,
+      name: asset?.name ?? fallbackName,
+      category: asset?.category ?? "Decor",
+      image: asset?.image ?? `/event-manager-images/cutouts/${assetId}.webp`,
+      unit: asset?.unit ?? "pieces",
+      approvedRequestedQty: qty,
+      allocatedQty: qty,
+      deficitQty: 0,
+      releasedForLoadQty: 0,
+      loadedQty: 0,
+      loadingVerified: false,
+      returnedQty: 0,
+    }
+  }
 
-  const seedEventId = "evt-celeste-marcos"
-  const seedEventTitle = "Celeste & Marcos Garden Reception"
+  const crewNames: Record<string, string> = {
+    "crew1@demo.com": "Demo Ground Crew 1",
+    "crew2@demo.com": "Demo Ground Crew 2",
+    "crew3@demo.com": "Demo Ground Crew 3",
+    "crew4@demo.com": "Demo Ground Crew 4",
+    "crew5@demo.com": "Demo Ground Crew 5",
+    "crew6@demo.com": "Demo Ground Crew 6",
+    "crew7@demo.com": "Demo Ground Crew 7",
+  }
 
-  const customSpec1: CustomFabricationSpec = {
-    id: "cust-celeste-monogram-arch",
-    name: "Bespoke Brass & Travertine Monogram Plinth Pair",
-    requestedQty: 2,
-    dimensions: "2.4m H × 0.9m W × 0.6m D",
-    materials:
-      "Brushed brass framing, honed travertine panels, weighted steel baseplate",
-    colors: "Warm Champagne Gold (#C8A96A) & Ivory Travertine (#F3EFE6)",
-    finish: "Satin matte lacquer with weather-sealed seams",
-    buildInstructions:
-      "Weld internal steel baseplate for wind stability at Glasshouse Lawn. Mount laser-cut C&M monogram at 1.65m eye level and conceal warm LED uplight channel in base.",
-    referenceImages: ["/event-manager-images/arch-lattice.jpg"],
+  const makeRoster = (eventId: string, emails: string[], addedAt: string): EventRosterMember[] =>
+    emails.map((email) => ({
+      id: `ros-${eventId}-${email.split("@")[0]}`,
+      eventId,
+      crewEmail: email,
+      crewName: crewNames[email] ?? email,
+      addedAt,
+      addedByEmail: "warehouseops@demo.com",
+      needsWarehouseReview: false,
+    }))
+
+  const makeOnsiteDutiesAndSchedules = (
+    eventId: string,
+    leadEmail: string,
+    crewEmails: string[],
+    startDateTime: string,
+    endDateTime: string,
+  ) => {
+    const schedule = validateAndComputeShiftSchedule({ startDateTime, endDateTime })
+    const breakMinutes = schedule.ok ? schedule.breakMinutes : 60
+    const plannedProductiveHours = schedule.ok ? schedule.plannedProductiveHours : 8
+    const dailyProductiveHoursByManilaDate = schedule.ok
+      ? schedule.dailyProductiveHoursByManilaDate
+      : { [startDateTime.slice(0, 10)]: plannedProductiveHours }
+
+    const eventAssignments = crewEmails.map((email) => ({
+      id: `evasg-${eventId}-${email.split("@")[0]}`,
+      eventId,
+      kind: "event-ops" as const,
+      phase: "event" as const,
+      activityType: "event" as const,
+      crewEmail: email,
+      crewName: crewNames[email] ?? email,
+      role: email === leadEmail ? ("working-lead" as const) : ("crew" as const),
+      instructions:
+        email === leadEmail
+          ? "Onsite Event Lead: oversee dispatch loading verification, venue arrival check, supplier handoff, and post-event pull-out."
+          : "Onsite Crew: assist with load-in, table/asset staging, and post-event strike.",
+      status: "In Progress" as const,
+      updatedAt: `${startDateTime}:00+08:00`,
+    }))
+    const eventSchedules = crewEmails.map((email) => ({
+      id: `evsch-${eventId}-${email.split("@")[0]}`,
+      eventId,
+      assignmentId: `evasg-${eventId}-${email.split("@")[0]}`,
+      crewEmail: email,
+      crewName: crewNames[email] ?? email,
+      startDateTime,
+      endDateTime,
+      breakMinutes,
+      plannedProductiveHours,
+      dailyProductiveHoursByManilaDate,
+      activityType: "event" as const,
+      status: "scheduled" as const,
+    }))
+    return { eventAssignments, eventSchedules }
+  }
+
+  const makeFabJob = (params: {
+    id: string
+    eventId: string
+    eventTitle: string
+    spec: CustomFabricationSpec
+    leadEmail: string
+    crewEmails: string[]
+    startDateTime: string
+    endDateTime: string
+    createdAt: string
+  }): FabricationJob => {
+    const schedule = validateAndComputeShiftSchedule({
+      startDateTime: params.startDateTime,
+      endDateTime: params.endDateTime,
+    })
+    const breakMinutes = schedule.ok ? schedule.breakMinutes : 60
+    const plannedProductiveHours = schedule.ok ? schedule.plannedProductiveHours : 7
+    const dailyProductiveHoursByManilaDate = schedule.ok
+      ? schedule.dailyProductiveHoursByManilaDate
+      : { [params.startDateTime.slice(0, 10)]: plannedProductiveHours }
+    return {
+      id: params.id,
+      eventId: params.eventId,
+      eventTitle: params.eventTitle,
+      customItemId: params.spec.id,
+      spec: params.spec,
+      status: "In Production",
+      assignedCrewEmails: params.crewEmails,
+      participantEmails: params.crewEmails,
+      assignmentMode: "group",
+      inheritedLeadEmail: params.leadEmail,
+      inheritedLeadName: crewNames[params.leadEmail],
+      productionLeadEmail: params.leadEmail,
+      productionLeadName: crewNames[params.leadEmail],
+      assignments: params.crewEmails.map((email) => ({
+        id: `jasg-${params.id}-${email.split("@")[0]}`,
+        eventId: params.eventId,
+        kind: "production" as const,
+        jobId: params.id,
+        activityType: "fabrication" as const,
+        crewEmail: email,
+        crewName: crewNames[email] ?? email,
+        role: email === params.leadEmail ? ("working-lead" as const) : ("crew" as const),
+        instructions:
+          email === params.leadEmail
+            ? `Production Team Lead: coordinate ${params.spec.name} build, QC check, and Warehouse verification submission.`
+            : `Production Crew: fabricate and finish ${params.spec.name} per build specs.`,
+        status: "In Progress" as const,
+        progressPercent: 45,
+        updatedAt: params.createdAt,
+      })),
+      schedules: params.crewEmails.map((email) => ({
+        id: `jsch-${params.id}-${email.split("@")[0]}`,
+        eventId: params.eventId,
+        jobId: params.id,
+        assignmentId: `jasg-${params.id}-${email.split("@")[0]}`,
+        crewEmail: email,
+        crewName: crewNames[email] ?? email,
+        startDateTime: params.startDateTime,
+        endDateTime: params.endDateTime,
+        breakMinutes,
+        plannedProductiveHours,
+        dailyProductiveHoursByManilaDate,
+        activityType: "fabrication" as const,
+        status: "scheduled" as const,
+      })),
+      progressPercent: 45,
+      completedQty: 0,
+      materialsVerified: true,
+      linkedShiftPhotoIds: [],
+      releasedForLoading: false,
+      updatedAt: params.createdAt,
+      submissions: [],
+    }
+  }
+
+  // Event 1: 22nd Birthday Angelo Dondonayos (Dec 18, 2026)
+  const specAngelo: CustomFabricationSpec = {
+    id: "cust-angelo-backdrop",
+    name: "Backlit 22 backdrop",
+    requestedQty: 1,
+    dimensions: "2.4m H × 3.2m W × 0.45m D",
+    materials: "CNC-routed matte midnight-blue acrylic face, powder-coated steel truss frame, 24V warm-cool LED strip array",
+    colors: "Midnight Blue (#102542) & Cool Silver Glow (#E2E8F0)",
+    finish: "Satin anti-glare architectural paint with diffused acrylic edge halo",
+    buildInstructions: "Recess 24V power supply in weighted rear plinth; test dimmer controller and stage-anchor ballast prior to dispatch.",
+    referenceImages: ["/event-manager-images/newyear.jpg"],
     estimatedHoursPerUnitOrSet: 8,
     estimateBasis: "per-unit",
   }
-
-  const seedOrder: WarehouseOrderRequest = {
+  const angeloOnsite = makeOnsiteDutiesAndSchedules(
+    "evt-angelo-22",
+    "crew5@demo.com",
+    ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com"],
+    "2026-12-18T14:00",
+    "2026-12-18T23:59",
+  )
+  const orderAngelo: WarehouseOrderRequest = {
     id: "ORD-2026-0101",
-    eventId: seedEventId,
-    projectId: seedEventId,
-    moodBoardId: `pitch:${seedEventId}`,
-    eventTitle: seedEventTitle,
-    clientName: "Celeste Villanueva",
-    clientEmail: "celeste.villanueva@velvetatelier.ph",
-    venue: "The Glasshouse at Fernbrook, Alabang",
-    startDateTime: "2026-04-25T16:00",
-    endDateTime: "2026-04-25T23:00",
-    theme: "Glasshouse Botanical",
-    pax: 180,
-    approvalNote:
-      "Approved by Celeste Villanueva after live presentation; reserve arch, crystal chandeliers, and chairs.",
+    eventId: "evt-angelo-22",
+    projectId: "evt-angelo-22",
+    moodBoardId: "pitch:evt-angelo-22",
+    eventTitle: "22nd Birthday Angelo Dondonayos",
+    clientName: "Angelo Dondonayos",
+    clientEmail: "angelo.dondonayos@example.ph",
+    venue: "Metro Manila function hall",
+    startDateTime: "2026-12-18T18:00",
+    endDateTime: "2026-12-18T23:30",
+    theme: "Midnight Blue",
+    pax: 100,
+    approvalNote: "Approved for Midnight Blue 22nd birthday celebration; stock vases, LED candles, AV wall/sound rental, and backlit 22 backdrop confirmed.",
     approvedByName: "Event Manager",
     approvedByEmail: "eventmanager@demo.com",
-    approvedAt: "2026-04-12T18:10:00.000Z",
-    revisionAtApproval: 3,
+    approvedAt: "2026-12-03T08:00:00.000Z",
+    revisionAtApproval: 2,
     stockLines: [
-      {
-        assetId: "evtast-0001",
-        assetCode: "AST-0001",
-        name: chandelier?.name ?? "Empire Crystal Chandelier",
-        category: chandelier?.category ?? "Lighting",
-        image: chandelier?.image ?? "/event-assets/evtast-0001.png",
-        unit: chandelier?.unit ?? "piece",
-        approvedRequestedQty: 12,
-        allocatedQty: 12,
-        deficitQty: 0,
-        releasedForLoadQty: 12,
-        loadedQty: 12,
-        loadingVerified: true,
-        returnedQty: 12,
-      },
-      {
-        assetId: "evtast-0010",
-        assetCode: "AST-0010",
-        name: chair?.name ?? "Gold Chiavari Dining Chair",
-        category: chair?.category ?? "Furniture",
-        image: chair?.image ?? "/event-assets/evtast-0010.png",
-        unit: chair?.unit ?? "chair",
-        approvedRequestedQty: 24,
-        allocatedQty: 24,
-        deficitQty: 0,
-        releasedForLoadQty: 24,
-        loadedQty: 24,
-        loadingVerified: true,
-        returnedQty: 24,
-      },
-      {
-        assetId: "evtast-0018",
-        assetCode: "AST-0018",
-        name: arch?.name ?? "White Lattice Ceremony Arch",
-        category: arch?.category ?? "Structure",
-        image: arch?.image ?? "/event-assets/evtast-0018.png",
-        unit: arch?.unit ?? "set",
-        approvedRequestedQty: 1,
-        allocatedQty: 1,
-        deficitQty: 0,
-        releasedForLoadQty: 1,
-        loadedQty: 1,
-        loadingVerified: true,
-        returnedQty: 1,
-      },
+      makeStockLine("evtast-0016", "Clear glass vase", 12),
+      makeStockLine("evtast-0019", "Crystal candle holder", 24),
     ],
-    customSpecs: [customSpec1],
+    customSpecs: [specAngelo],
     rentals: [
       {
-        id: "rnt-celeste-1",
-        eventId: seedEventId,
-        vendorId: "sample-lighting",
-        vendorName: "Sinag Stage Lighting",
-        category: "Lighting supplier",
-        itemName:
-          "Low-profile aluminum box truss & warm architectural wash package (12m span)",
-        contact: "ops@sinaglighting.ph · +63 917 555 0141",
-        ApprovedRequestedQty: 4,
+        id: "rnt-angelo-1",
+        eventId: "evt-angelo-22",
+        vendorId: "sample-av",
+        vendorName: "Hiraya Audiovisual",
+        category: "AV supplier",
+        itemName: "LED wall and sound system",
+        contact: "bookings@hirayaav.ph · +63 917 555 0102",
+        ApprovedRequestedQty: 1,
         directToVenue: true,
-        notes:
-          "Confirm low-profile chain hoist clearance with Fernbrook engineering before load-in.",
-        bookingReference: "SNG-2026-8841",
-        confirmationStatus: "Pending Confirmation",
+        notes: "4m × 2.5m P2.6 LED wall with dual line-array speakers and wireless mics; load-in at 10:00 AM.",
+        bookingReference: "HRV-2026-1218",
+        confirmationStatus: "Confirmed",
         eLetter: {
-          supplierName: "Sinag Stage Lighting",
-          supplierContact: "ops@sinaglighting.ph · +63 917 555 0141",
-          eventTitle: seedEventTitle,
-          eventDates: "Apr 25, 2026, 4:00 PM – 11:00 PM",
-          venue: "The Glasshouse at Fernbrook, Alabang",
-          itemsSummary:
-            "Low-profile aluminum box truss & warm architectural wash package (12m span)",
-          quantity: 4,
-          deliveryLocation:
-            "Direct-to-Venue — Fernbrook Service Gate B, Alabang",
-          deliveryArrangements:
-            "Supplier delivers directly to venue by 09:00 AM on Apr 25, 2026; Ground Crew Team Lead verifies receipt at Venue Arrival.",
-          returnArrangements:
-            "Supplier strike pickup at venue at 11:45 PM after event; Team Lead verifies handback count and condition.",
+          supplierName: "Hiraya Audiovisual",
+          supplierContact: "bookings@hirayaav.ph · +63 917 555 0102",
+          eventTitle: "22nd Birthday Angelo Dondonayos",
+          eventDates: "Dec 18, 2026, 6:00 PM – 11:30 PM",
+          venue: "Metro Manila function hall",
+          itemsSummary: "LED wall and sound system",
+          quantity: 1,
+          deliveryLocation: "Direct-to-Venue — Metro Manila function hall Service Bay",
+          deliveryArrangements: "Supplier delivers directly to venue by 10:00 AM on Dec 18, 2026; Onsite Event Lead verifies setup.",
+          returnArrangements: "Supplier strike pickup at venue after 11:30 PM; Onsite Event Lead confirms handback.",
           preparedByEmail: "warehouseops@demo.com",
           preparedByName: "Warehouse Operations Manager",
-          preparedAt: "2026-04-13T09:30:00.000Z",
+          preparedAt: "2026-12-03T09:00:00.000Z",
         },
       },
     ],
-    crewAssignments: [
-      {
-        id: "asg-celeste-crew-1",
-        eventId: seedEventId,
-        crewEmail: "crew@demo.com",
-        crewName: "Ground Crew",
-        schedule: "Apr 25, 2026 · 07:00 AM – 11:59 PM",
-        duties:
-          "Lead dispatch loading verification, venue arrival inspection, direct-to-venue truss receipt check, and post-event return audit.",
-        shiftLabel: "Shift 1 — Fabrication & Ingress Prep",
-        taskStatus: "InProgress",
-        startedAt: "2026-04-13T08:00:00.000Z",
-        updatedAt: "2026-04-13T10:15:00.000Z",
-      },
-    ],
-    teamLeadEmail: "crew@demo.com",
-    teamLeadName: "Ground Crew",
+    crewAssignments: [],
+    eventRoster: makeRoster(
+      "evt-angelo-22",
+      ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com"],
+      "2026-12-03T09:00:00.000Z",
+    ),
+    eventAssignments: angeloOnsite.eventAssignments,
+    eventSchedules: angeloOnsite.eventSchedules,
+    teamLeadEmail: "crew5@demo.com",
+    teamLeadName: "Demo Ground Crew 5",
     teamLeadExplicitlySelected: true,
     teamLeadHistory: [
       {
-        id: "tlh-celeste-1",
-        newLeadEmail: "crew@demo.com",
-        newLeadName: "Ground Crew",
+        id: "tlh-angelo-1",
+        newLeadEmail: "crew5@demo.com",
+        newLeadName: "Demo Ground Crew 5",
         changedByEmail: "warehouseops@demo.com",
         changedByName: "Warehouse Operations Manager",
-        changedAt: "2026-04-13T08:00:00.000Z",
-        reason:
-          "Initial Team Lead designation for Celeste & Marcos Garden Reception.",
+        changedAt: "2026-12-03T09:00:00.000Z",
+        reason: "Onsite Event Lead assigned for 22nd Birthday Angelo Dondonayos.",
       },
     ],
     manifestPrepared: true,
-    manifestPreparedAt: "2026-04-13T11:00:00.000Z",
+    manifestPreparedAt: "2026-12-03T10:00:00.000Z",
     manifestPreparedBy: "Warehouse Operations Manager",
     warehouseClosed: false,
     isPreviewSeed: true,
-    moodBoardNotes:
-      "Outdoor-to-glasshouse transition reception; custom monogram plinth pair at ceremony arch entrance. Maintain warm champagne gold and ivory travertine styling across entry and dining zones.",
+    moodBoardNotes: "Midnight Blue lounge layout for 100 guests. 12 glass vases and 24 LED candles on cocktail and VIP tables; backlit 22 backdrop centered behind main stage.",
     moodBoardPins: [
-      {
-        id: "pin-celeste-1",
-        title: "Garden romance",
-        image: "/event-manager-images/garden.jpg",
-        x: 5,
-        y: 5,
-        width: 300,
-        rotation: -2,
-      },
-      {
-        id: "pin-celeste-2",
-        title: "Pink rose bouquet",
-        image: "/event-manager-images/cutouts/evtast-0001.webp",
-        x: 45,
-        y: 12,
-        width: 180,
-        rotation: 1,
-      },
+      { id: "pin-angelo-1", title: "Midnight Blue", image: "/event-manager-images/newyear.jpg", x: 5, y: 5, width: 300, rotation: -1 },
+      { id: "pin-angelo-2", title: "Clear glass vase", image: "/event-manager-images/cutouts/evtast-0016.webp", x: 46, y: 12, width: 180, rotation: 1 },
     ],
   }
+  const fabAngelo = makeFabJob({
+    id: "fab-angelo-22",
+    eventId: "evt-angelo-22",
+    eventTitle: "22nd Birthday Angelo Dondonayos",
+    spec: specAngelo,
+    leadEmail: "crew4@demo.com",
+    crewEmails: ["crew4@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    startDateTime: "2026-12-15T09:00",
+    endDateTime: "2026-12-15T17:00",
+    createdAt: "2026-12-03T09:00:00.000Z",
+  })
 
-  const seedPhoto: AfterShiftPhoto = {
-    id: "asp-celeste-1",
-    eventId: seedEventId,
-    eventTitle: seedEventTitle,
-    shiftLabel: "Shift 1 — Fabrication Workshop",
-    photoUrl: "/event-manager-images/arch-lattice.jpg",
-    caption:
-      "Completed brass & travertine monogram plinth pair assembly; LED channels tested and satin seal applied.",
-    isFabricationWork: true,
-    fabricationJobId: "fab-celeste-1",
-    submittedByEmail: "crew@demo.com",
-    submittedByName: "Ground Crew",
-    submittedAt: "2026-04-13T17:30:00.000Z",
+  // Event 2: 23rd Birthday Silky Francisco (Feb 11, 2027)
+  const specSilky: CustomFabricationSpec = {
+    id: "cust-silky-arch",
+    name: "Floral welcome arch",
+    requestedQty: 1,
+    dimensions: "2.6m H × 2.2m W × 0.5m D",
+    materials: "Powder-coated champagne aluminum arch frame, high-density floral foam cages, silk-and-fresh blush florals",
+    colors: "Blush Rose (#E8B4B8), Cream (#FAF3E8) & Sage (#7D8E74)",
+    finish: "Satin champagne frame with concealed greenery ties",
+    buildInstructions: "Assemble two-piece arch with weighted lawn baseplates; hydrate floral foam 4 hours before venue load-in.",
+    referenceImages: ["/event-manager-images/garden.jpg"],
+    estimatedHoursPerUnitOrSet: 8,
+    estimateBasis: "per-unit",
   }
-
-  const seedFabJob: FabricationJob = {
-    id: "fab-celeste-1",
-    eventId: seedEventId,
-    eventTitle: seedEventTitle,
-    customItemId: customSpec1.id,
-    spec: customSpec1,
-    status: "Awaiting Verification",
-    assignedCrewEmails: ["crew@demo.com"],
-    participantEmails: ["crew@demo.com"],
-    assignmentMode: "group",
-    inheritedLeadEmail: "crew@demo.com",
-    inheritedLeadName: "Ground Crew",
-    productionLeadEmail: "crew@demo.com",
-    productionLeadName: "Ground Crew",
-    progressPercent: 100,
-    completedQty: 2,
-    materialsVerified: true,
-    linkedShiftPhotoIds: [seedPhoto.id],
-    releasedForLoading: false,
-    updatedAt: "2026-04-13T17:30:00.000Z",
-    submissions: [
+  const silkyOnsite = makeOnsiteDutiesAndSchedules(
+    "evt-silky-23",
+    "crew6@demo.com",
+    ["crew6@demo.com", "crew3@demo.com"],
+    "2027-02-11T13:00",
+    "2027-02-11T23:00",
+  )
+  const orderSilky: WarehouseOrderRequest = {
+    id: "ORD-2027-0201",
+    eventId: "evt-silky-23",
+    projectId: "evt-silky-23",
+    moodBoardId: "pitch:evt-silky-23",
+    eventTitle: "23rd Birthday Silky Francisco",
+    clientName: "Silky Francisco",
+    clientEmail: "silky.francisco@example.ph",
+    venue: "Alabang garden pavilion",
+    startDateTime: "2027-02-11T16:30",
+    endDateTime: "2027-02-11T22:00",
+    theme: "Blush Garden",
+    pax: 80,
+    approvalNote: "Approved for Blush Garden 23rd birthday at Alabang garden pavilion; floral arch, canopy lighting, and table florals locked.",
+    approvedByName: "Event Manager",
+    approvedByEmail: "eventmanager@demo.com",
+    approvedAt: "2026-12-04T09:15:00.000Z",
+    revisionAtApproval: 2,
+    stockLines: [
+      makeStockLine("evtast-0001", "Pink rose bouquet", 10),
+      makeStockLine("evtast-0022", "Brass taper candle holder", 16),
+    ],
+    customSpecs: [specSilky],
+    rentals: [
       {
-        id: "sub-celeste-1",
-        jobId: "fab-celeste-1",
-        eventId: seedEventId,
-        round: 1,
-        submittedByEmail: "crew@demo.com",
-        submittedByName: "Ground Crew",
-        submittedAt: "2026-04-13T17:30:00.000Z",
-        completedQty: 2,
-        photoUrls: [seedPhoto.photoUrl],
-        summary: seedPhoto.caption,
+        id: "rnt-silky-1",
+        eventId: "evt-silky-23",
+        vendorId: "sample-lighting",
+        vendorName: "Sinag Stage Lighting",
+        category: "Lighting supplier",
+        itemName: "Clear canopy and festoon lights",
+        contact: "ops@sinaglighting.ph · +63 917 555 0103",
+        ApprovedRequestedQty: 1,
+        directToVenue: true,
+        notes: "12m × 10m clear-span canopy with warm 2700K festoon string lighting rigged overhead.",
+        bookingReference: "SNG-2027-0211",
+        confirmationStatus: "Confirmed",
+        eLetter: {
+          supplierName: "Sinag Stage Lighting",
+          supplierContact: "ops@sinaglighting.ph · +63 917 555 0103",
+          eventTitle: "23rd Birthday Silky Francisco",
+          eventDates: "Feb 11, 2027, 4:30 PM – 10:00 PM",
+          venue: "Alabang garden pavilion",
+          itemsSummary: "Clear canopy and festoon lights",
+          quantity: 1,
+          deliveryLocation: "Direct-to-Venue — Alabang garden pavilion Lawn Gate",
+          deliveryArrangements: "Supplier delivers and rigs canopy by 11:00 AM on Feb 11, 2027; Onsite Event Lead inspects lighting.",
+          returnArrangements: "Supplier strike pickup at 10:30 PM after event; Onsite Event Lead confirms handback.",
+          preparedByEmail: "warehouseops@demo.com",
+          preparedByName: "Warehouse Operations Manager",
+          preparedAt: "2026-12-04T09:30:00.000Z",
+        },
       },
     ],
+    crewAssignments: [],
+    eventRoster: makeRoster(
+      "evt-silky-23",
+      ["crew3@demo.com", "crew6@demo.com", "crew7@demo.com"],
+      "2026-12-04T09:30:00.000Z",
+    ),
+    eventAssignments: silkyOnsite.eventAssignments,
+    eventSchedules: silkyOnsite.eventSchedules,
+    teamLeadEmail: "crew6@demo.com",
+    teamLeadName: "Demo Ground Crew 6",
+    teamLeadExplicitlySelected: true,
+    teamLeadHistory: [
+      {
+        id: "tlh-silky-1",
+        newLeadEmail: "crew6@demo.com",
+        newLeadName: "Demo Ground Crew 6",
+        changedByEmail: "warehouseops@demo.com",
+        changedByName: "Warehouse Operations Manager",
+        changedAt: "2026-12-04T09:30:00.000Z",
+        reason: "Onsite Event Lead assigned for 23rd Birthday Silky Francisco.",
+      },
+    ],
+    manifestPrepared: true,
+    manifestPreparedAt: "2026-12-04T10:30:00.000Z",
+    manifestPreparedBy: "Warehouse Operations Manager",
+    warehouseClosed: false,
+    isPreviewSeed: true,
+    moodBoardNotes: "Blush Garden twilight dinner for 80 guests. 10 floral centerpieces and 16 lanterns along the pavilion tables; floral welcome arch at garden entry.",
+    moodBoardPins: [
+      { id: "pin-silky-1", title: "Blush Garden", image: "/event-manager-images/garden.jpg", x: 6, y: 6, width: 300, rotation: -2 },
+      { id: "pin-silky-2", title: "Pink rose bouquet", image: "/event-manager-images/cutouts/evtast-0001.webp", x: 48, y: 12, width: 180, rotation: 2 },
+    ],
   }
+  const fabSilky = makeFabJob({
+    id: "fab-silky-23",
+    eventId: "evt-silky-23",
+    eventTitle: "23rd Birthday Silky Francisco",
+    spec: specSilky,
+    leadEmail: "crew6@demo.com",
+    crewEmails: ["crew6@demo.com", "crew7@demo.com"],
+    startDateTime: "2027-02-08T09:00",
+    endDateTime: "2027-02-08T17:00",
+    createdAt: "2026-12-04T09:30:00.000Z",
+  })
+
+  // Event 3: 22nd Birthday Shunrenn Locaylocay (Feb 13, 2027)
+  const specShunrenn: CustomFabricationSpec = {
+    id: "cust-shunrenn-photowall",
+    name: "Pixel-art photo wall",
+    requestedQty: 1,
+    dimensions: "2.4m H × 3.0m W × 0.4m D",
+    materials: "Modular birch plywood grid, UV-printed 8-bit pixel tiles, anodized aluminum cleat frame",
+    colors: "Charcoal (#1E1E24), Arcade Cyan (#22D3EE) & Neon Magenta (#EC4899)",
+    finish: "Matte UV-sealed laminate for flash-free photography",
+    buildInstructions: "Number rear modular panels 1–6 for rapid loft elevator transport; include sandbagged rear A-frame braces.",
+    referenceImages: ["/event-manager-images/birthday.jpg"],
+    estimatedHoursPerUnitOrSet: 8,
+    estimateBasis: "per-unit",
+  }
+  const shunrennOnsite = makeOnsiteDutiesAndSchedules(
+    "evt-shunrenn-22",
+    "crew7@demo.com",
+    ["crew7@demo.com", "crew2@demo.com"],
+    "2027-02-13T13:00",
+    "2027-02-13T23:30",
+  )
+  const orderShunrenn: WarehouseOrderRequest = {
+    id: "ORD-2027-0202",
+    eventId: "evt-shunrenn-22",
+    projectId: "evt-shunrenn-22",
+    moodBoardId: "pitch:evt-shunrenn-22",
+    eventTitle: "22nd Birthday Shunrenn Locaylocay",
+    clientName: "Shunrenn Locaylocay",
+    clientEmail: "shunrenn.locaylocay@example.ph",
+    venue: "Quezon City events loft",
+    startDateTime: "2027-02-13T17:00",
+    endDateTime: "2027-02-13T23:00",
+    theme: "Retro Arcade",
+    pax: 90,
+    approvalNote: "Approved for Retro Arcade 22nd birthday at Quezon City events loft; cocktail tables, display stands, arcade cabinets, and pixel-art photo wall confirmed.",
+    approvedByName: "Event Manager",
+    approvedByEmail: "eventmanager@demo.com",
+    approvedAt: "2026-12-05T10:30:00.000Z",
+    revisionAtApproval: 2,
+    stockLines: [
+      makeStockLine("evtast-0010", "Pink foliage in white vase", 8),
+      makeStockLine("evtast-0023", "Slender brass candle holder", 12),
+    ],
+    customSpecs: [specShunrenn],
+    rentals: [
+      {
+        id: "rnt-shunrenn-1",
+        eventId: "evt-shunrenn-22",
+        vendorId: "sample-equipment",
+        vendorName: "Bayanihan Equipment Rentals",
+        category: "Equipment rental supplier",
+        itemName: "Two arcade cabinets",
+        contact: "rentals@bayanihanequip.ph · +63 917 555 0104",
+        ApprovedRequestedQty: 2,
+        directToVenue: true,
+        notes: "2 upright retro multi-game arcade cabinets with dedicated surge-protected 220V power strips.",
+        bookingReference: "BYN-2027-0213",
+        confirmationStatus: "Confirmed",
+        eLetter: {
+          supplierName: "Bayanihan Equipment Rentals",
+          supplierContact: "rentals@bayanihanequip.ph · +63 917 555 0104",
+          eventTitle: "22nd Birthday Shunrenn Locaylocay",
+          eventDates: "Feb 13, 2027, 5:00 PM – 11:00 PM",
+          venue: "Quezon City events loft",
+          itemsSummary: "Two arcade cabinets",
+          quantity: 2,
+          deliveryLocation: "Direct-to-Venue — Quezon City events loft Freight Lift",
+          deliveryArrangements: "Supplier delivers two cabinets by 1:30 PM on Feb 13, 2027; Onsite Event Lead tests power-on.",
+          returnArrangements: "Supplier pickup at 11:30 PM after party; Onsite Event Lead signs off unit count.",
+          preparedByEmail: "warehouseops@demo.com",
+          preparedByName: "Warehouse Operations Manager",
+          preparedAt: "2026-12-05T11:00:00.000Z",
+        },
+      },
+    ],
+    crewAssignments: [],
+    eventRoster: makeRoster(
+      "evt-shunrenn-22",
+      ["crew2@demo.com", "crew4@demo.com", "crew7@demo.com"],
+      "2026-12-05T11:00:00.000Z",
+    ),
+    eventAssignments: shunrennOnsite.eventAssignments,
+    eventSchedules: shunrennOnsite.eventSchedules,
+    teamLeadEmail: "crew7@demo.com",
+    teamLeadName: "Demo Ground Crew 7",
+    teamLeadExplicitlySelected: true,
+    teamLeadHistory: [
+      {
+        id: "tlh-shunrenn-1",
+        newLeadEmail: "crew7@demo.com",
+        newLeadName: "Demo Ground Crew 7",
+        changedByEmail: "warehouseops@demo.com",
+        changedByName: "Warehouse Operations Manager",
+        changedAt: "2026-12-05T11:00:00.000Z",
+        reason: "Onsite Event Lead assigned for 22nd Birthday Shunrenn Locaylocay.",
+      },
+    ],
+    manifestPrepared: true,
+    manifestPreparedAt: "2026-12-05T12:00:00.000Z",
+    manifestPreparedBy: "Warehouse Operations Manager",
+    warehouseClosed: false,
+    isPreviewSeed: true,
+    moodBoardNotes: "Retro Arcade evening party for 90 guests. 8 cocktail tables, 12 display stands for collectibles, two arcade cabinets, and pixel-art photo wall.",
+    moodBoardPins: [
+      { id: "pin-shunrenn-1", title: "Retro Arcade", image: "/event-manager-images/birthday.jpg", x: 5, y: 6, width: 300, rotation: 1 },
+      { id: "pin-shunrenn-2", title: "Display centerpiece", image: "/event-manager-images/cutouts/evtast-0010.webp", x: 46, y: 14, width: 180, rotation: -1 },
+    ],
+  }
+  const fabShunrenn = makeFabJob({
+    id: "fab-shunrenn-22",
+    eventId: "evt-shunrenn-22",
+    eventTitle: "22nd Birthday Shunrenn Locaylocay",
+    spec: specShunrenn,
+    leadEmail: "crew4@demo.com",
+    crewEmails: ["crew4@demo.com", "crew7@demo.com"],
+    startDateTime: "2027-02-09T09:00",
+    endDateTime: "2027-02-09T17:00",
+    createdAt: "2026-12-05T11:00:00.000Z",
+  })
+
+  // Event 4: 23rd Birthday Alexia Villaverde (Oct 27, 2027)
+  const specAlexia: CustomFabricationSpec = {
+    id: "cust-alexia-backdrop",
+    name: "Mirrored 23 photo backdrop",
+    requestedQty: 1,
+    dimensions: "2.5m H × 3.2m W × 0.45m D",
+    materials: "Shatter-resistant silver mirror acrylic panels, lilac lacquer trim, steel perimeter frame",
+    colors: "Brushed Silver (#D4D4D8) & Soft Lilac (#C4B5FD)",
+    finish: "High-gloss protective film on mirror face (peel onsite after load-in)",
+    buildInstructions: "Transport in foam-lined A-frame crate; keep protective mirror film intact until Makati ballroom setup is complete.",
+    referenceImages: ["/event-manager-images/corporate.jpg"],
+    estimatedHoursPerUnitOrSet: 8,
+    estimateBasis: "per-unit",
+  }
+  const alexiaOnsite = makeOnsiteDutiesAndSchedules(
+    "evt-alexia-23",
+    "crew5@demo.com",
+    ["crew5@demo.com", "crew4@demo.com"],
+    "2027-10-27T14:00",
+    "2027-10-27T23:59",
+  )
+  const orderAlexia: WarehouseOrderRequest = {
+    id: "ORD-2027-1001",
+    eventId: "evt-alexia-23",
+    projectId: "evt-alexia-23",
+    moodBoardId: "pitch:evt-alexia-23",
+    eventTitle: "23rd Birthday Alexia Villaverde",
+    clientName: "Alexia Villaverde",
+    clientEmail: "alexia.villaverde@example.ph",
+    venue: "Makati ballroom",
+    startDateTime: "2027-10-27T18:30",
+    endDateTime: "2027-10-27T23:59",
+    theme: "Silver & Lilac",
+    pax: 120,
+    approvalNote: "Approved for Silver & Lilac 23rd birthday at Makati ballroom; 15 table vases, 30 LED candles, dance floor & uplighting, and mirrored 23 backdrop confirmed.",
+    approvedByName: "Event Manager",
+    approvedByEmail: "eventmanager@demo.com",
+    approvedAt: "2026-12-06T11:45:00.000Z",
+    revisionAtApproval: 2,
+    stockLines: [
+      makeStockLine("evtast-0021", "Clear glass vase", 15),
+      makeStockLine("evtast-0020", "Crystal candle holder", 30),
+    ],
+    customSpecs: [specAlexia],
+    rentals: [
+      {
+        id: "rnt-alexia-1",
+        eventId: "evt-alexia-23",
+        vendorId: "sample-lighting",
+        vendorName: "Sinag Stage Lighting",
+        category: "Lighting supplier",
+        itemName: "Dance floor and uplighting",
+        contact: "ops@sinaglighting.ph · +63 917 555 0103",
+        ApprovedRequestedQty: 1,
+        directToVenue: true,
+        notes: "6m × 6m seamless white-silver dance floor with 16 wireless lilac/warm-white perimeter uplights.",
+        bookingReference: "SNG-2027-1027",
+        confirmationStatus: "Confirmed",
+        eLetter: {
+          supplierName: "Sinag Stage Lighting",
+          supplierContact: "ops@sinaglighting.ph · +63 917 555 0103",
+          eventTitle: "23rd Birthday Alexia Villaverde",
+          eventDates: "Oct 27, 2027, 6:30 PM – 11:59 PM",
+          venue: "Makati ballroom",
+          itemsSummary: "Dance floor and uplighting",
+          quantity: 1,
+          deliveryLocation: "Direct-to-Venue — Makati ballroom Loading Dock",
+          deliveryArrangements: "Supplier delivers dance floor panels and uplights by 1:00 PM on Oct 27, 2027; Onsite Event Lead verifies layout.",
+          returnArrangements: "Supplier strike pickup at midnight after event; Onsite Event Lead verifies handback.",
+          preparedByEmail: "warehouseops@demo.com",
+          preparedByName: "Warehouse Operations Manager",
+          preparedAt: "2026-12-06T12:00:00.000Z",
+        },
+      },
+    ],
+    crewAssignments: [],
+    eventRoster: makeRoster(
+      "evt-alexia-23",
+      ["crew1@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com", "crew6@demo.com"],
+      "2026-12-06T12:00:00.000Z",
+    ),
+    eventAssignments: alexiaOnsite.eventAssignments,
+    eventSchedules: alexiaOnsite.eventSchedules,
+    teamLeadEmail: "crew5@demo.com",
+    teamLeadName: "Demo Ground Crew 5",
+    teamLeadExplicitlySelected: true,
+    teamLeadHistory: [
+      {
+        id: "tlh-alexia-1",
+        newLeadEmail: "crew5@demo.com",
+        newLeadName: "Demo Ground Crew 5",
+        changedByEmail: "warehouseops@demo.com",
+        changedByName: "Warehouse Operations Manager",
+        changedAt: "2026-12-06T12:00:00.000Z",
+        reason: "Onsite Event Lead assigned for 23rd Birthday Alexia Villaverde.",
+      },
+    ],
+    manifestPrepared: true,
+    manifestPreparedAt: "2026-12-06T13:00:00.000Z",
+    manifestPreparedBy: "Warehouse Operations Manager",
+    warehouseClosed: false,
+    isPreviewSeed: true,
+    moodBoardNotes: "Silver & Lilac formal celebration for 120 guests. 15 table vases and 30 LED candles across 15 banquet tables; mirrored 23 photo backdrop at foyer.",
+    moodBoardPins: [
+      { id: "pin-alexia-1", title: "Silver & Lilac", image: "/event-manager-images/corporate.jpg", x: 6, y: 5, width: 300, rotation: -1 },
+      { id: "pin-alexia-2", title: "Table vase", image: "/event-manager-images/cutouts/evtast-0021.webp", x: 47, y: 12, width: 180, rotation: 2 },
+    ],
+  }
+  const fabAlexia = makeFabJob({
+    id: "fab-alexia-23",
+    eventId: "evt-alexia-23",
+    eventTitle: "23rd Birthday Alexia Villaverde",
+    spec: specAlexia,
+    leadEmail: "crew6@demo.com",
+    crewEmails: ["crew6@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    startDateTime: "2027-10-24T09:00",
+    endDateTime: "2027-10-24T17:00",
+    createdAt: "2026-12-06T12:00:00.000Z",
+  })
 
   return migrateOperationsStore({
     version: 2,
     vendors: buildSeedVendors(),
     leaveLetters: [],
     inventory,
-    orderRequests: [seedOrder],
-    fabricationJobs: [seedFabJob],
-    afterShiftPhotos: [seedPhoto],
+    orderRequests: [orderAngelo, orderSilky, orderShunrenn, orderAlexia],
+    fabricationJobs: [fabAngelo, fabSilky, fabShunrenn, fabAlexia],
+    afterShiftPhotos: [],
     incidentReports: [],
     deficitQueue: [],
     acquisitions: [],
@@ -927,6 +1337,15 @@ let cachedStoreRaw: string | null = null
 let cachedStoreState: OperationsStoreState | null = null
 let pendingMemoryState: OperationsStoreState | null = null
 let persistenceWarning: string | null = null
+
+if (typeof window !== "undefined") {
+  window.addEventListener(DEMO_STATE_RESET_EVENT, () => {
+    cachedStoreRaw = null
+    cachedStoreState = null
+    pendingMemoryState = null
+    persistenceWarning = null
+  })
+}
 
 export function getOperationsPersistenceWarning(): string | null {
   return persistenceWarning
@@ -1159,11 +1578,20 @@ export function useOperationsStore(): OperationsStoreState {
         sync()
       }
     }
+    const onDemoReset = () => {
+      cachedStoreRaw = null
+      cachedStoreState = null
+      pendingMemoryState = null
+      persistenceWarning = null
+      sync()
+    }
     window.addEventListener(OPERATIONS_EVENT, sync)
+    window.addEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
     window.addEventListener("storage", onStorage)
     const unsubAuth = subscribe(sync)
     return () => {
       window.removeEventListener(OPERATIONS_EVENT, sync)
+      window.removeEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
       window.removeEventListener("storage", onStorage)
       unsubAuth()
     }

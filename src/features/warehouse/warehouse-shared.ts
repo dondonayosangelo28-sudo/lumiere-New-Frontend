@@ -28,7 +28,7 @@ export function useNotify() {
 export function notifyMutationResult(
   notify: (text: string) => void,
   res: { ok: boolean; error?: string; savedToStorage?: boolean },
-  successMessage: string,
+  successMessage?: string,
 ) {
   if (!res.ok) {
     notify(res.error || "Operation could not be completed.")
@@ -38,7 +38,7 @@ export function notifyMutationResult(
     notify(OPERATIONS_PERSISTENCE_WARNING_TEXT)
     return
   }
-  notify(successMessage)
+  if (successMessage) notify(successMessage)
 }
 
 export const RESOLUTION_OPTIONS: IssueResolutionType[] = [

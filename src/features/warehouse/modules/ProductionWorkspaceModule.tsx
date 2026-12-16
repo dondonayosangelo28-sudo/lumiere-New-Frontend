@@ -460,170 +460,170 @@ export default function ProductionWorkspaceModule({
         <>
           {/* Two-Row Toolbar */}
           <div className="dashboard-surfaces">
-        <Card className="w-full overflow-hidden">
-          {/* Row 1: By event / All items, Search, Crew capacity */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-            <TabBar
-              label="Production view scope"
-              idPrefix="wh-prod-scope"
-              value={scope}
-              onChange={setScope}
-              className="mb-0! shrink-0"
-              tabs={[
-                { key: "By event", label: "By Event" },
-                { key: "All items", label: "All Items" },
-              ]}
-            />
+            <Card className="w-full overflow-hidden">
+              {/* Row 1: By event / All items, Search, Crew capacity */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <TabBar
+                  label="Production view scope"
+                  idPrefix="wh-prod-scope"
+                  value={scope}
+                  onChange={setScope}
+                  className="mb-0! shrink-0"
+                  tabs={[
+                    { key: "By event", label: "By Event" },
+                    { key: "All items", label: "All Items" },
+                  ]}
+                />
 
-            <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
-              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
-                <Search
-                  size={14}
-                  aria-hidden
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-                />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search events or assets"
-                  aria-label="Search production jobs"
-                  className="h-9! pl-9! text-xs!"
-                />
+                <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
+                  <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+                    <Search
+                      size={14}
+                      aria-hidden
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <Input
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Search events or assets"
+                      aria-label="Search production jobs"
+                      className="h-9! pl-9! text-xs!"
+                    />
+                  </div>
+
+                  <Button
+                    variant="outline"
+                    className="h-9 shrink-0 whitespace-nowrap px-3.5 text-xs"
+                    onClick={() => setCapacityOpen(true)}
+                  >
+                    <SlidersHorizontal size={14} />
+                    Crew capacity
+                  </Button>
+                </div>
               </div>
 
-              <Button
-                variant="outline"
-                className="h-9 shrink-0 whitespace-nowrap px-3.5 text-xs"
-                onClick={() => setCapacityOpen(true)}
-              >
-                <SlidersHorizontal size={14} />
-                Crew capacity
-              </Button>
-            </div>
+              <div className="mx-4 border-t border-line" />
+
+              {/* Row 2: Previous, Today, Next, Date Range, 2 weeks / Month */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Previous date range"
+                      onClick={() => setOffset((v) => v - dayCount)}
+                      className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <ArrowLeft size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOffset(0)}
+                      className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next date range"
+                      onClick={() => setOffset((v) => v + dayCount)}
+                      className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+
+                  <div className="relative flex shrink-0 items-center">
+                    <DatePicker
+                      aria-label="Jump to a date"
+                      value={dayKeys[0]}
+                      today={todayKey}
+                      onChange={(nextDate) => {
+                        if (nextDate) {
+                          setOffset(manilaDaysBetween(todayKey, nextDate))
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-left transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <strong className="text-xs font-semibold text-foreground">
+                        {rangeLabel}
+                      </strong>
+                      <span className="text-xs text-muted-foreground">
+                        · {period === "2-week" ? "2-week view" : "1-month view"}
+                      </span>
+                    </DatePicker>
+                  </div>
+                </div>
+
+                <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2.5">
+                  <Segmented
+                    compact
+                    value={period}
+                    onChange={(val) => {
+                      setPeriod(val)
+                      setOffset(0)
+                    }}
+                    options={[
+                      { value: "2-week", label: "2 weeks" },
+                      { value: "month", label: "Month" },
+                    ]}
+                  />
+                </div>
+              </div>
+            </Card>
           </div>
 
-          <div className="mx-4 border-t border-line" />
-
-          {/* Row 2: Previous, Today, Next, Date Range, 2 weeks / Month */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex shrink-0 items-center gap-1">
+          {/* Status Filter Chips (above timeline) */}
+          <div
+            role="group"
+            aria-label="Filter customized assets by status"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {STATUS_FILTERS.map((f) => {
+              const count = statusCounts[f.value]
+              const active = statusFilter === f.value
+              return (
                 <button
+                  key={f.value}
                   type="button"
-                  aria-label="Previous date range"
-                  onClick={() => setOffset((v) => v - dayCount)}
-                  className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  aria-pressed={active}
+                  onClick={() =>
+                    setStatusFilter((cur) =>
+                      f.value === "All" || cur === f.value ? "All" : f.value,
+                    )
+                  }
+                  className={cx(
+                    "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    active
+                      ? "border-amber-400/50 bg-elev text-foreground ring-1 ring-amber-400/30"
+                      : count === 0
+                        ? "border-line/60 bg-card/50 text-muted-foreground/60 hover:text-foreground"
+                        : "border-line bg-card text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  <ArrowLeft size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOffset(0)}
-                  className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next date range"
-                  onClick={() => setOffset((v) => v + dayCount)}
-                  className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  <ArrowRight size={14} />
-                </button>
-              </div>
-
-              <div className="relative flex shrink-0 items-center">
-                <DatePicker
-                  aria-label="Jump to a date"
-                  value={dayKeys[0]}
-                  today={todayKey}
-                  onChange={(nextDate) => {
-                    if (nextDate) {
-                      setOffset(manilaDaysBetween(todayKey, nextDate))
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-left transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  <strong className="text-xs font-semibold text-foreground">
-                    {rangeLabel}
+                  <span
+                    aria-hidden
+                    className={cx("size-2 rounded-full", f.dotClass)}
+                  />
+                  <span>{f.label}</span>
+                  <strong className="font-semibold tabular-nums text-foreground">
+                    {count}
                   </strong>
-                  <span className="text-xs text-muted-foreground">
-                    · {period === "2-week" ? "2-week view" : "1-month view"}
-                  </span>
-                </DatePicker>
-              </div>
-            </div>
-
-            <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2.5">
-              <Segmented
-                compact
-                value={period}
-                onChange={(val) => {
-                  setPeriod(val)
-                  setOffset(0)
+                </button>
+              )
+            })}
+            {(statusFilter !== "All" || query.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("All")
+                  setQuery("")
                 }}
-                options={[
-                  { value: "2-week", label: "2 weeks" },
-                  { value: "month", label: "Month" },
-                ]}
-              />
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Status Filter Chips (above timeline) */}
-      <div
-        role="group"
-        aria-label="Filter customized assets by status"
-        className="flex flex-wrap items-center gap-2"
-      >
-        {STATUS_FILTERS.map((f) => {
-          const count = statusCounts[f.value]
-          const active = statusFilter === f.value
-          return (
-            <button
-              key={f.value}
-              type="button"
-              aria-pressed={active}
-              onClick={() =>
-                setStatusFilter((cur) =>
-                  f.value === "All" || cur === f.value ? "All" : f.value,
-                )
-              }
-              className={cx(
-                "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-                active
-                  ? "border-amber-400/50 bg-elev text-foreground ring-1 ring-amber-400/30"
-                  : count === 0
-                    ? "border-line/60 bg-card/50 text-muted-foreground/60 hover:text-foreground"
-                    : "border-line bg-card text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span
-                aria-hidden
-                className={cx("size-2 rounded-full", f.dotClass)}
-              />
-              <span>{f.label}</span>
-              <strong className="font-semibold tabular-nums text-foreground">
-                {count}
-              </strong>
-            </button>
-          )
-        })}
-        {(statusFilter !== "All" || query.length > 0) && (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("All")
-                setQuery("")
-              }}
-              className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
-            >
-              Clear filters
-            </button>
-          )}
+                className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
         </>
       )}

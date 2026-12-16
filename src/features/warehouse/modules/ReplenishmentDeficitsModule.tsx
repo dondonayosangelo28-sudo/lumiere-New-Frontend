@@ -49,7 +49,7 @@ import { currentSession as summarySession } from "../../../auth/session"
 import {
   notifyMutationResult,
   useNotify,
-} from "../../ground-crew/ground-crew-shared"
+} from "../warehouse-shared"
 import {
   createAcquisitionOrder,
   GENERAL_STOCKROOM_EVENT_ID,
@@ -921,10 +921,17 @@ export default function ReplenishmentDeficitsModule({
         a.assetName.localeCompare(b.assetName),
     )
 
-  // Group Event lines by Event
+  // Group Event replenishment lines by Event (only items that needed replenishment: To order, Ordered, or Received)
   const sortedEventGroups = useMemo<EventGroup[]>(() => {
     const groupsMap = new Map<string, ReplenishmentLine[]>()
     for (const line of eventLines) {
+      const neededReplenishment =
+        Boolean(line.deficit) ||
+        line.missing > 0 ||
+        line.stillToOrder > 0 ||
+        line.onTheWay > 0 ||
+        line.linkedOrders.length > 0
+      if (!neededReplenishment) continue
       const list = groupsMap.get(line.eventId) ?? []
       list.push(line)
       groupsMap.set(line.eventId, list)
@@ -1292,6 +1299,12 @@ export default function ReplenishmentDeficitsModule({
   }
   const drawerLine = liveDrawerLine ?? lastDrawerLineRef.current
 
+  function hasEligiblePrimaryVendorForLine(line: ReplenishmentLine | null | undefined): boolean {
+    if (!line?.primaryVendor) return false
+    if (line.primaryVendor.vendorType === "Rental Asset") return false
+    return activeVendorOptions.some((o) => o.value === line.primaryVendor!.id)
+  }
+
   function resolvePreferredVendorId(assetId: string): string {
     const inv = invById.get(assetId)
     if (
@@ -1300,7 +1313,7 @@ export default function ReplenishmentDeficitsModule({
     ) {
       return inv.primaryVendorId
     }
-    return activeVendorOptions[0]?.value ?? ""
+    return ""
   }
 
   function openLineDrawer(line: ReplenishmentLine) {
@@ -1360,23 +1373,18 @@ export default function ReplenishmentDeficitsModule({
     if (!liveDrawerLine || orderBusy) return
     setOrderError("")
 
-    if (!orderedFromVendorId) {
+    const requiresVendor = hasEligiblePrimaryVendorForLine(liveDrawerLine)
+    if (requiresVendor && !orderedFromVendorId) {
       setOrderError("Select an active supplier before placing an order.")
       return
     }
-    const parsedQty = Number(orderQty)
+    const parsedQty = liveDrawerLine.stillToOrder
     if (
       !Number.isFinite(parsedQty) ||
       !Number.isInteger(parsedQty) ||
       parsedQty < 1
     ) {
-      setOrderError("Order quantity must be a whole number of at least 1.")
-      return
-    }
-    if (parsedQty > liveDrawerLine.stillToOrder) {
-      setOrderError(
-        `Cannot order ${parsedQty}; only ${liveDrawerLine.stillToOrder} unit(s) remain to order on this line.`,
-      )
+      setOrderError("No remaining units to order on this line.")
       return
     }
 
@@ -1404,7 +1412,9 @@ export default function ReplenishmentDeficitsModule({
       notifyMutationResult(
         notify,
         res,
-        `${parsedQty} ${liveDrawerLine.assetName} ordered from ${res.order.supplierName}.`,
+        res.order.supplierName
+          ? `${parsedQty} ${liveDrawerLine.assetName} ordered from ${res.order.supplierName}.`
+          : `${parsedQty} ${liveDrawerLine.assetName} marked as ordered.`,
       )
       setOrderNote("")
       setOrderOpId(
@@ -1439,7 +1449,8 @@ export default function ReplenishmentDeficitsModule({
     const refLabel = ord.poNumber?.trim()
       ? ord.poNumber.trim()
       : `Order #${idx + 1} · ${formatManilaDateShort(toManilaDateKey(ord.createdAt))}`
-    return `${refLabel} · ${ord.supplierName} (${rem} remaining)`
+    const supplierLabel = ord.supplierName || "Supplier not recorded"
+    return `${refLabel} · ${supplierLabel} (${rem} remaining)`
   }
 
   function handleOpenConfirmReceipt(e: FormEvent) {
@@ -1521,7 +1532,7 @@ export default function ReplenishmentDeficitsModule({
       entry.contextLabel,
       entry.type,
       entry.quantity,
-      entry.supplierName || "Not specified",
+      entry.supplierName || "Supplier not recorded",
       entry.lineStatus,
       entry.note || "—",
     ])
@@ -1812,15 +1823,12 @@ export default function ReplenishmentDeficitsModule({
 
               {filteredEvents.length === 0 ? (
                 <EmptyPanel
-                  title="No upcoming events found"
+                  title="No event replenishments found"
                   text="Try another search or change the status filter."
                 />
               ) : (
                 <div className="space-y-2.5">
-                  {(eventFilter === "Received"
-                    ? completedEvents
-                    : activeEvents
-                  ).map((entry) => (
+                  {filteredEvents.map((entry) => (
                     <EventRowCard
                       key={entry.eventId}
                       entry={entry}
@@ -1845,57 +1853,6 @@ export default function ReplenishmentDeficitsModule({
                       }
                     />
                   ))}
-
-                  {eventFilter === "All" && completedEvents.length > 0 && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        aria-expanded={completeExpanded}
-                        onClick={() => setCompleteExpanded((v) => !v)}
-                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-1 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                      >
-                        {completeExpanded ? (
-                          <ChevronDown size={15} aria-hidden="true" />
-                        ) : (
-                          <ChevronRight size={15} aria-hidden="true" />
-                        )}
-                        <span>Received ({completedEvents.length})</span>
-                      </button>
-
-                      {completeExpanded && (
-                        <div className="mt-2 space-y-2.5">
-                          {completedEvents.map((entry) => (
-                            <EventRowCard
-                              key={entry.eventId}
-                              entry={entry}
-                              expanded={expandedEvents.includes(entry.eventId)}
-                              onToggle={() =>
-                                setExpandedEvents((cur) =>
-                                  cur.includes(entry.eventId)
-                                    ? cur.filter((id) => id !== entry.eventId)
-                                    : [...cur, entry.eventId],
-                                )
-                              }
-                              lines={sortLines(entry.lines)}
-                              onLog={openLineDrawer}
-                              onOpenReport={
-                                onNavigate
-                                  ? (report) =>
-                                    onNavigate(
-                                      "module-damage-missing-reports",
-                                      {
-                                        eventId: report.eventId,
-                                        reportId: report.id,
-                                      },
-                                    )
-                                  : undefined
-                              }
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -2209,7 +2166,7 @@ export default function ReplenishmentDeficitsModule({
                                 {entry.quantity} units
                               </span>
                               <span className="break-words text-muted-foreground">
-                                {entry.supplierName || "—"}
+                                {entry.supplierName || "Supplier not recorded"}
                               </span>
                               <span className="break-words text-muted-foreground">
                                 {entry.note || "—"}
@@ -2463,58 +2420,70 @@ export default function ReplenishmentDeficitsModule({
                       </div>
                     )}
 
-                    <Field label="Quantity *">
-                      <Input
-                        type="number"
-                        min={1}
-                        max={drawerLine.stillToOrder}
-                        step={1}
-                        value={orderQty}
-                        onChange={(e) => setOrderQty(e.target.value)}
-                        disabled={orderBusy}
+                    <Field label="Quantity">
+                      <div
                         aria-label="Order quantity"
-                      />
+                        className={cx(
+                          fieldCls,
+                          "flex items-center justify-between bg-elev/40 tabular-nums text-foreground",
+                        )}
+                      >
+                        <span>{drawerLine.stillToOrder}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {drawerLine.stillToOrder === 1 ? "unit" : "units"} remaining to order
+                        </span>
+                      </div>
                     </Field>
 
-                    <Field label="Ordered from *">
-                      <div className="relative">
-                        <Dropdown
-                          aria-label="Ordered from supplier"
-                          value={orderedFromVendorId}
-                          disabled={orderBusy || activeVendorOptions.length === 0}
-                          onChange={(e) =>
-                            setOrderedFromVendorId(e.target.value)
-                          }
-                          className={cx(
-                            fieldCls,
-                            "flex items-center appearance-none pr-9 text-left truncate",
-                          )}
-                        >
-                          {activeVendorOptions.length === 0 ? (
-                            <option value="">No eligible suppliers</option>
-                          ) : (
-                            activeVendorOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))
-                          )}
-                        </Dropdown>
-                        <ChevronDown
-                          size={16}
-                          aria-hidden="true"
-                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-                        />
-                      </div>
-                      <span className="mt-1 block text-[11px] text-muted-foreground">
-                        {drawerLine.primaryVendor &&
-                          drawerLine.primaryVendor.vendorType !== "Rental Asset"
-                          ? orderedFromVendorId === drawerLine.primaryVendor.id
-                            ? "Primary vendor"
-                            : `Primary vendor: ${drawerLine.primaryVendor.name}`
-                          : "No eligible primary vendor set"}
-                      </span>
-                    </Field>
+                    {(() => {
+                      const hasEligiblePrimary = hasEligiblePrimaryVendorForLine(drawerLine)
+                      return (
+                        <Field label={hasEligiblePrimary ? "Ordered from *" : "Ordered from (optional)"}>
+                          <div className="relative">
+                            <Dropdown
+                              aria-label="Ordered from supplier"
+                              value={orderedFromVendorId}
+                              disabled={orderBusy || activeVendorOptions.length === 0}
+                              onChange={(e) =>
+                                setOrderedFromVendorId(e.target.value)
+                              }
+                              className={cx(
+                                fieldCls,
+                                "flex items-center appearance-none pr-9 text-left truncate",
+                              )}
+                            >
+                              {activeVendorOptions.length === 0 ? (
+                                <option value="">No eligible suppliers (optional)</option>
+                              ) : (
+                                <>
+                                  {!hasEligiblePrimary && (
+                                    <option value="">No supplier selected (optional)</option>
+                                  )}
+                                  {activeVendorOptions.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </>
+                              )}
+                            </Dropdown>
+                            <ChevronDown
+                              size={16}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                            />
+                          </div>
+                          <span className="mt-1 block text-[11px] text-muted-foreground">
+                            {drawerLine.primaryVendor &&
+                              drawerLine.primaryVendor.vendorType !== "Rental Asset"
+                              ? orderedFromVendorId === drawerLine.primaryVendor.id
+                                ? "Primary vendor"
+                                : `Primary vendor: ${drawerLine.primaryVendor.name}`
+                              : "No eligible primary vendor set"}
+                          </span>
+                        </Field>
+                      )
+                    })()}
 
                     <div className="border-t border-line pt-3">
                       <Field label="Note">
@@ -2536,17 +2505,13 @@ export default function ReplenishmentDeficitsModule({
                       icon={orderBusy ? Loader2 : Truck}
                       disabled={
                         orderBusy ||
-                        activeVendorOptions.length === 0 ||
                         drawerLine.stillToOrder < 1
                       }
                       className="w-full justify-center"
                     >
                       {orderBusy
                         ? "Saving…"
-                        : `Mark as Ordered · ${Number(orderQty) > 0
-                          ? orderQty
-                          : drawerLine.stillToOrder
-                        }`}
+                        : `Mark as Ordered · ${drawerLine.stillToOrder}`}
                     </Button>
                   </form>
                 )}
@@ -2588,7 +2553,7 @@ export default function ReplenishmentDeficitsModule({
                           {selectedReceiveOrder.poNumber?.trim()
                             ? `${selectedReceiveOrder.poNumber.trim()} · `
                             : ""}
-                          {selectedReceiveOrder.supplierName}
+                          {selectedReceiveOrder.supplierName || "Supplier not recorded"}
                         </span>
                         {(selectedReceiveOrder.receivedQty ?? 0) > 0
                           ? ` (${selectedReceiveOrder.receivedQty} of ${selectedReceiveOrder.quantity} already received)`
@@ -2630,7 +2595,7 @@ export default function ReplenishmentDeficitsModule({
                 </p>
               )}
 
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-[11px] text-muted-foreground">
+              <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-[11px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
                   <CalendarDays size={13} aria-hidden="true" />
                   <span>System date and time</span>
@@ -2662,33 +2627,39 @@ export default function ReplenishmentDeficitsModule({
               const before = drawerLine.inStock
               const after = before + qty
               const orderRef = selectedReceiveOrder.poNumber?.trim()
-                ? `${selectedReceiveOrder.poNumber.trim()} · ${selectedReceiveOrder.supplierName}`
-                : selectedReceiveOrder.supplierName
+                ? `${selectedReceiveOrder.poNumber.trim()} · ${selectedReceiveOrder.supplierName || "Supplier not recorded"}`
+                : selectedReceiveOrder.supplierName || "Supplier not recorded"
               return (
-                <p className="leading-relaxed text-muted-foreground">
-                  <strong className="text-foreground">
-                    {selectedReceiveOrder.assetName}
-                  </strong>{" "}
-                  ({orderRef}): in stock{" "}
-                  <strong className="tabular-nums text-foreground">
-                    {before}
-                  </strong>{" "}
-                  to{" "}
-                  <strong className="tabular-nums text-foreground">
-                    {after}
-                  </strong>
-                  . Receive all {qty} remaining{" "}
-                  {qty === 1 ? "unit" : "units"}
-                  {drawerLine.kind === "replacement"
-                    ? " for damaged/missing replacement."
-                    : "."}
-                </p>
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">
+                      {selectedReceiveOrder.assetName}
+                    </p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {orderRef}
+                    </p>
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-muted-foreground">Stock</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {before} → {after}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-muted-foreground">Receiving</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {qty} {qty === 1 ? "unit" : "units"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               )
             })()}
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 disabled={receiveBusy}
                 onClick={() => setConfirmReceiveOpen(false)}
               >
@@ -2846,8 +2817,8 @@ function EventRowCard({
 
       {expanded && (
         <div className="border-t border-line bg-fg/[0.015] p-3.5">
-          <div className="mb-2.5 text-xs text-muted-foreground">
-            {lines.length} catalog {lines.length === 1 ? "line" : "lines"}
+          <div className="mb-2.5 text-sm text-muted-foreground">
+            {lines.length} replenishment {lines.length === 1 ? "item" : "items"}
           </div>
           {lines.length > 0 ? (
             <StockLinesTable
@@ -2880,20 +2851,20 @@ function StockLinesTable({
     <>
       {/* Desktop Table */}
       <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+        <table className="w-full min-w-[780px] border-collapse text-left text-sm">
           <thead>
-            <tr className="border-b border-line bg-fg/[0.04] text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              <th className="px-3 py-2.5">Item</th>
-              <th className="w-[92px] px-3 py-2.5 text-right">Needed</th>
-              <th className="w-[92px] px-3 py-2.5 text-right">In stock</th>
-              <th className="w-[92px] px-3 py-2.5 text-right">Missing</th>
-              <th className="w-[116px] px-3 py-2.5 text-right">
+            <tr className="border-b border-line bg-fg/[0.04] text-xs font-medium text-muted-foreground">
+              <th className="px-3 py-2.5 font-medium">Item</th>
+              <th className="w-[92px] px-3 py-2.5 text-right font-medium">Needed</th>
+              <th className="w-[92px] px-3 py-2.5 text-right font-medium">In stock</th>
+              <th className="w-[92px] px-3 py-2.5 text-right font-medium">Missing</th>
+              <th className="w-[116px] px-3 py-2.5 text-right font-medium">
                 Units ordered
               </th>
-              <th className="w-[140px] border-l border-line px-4 py-2.5">
+              <th className="w-[140px] border-l border-line px-4 py-2.5 font-medium">
                 Status
               </th>
-              <th className="w-[184px] px-3 py-2.5 text-center">Action</th>
+              <th className="w-[184px] px-3 py-2.5 text-center font-medium">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -2923,11 +2894,11 @@ function StockLinesTable({
               >
                 <th scope="row" className="px-3 py-3 font-medium">
                   <div className="flex flex-col gap-1">
-                    <span className="font-semibold text-foreground">
+                    <span className="font-medium text-foreground">
                       {line.assetName}
                     </span>
                     {line.status === "To order" && line.orderByDateKey && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-normal text-muted-foreground">
                         <span>
                           Order by {formatManilaDateShort(line.orderByDateKey)}
                         </span>
@@ -2941,8 +2912,8 @@ function StockLinesTable({
                       line.daysUntilEvent !== undefined &&
                       line.daysUntilEvent <= 3 &&
                       line.onTheWay > 0 && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-normal text-warning">
-                          <AlertTriangle size={11} aria-hidden="true" />
+                        <span className="inline-flex items-center gap-1 text-xs font-normal text-warning">
+                          <AlertTriangle size={12} aria-hidden="true" />
                           <span>
                             {line.daysUntilEvent < 0
                               ? "Delivery late, event date passed"
@@ -2958,7 +2929,7 @@ function StockLinesTable({
                           e.stopPropagation()
                           onOpenReport(line.report!)
                         }}
-                        className="w-fit cursor-pointer text-[11px] font-normal text-muted-foreground hover:text-foreground hover:underline"
+                        className="w-fit cursor-pointer text-xs font-normal text-muted-foreground hover:text-foreground hover:underline"
                       >
                         View original report
                       </button>
@@ -3008,7 +2979,7 @@ function StockLinesTable({
                       Mark as Received
                     </Button>
                   ) : (
-                    <span className="block w-full text-center text-xs text-muted-foreground">
+                    <span className="block w-full text-center text-sm text-muted-foreground">
                       Received
                     </span>
                   )}
@@ -3214,7 +3185,7 @@ function ExportReportModal({
       e.type,
       e.assetName,
       e.quantity,
-      e.supplierName || "Not specified",
+      e.supplierName || "Supplier not recorded",
       e.contextLabel,
       e.lineStatus,
       e.note || "—",
@@ -3243,7 +3214,7 @@ function ExportReportModal({
     const body = matchingRows
       .map(
         (e) =>
-          `<tr><td>${escapeHtml(formatManilaStamp(e.timestamp))}</td><td>${escapeHtml(e.type)}</td><td>${escapeHtml(e.assetName)}</td><td>${e.quantity}</td><td>${escapeHtml(e.supplierName || "Not specified")}</td><td>${escapeHtml(e.contextLabel)}</td><td>${escapeHtml(e.lineStatus)}</td><td>${escapeHtml(e.note || "—")}</td></tr>`,
+          `<tr><td>${escapeHtml(formatManilaStamp(e.timestamp))}</td><td>${escapeHtml(e.type)}</td><td>${escapeHtml(e.assetName)}</td><td>${e.quantity}</td><td>${escapeHtml(e.supplierName || "Supplier not recorded")}</td><td>${escapeHtml(e.contextLabel)}</td><td>${escapeHtml(e.lineStatus)}</td><td>${escapeHtml(e.note || "—")}</td></tr>`,
       )
       .join("")
     win.document.write(

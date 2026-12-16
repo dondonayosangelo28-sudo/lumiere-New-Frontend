@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { Expand, MapPin, Warehouse } from "lucide-react"
 import type { TransformStyleFunction } from "maplibre-gl"
-import { Map, MapControls, MapMarker, MapRoute, MarkerContent, useMap } from "../../../components/ui/map"
+import { Map, MapControls, MapMarker, MapRoute, MarkerContent, RouteProgress, useMap } from "../../../components/ui/map"
 import type { DispatchBatchDirection } from "../../../operations/types"
 import { DEFAULT_WAREHOUSE_LOCATION, venueMapUrl, type VenueLocation } from "../../../operations/venue-location"
 import { fernbrookRouteBounds, fernbrookRoutes, fernbrookStops, hasFernbrookSampleRoute } from "./fernbrook-sample-route"
@@ -164,15 +164,80 @@ const DISPATCH_ROUTE_COLORS = {
   dark: "#f48a52",
 } as const
 
-function DispatchRouteLine({ coordinates, isDark }: { coordinates: [number, number][]; isDark: boolean }) {
+const ROUTE_DRAW_DURATION_MS = 900
+
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+}
+
+function DispatchRouteLine({
+  coordinates,
+  isDark,
+  animationKey,
+}: {
+  coordinates: [number, number][]
+  isDark: boolean
+  animationKey: string
+}) {
+  const { isLoaded } = useMap()
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion)
+  const [progress, setProgress] = useState(() => (prefersReducedMotion() ? 1 : 0))
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const sync = () => {
+      const reduced = mq.matches
+      setReducedMotion(reduced)
+      if (reduced) setProgress(1)
+    }
+    sync()
+    mq.addEventListener("change", sync)
+    return () => mq.removeEventListener("change", sync)
+  }, [])
+
+  useEffect(() => {
+    if (reducedMotion) {
+      setProgress(1)
+      return
+    }
+    if (!isLoaded) {
+      setProgress(0)
+      return
+    }
+
+    let rafId = 0
+    let startTime: number | null = null
+    setProgress(0)
+
+    const tick = (now: number) => {
+      if (startTime === null) startTime = now
+      const elapsed = now - startTime
+      const t = Math.min(1, elapsed / ROUTE_DRAW_DURATION_MS)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setProgress(eased)
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick)
+      }
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [animationKey, isLoaded, reducedMotion])
+
+  const routeColor = isDark ? DISPATCH_ROUTE_COLORS.dark : DISPATCH_ROUTE_COLORS.light
+
   return (
     <MapRoute
       coordinates={coordinates}
-      color={isDark ? DISPATCH_ROUTE_COLORS.dark : DISPATCH_ROUTE_COLORS.light}
+      color={routeColor}
       width={4}
-      opacity={0.95}
+      opacity={0}
+      progress={progress}
       interactive={false}
-    />
+    >
+      <RouteProgress color={routeColor} width={4} opacity={0.95} />
+    </MapRoute>
   )
 }
 
@@ -245,6 +310,11 @@ export default function DispatchRouteMap({
       : null
 
   const hasRoute = Boolean(activeRouteCoords && activeRouteCoords.length >= 2)
+  const warehouseToVenueCoords = useMemo(() => {
+    if (!activeRouteCoords || activeRouteCoords.length < 2) return null
+    return direction === "return" ? [...activeRouteCoords].reverse() : activeRouteCoords
+  }, [activeRouteCoords, direction])
+  const routeAnimationKey = `${direction}:${routeKey || "sample"}:${venue.longitude},${venue.latitude}:${venue.label}`
   const routeUnavailable =
     !useSampleRoute &&
     (!hasWarehouse || (fetchedRoute?.key === routeKey && fetchedRoute.coordinates === null))
@@ -281,7 +351,13 @@ export default function DispatchRouteMap({
       touchPitch={false}
       maxZoom={17}
     >
-      {hasRoute && activeRouteCoords && <DispatchRouteLine coordinates={activeRouteCoords} isDark={isDark} />}
+      {hasRoute && warehouseToVenueCoords && (
+        <DispatchRouteLine
+          coordinates={warehouseToVenueCoords}
+          isDark={isDark}
+          animationKey={routeAnimationKey}
+        />
+      )}
       {(useSampleRoute || hasWarehouse) && (
         <MapMarker longitude={warehouse.longitude} latitude={warehouse.latitude}>
           <MarkerContent>

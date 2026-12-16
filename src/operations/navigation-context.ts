@@ -14,6 +14,7 @@ import type {
   FabricationJob,
   MigrationReviewFlag,
   OperationsStoreState,
+  WarehouseOrderRequest,
 } from "./types"
 
 export type WarehouseTabKey =
@@ -44,10 +45,13 @@ export type WarehouseSubView =
 
 export type GroundCrewOperationView =
   | "overview"
+  | "event"
   | "loading"
   | "venue-arrival"
+  | "pullout"
   | "evidence"
   | "return-audit"
+  | "attendance"
 
 export type OperationsNavigationContext = {
   eventId?: string
@@ -55,6 +59,8 @@ export type OperationsNavigationContext = {
   reportId?: string
   subView?: WarehouseSubView
   groundCrewOperation?: GroundCrewOperationView
+  workGroup?: "Production" | "Onsite"
+  attendanceDate?: string
   sourceRoute?: string
   updatedAt?: number
 }
@@ -370,24 +376,43 @@ export function resolveOperationsRoute(rawRoute: string): ResolvedOperationsRout
       }
 
     // ── Ground Crew Canonical & Legacy Routes ──
+    case "module-calendar":
+      return {
+        rawRoute,
+        baseRoute,
+        canonicalRoute: "module-calendar",
+        moduleKey: "calendar",
+        isLegacyAlias: false,
+        impliedContext: { ...queryContext },
+      }
+    case "module-profile":
+      return {
+        rawRoute,
+        baseRoute,
+        canonicalRoute: "module-profile",
+        moduleKey: "profile",
+        isLegacyAlias: false,
+        impliedContext: { ...queryContext },
+      }
     case "module-my-work":
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
-        isLegacyAlias: false,
+        canonicalRoute: "module-events",
+        moduleKey: "events",
+        isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: queryContext.groundCrewOperation ?? "overview",
           ...queryContext,
+          sourceRoute: baseRoute,
         },
       }
     case "module-assigned-work":
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
+        canonicalRoute: "module-events",
+        moduleKey: "events",
         isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: queryContext.groundCrewOperation ?? "overview",
@@ -399,8 +424,8 @@ export function resolveOperationsRoute(rawRoute: string): ResolvedOperationsRout
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
+        canonicalRoute: "module-events",
+        moduleKey: "events",
         isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: "loading",
@@ -412,8 +437,8 @@ export function resolveOperationsRoute(rawRoute: string): ResolvedOperationsRout
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
+        canonicalRoute: "module-events",
+        moduleKey: "events",
         isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: "venue-arrival",
@@ -425,8 +450,8 @@ export function resolveOperationsRoute(rawRoute: string): ResolvedOperationsRout
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
+        canonicalRoute: "module-events",
+        moduleKey: "events",
         isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: "evidence",
@@ -438,8 +463,8 @@ export function resolveOperationsRoute(rawRoute: string): ResolvedOperationsRout
       return {
         rawRoute,
         baseRoute,
-        canonicalRoute: "module-my-work",
-        moduleKey: "my-work",
+        canonicalRoute: "module-events",
+        moduleKey: "events",
         isLegacyAlias: true,
         impliedContext: {
           groundCrewOperation: "return-audit",
@@ -560,6 +585,121 @@ export type WarehouseActionQueueItem = {
   actionLabel: string
 }
 
+export type ActiveCrewBlocker = {
+  id: string
+  assignmentId: string
+  eventId: string
+  eventTitle: string
+  jobId?: string
+  jobName?: string
+  crewName: string
+  crewEmail: string
+  reason: string
+  source: "production" | "onsite"
+  latestReportId?: string
+}
+
+function isBlockerWorkReport(
+  log: NonNullable<FabricationJob["contributions"]>[number],
+): boolean {
+  if (log.blockerUpdated === true) return true
+  if (log.blockerUpdated === false) return false
+  if (Boolean(log.blockerReason?.trim())) return true
+  // Attendance-only records never update blocker status
+  if (
+    log.enteredByManager ||
+    log.id.startsWith("wcl-lead-") ||
+    log.id.startsWith("wcl-mgr-") ||
+    log.assignmentId.startsWith("lead-") ||
+    log.assignmentId.startsWith("mgr-")
+  ) {
+    return false
+  }
+  return true
+}
+
+function getLatestReportForAssignment(
+  logs: ReadonlyArray<NonNullable<FabricationJob["contributions"]>[number]>,
+  assignmentId: string,
+) {
+  let latest: (typeof logs)[number] | undefined
+  let latestTs = -Infinity
+  let latestIdx = -1
+  for (let i = 0; i < logs.length; i += 1) {
+    const log = logs[i]
+    if (log.assignmentId !== assignmentId) continue
+    if (!isBlockerWorkReport(log)) continue
+    const parsed = Date.parse(log.blockerUpdatedAt || log.updatedAt || log.submittedAt || "")
+    const ts = Number.isFinite(parsed) ? parsed : 0
+    if (ts > latestTs || (ts === latestTs && i > latestIdx)) {
+      latest = log
+      latestTs = ts
+      latestIdx = i
+    }
+  }
+  return latest
+}
+
+/**
+ * Single shared calculation for active Ground Crew blockers on an event:
+ * - Evaluates each current Ground Crew assignment (`job.assignments` and `order.eventAssignments`) once.
+ * - Uses its latest report (`job.contributions` or `order.eventContributions`); if that report clears
+ *   `blockerReason`, the assignment is not blocked (while preserving all historical reports).
+ * - Falls back to `assignment.blockerReason` only when the assignment has no report.
+ */
+export function getActiveCrewBlockersForEvent(
+  order: WarehouseOrderRequest,
+  eventJobs: ReadonlyArray<FabricationJob>,
+): ActiveCrewBlocker[] {
+  const blockers: ActiveCrewBlocker[] = []
+
+  for (const job of eventJobs) {
+    const logs = job.contributions ?? []
+    for (const asg of job.assignments ?? []) {
+      const latest = getLatestReportForAssignment(logs, asg.id)
+      const reason = latest
+        ? latest.blockerReason?.trim() || ""
+        : asg.blockerReason?.trim() || ""
+      if (!reason) continue
+      blockers.push({
+        id: `act-blocker-job-asg-${asg.id}`,
+        assignmentId: asg.id,
+        eventId: order.eventId,
+        eventTitle: order.eventTitle,
+        jobId: job.id,
+        jobName: job.spec.name,
+        crewName: latest?.crewName || asg.crewName,
+        crewEmail: asg.crewEmail,
+        reason,
+        source: "production",
+        latestReportId: latest?.id,
+      })
+    }
+  }
+
+  const evtLogs = order.eventContributions ?? []
+  for (const asg of order.eventAssignments ?? []) {
+    const latest = getLatestReportForAssignment(evtLogs, asg.id)
+    const reason = latest
+      ? latest.blockerReason?.trim() || ""
+      : asg.blockerReason?.trim() || ""
+    if (!reason) continue
+    blockers.push({
+      id: `act-blocker-evt-asg-${asg.id}`,
+      assignmentId: asg.id,
+      eventId: order.eventId,
+      eventTitle: order.eventTitle,
+      crewName: latest?.crewName || asg.crewName,
+      crewEmail: asg.crewEmail,
+      reason,
+      source: "onsite",
+      latestReportId: latest?.id,
+    })
+  }
+
+  return blockers
+}
+
 export type WarehouseOverviewComputedData = {
   kpis: {
     activeEvents: number
@@ -619,6 +759,8 @@ export function computeWarehouseOverviewData(
   const openStockDeficits = state.deficitQueue.filter(
     (d) => d.status !== "Fulfilled",
   ).length
+
+  const activeCrewBlockersAll: ActiveCrewBlocker[] = []
 
   const eventSummaries: EventStaffingAndReadinessSummary[] = activeOrders.map(
     (order) => {
@@ -818,15 +960,9 @@ export function computeWarehouseOverviewData(
         (d) => d.eventId === order.eventId && d.status !== "Fulfilled",
       ).length
 
-      const crewBlockersCount =
-        order.crewAssignments.filter((a) => a.taskStatus === "Blocked").length +
-        eventJobs.reduce(
-          (acc, j) =>
-            acc +
-            (j.contributions ?? []).filter((c) => Boolean(c.blockerReason))
-              .length,
-          0,
-        )
+      const eventCrewBlockers = getActiveCrewBlockersForEvent(order, eventJobs)
+      activeCrewBlockersAll.push(...eventCrewBlockers)
+      const crewBlockersCount = eventCrewBlockers.length
 
       const unresolvedMigrationFlagsCount =
         (order.migrationReviewFlags ?? []).filter((f) => !f.resolvedAt).length +
@@ -983,53 +1119,44 @@ export function computeWarehouseOverviewData(
     }
   }
 
-  // 2. Crew-reported blockers
-  for (const order of activeOrders) {
-    for (const asg of order.crewAssignments) {
-      if (asg.taskStatus === "Blocked") {
-        actionQueue.push({
-          id: `act-blocker-asg-${asg.id}`,
-          category: "crew-blocker",
-          categoryLabel: "Crew Blocker",
-          severity: "danger",
-          title: `Blocker reported by ${asg.crewName} (${asg.shiftLabel})`,
-          description: asg.blockerReason
-            ? `“${asg.blockerReason}”`
-            : "Crew task marked Blocked and awaiting Warehouse resolution.",
-          eventId: order.eventId,
-          eventTitle: order.eventTitle,
-          targetRoute: "module-crew-scheduling",
-          targetContext: {
-            eventId: order.eventId,
-            subView: "crew",
-          },
-          actionLabel: "Open Crew & Scheduling",
-        })
-      }
-    }
-  }
-  for (const job of state.fabricationJobs) {
-    for (const contrib of job.contributions ?? []) {
-      if (contrib.blockerReason) {
-        actionQueue.push({
-          id: `act-blocker-contrib-${contrib.id}`,
-          category: "crew-blocker",
-          categoryLabel: "Crew Blocker",
-          severity: "danger",
-          title: `Production blocker on ${job.spec.name} (${contrib.crewName})`,
-          description: `“${contrib.blockerReason}”`,
-          eventId: job.eventId,
-          eventTitle: job.eventTitle,
-          jobId: job.id,
-          targetRoute: "module-production",
-          targetContext: {
-            eventId: job.eventId,
-            jobId: job.id,
-            subView: "production",
-          },
-          actionLabel: "Open Production",
-        })
-      }
+  // 2. Crew-reported blockers (shared calculation across Action Queue, Crew blockers, and Needs attention)
+  for (const blocker of activeCrewBlockersAll) {
+    if (blocker.source === "production") {
+      actionQueue.push({
+        id: blocker.id,
+        category: "crew-blocker",
+        categoryLabel: "Crew Blocker",
+        severity: "danger",
+        title: `Production blocker on ${blocker.jobName || "Production job"} (${blocker.crewName})`,
+        description: `“${blocker.reason}”`,
+        eventId: blocker.eventId,
+        eventTitle: blocker.eventTitle,
+        jobId: blocker.jobId,
+        targetRoute: "module-production",
+        targetContext: {
+          eventId: blocker.eventId,
+          jobId: blocker.jobId,
+          subView: "production",
+        },
+        actionLabel: "Open Production",
+      })
+    } else {
+      actionQueue.push({
+        id: blocker.id,
+        category: "crew-blocker",
+        categoryLabel: "Crew Blocker",
+        severity: "danger",
+        title: `Onsite crew blocker reported by ${blocker.crewName}`,
+        description: `“${blocker.reason}”`,
+        eventId: blocker.eventId,
+        eventTitle: blocker.eventTitle,
+        targetRoute: "module-crew-scheduling",
+        targetContext: {
+          eventId: blocker.eventId,
+          subView: "crew",
+        },
+        actionLabel: "Open Crew & Scheduling",
+      })
     }
   }
 

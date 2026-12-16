@@ -2,6 +2,7 @@ import { ArrowRight } from "lucide-react"
 import { Badge, Button, Card } from "../../components/ui/ui"
 import { fmtStamp } from "../event-manager/shared"
 import {
+  computeWarehouseOverviewData,
   resolveOperationsRoute,
   useOperationsNavigationContext,
   useOperationsStore,
@@ -43,10 +44,8 @@ export function WarehouseDashboardSummary({
   const pendingRentals = orders
     .flatMap((order) => order.rentals)
     .filter((rental) => rental.confirmationStatus !== "Confirmed").length
-  const blockers = orders.reduce(
-    (count, order) =>
-      count +
-      order.crewAssignments.filter((assignment) => assignment.taskStatus === "Blocked").length,
+  const blockers = computeWarehouseOverviewData(state).eventSummaries.reduce(
+    (count, summary) => count + summary.readiness.crewBlockersCount,
     0,
   )
 

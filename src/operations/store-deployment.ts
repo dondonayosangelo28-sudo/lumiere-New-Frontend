@@ -1,4 +1,5 @@
 import { getState as getAuthState } from "../auth/store"
+import { recordWorkflowAudit } from "../auth/crossRoleAudit"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import {
   parseManilaDateTimeMs,
@@ -2069,4 +2070,208 @@ export function sendBackAttendanceReport(
 
     return { ok: true, log: foundLog }
   })
+}
+
+/**
+ * Production Team Lead (scoped to assigned job) or Onsite Event Lead (scoped to assigned event):
+ * Records or updates daily roster attendance in `WorkerContributionLog` for each assigned member
+ * of that specific job (`Production`) or event (`Onsite`) on `manilaDate`, syncing directly to Warehouse.
+ */
+export function saveLeadAttendanceRoster(
+  actor: OpsActor,
+  payload: {
+    eventId: string
+    workGroup: "Production" | "Onsite"
+    jobId?: string
+    manilaDate: string
+    entries: {
+      crewEmail: string
+      crewName: string
+      present: boolean
+      hours?: number
+      note?: string
+    }[]
+  },
+): { ok: true; updatedCount: number } | { ok: false; error: string } {
+  const dateKey = payload.manilaDate.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return { ok: false, error: "Invalid Asia/Manila attendance date." }
+  }
+  if (!Array.isArray(payload.entries) || payload.entries.length === 0) {
+    return { ok: false, error: "No crew members on this attendance roster." }
+  }
+
+  let eventLabel = payload.eventId
+  const res = mutateOperationsStore<{ ok: true; updatedCount: number } | { ok: false; error: string }>((draft) => {
+    const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
+    if (!order) return { ok: false, error: "Event Order Request not found." }
+    eventLabel = `${order.eventTitle} (${order.eventId})`
+
+    if (order.warehouseClosed) {
+      return {
+        ok: false,
+        error: "Cannot save attendance after Warehouse event accountability is closed.",
+      }
+    }
+
+    const actorEmail = actor.email.trim().toLowerCase()
+    const job = payload.workGroup === "Production"
+      ? draft.fabricationJobs.find((j) => j.id === payload.jobId && j.eventId === payload.eventId)
+      : undefined
+
+    if (payload.workGroup === "Production") {
+      if (!job) {
+        return { ok: false, error: "Production job not found for this event." }
+      }
+      const prodLeadEmail = (job.productionLeadEmail ?? job.inheritedLeadEmail ?? "").trim().toLowerCase()
+      if (!prodLeadEmail || prodLeadEmail !== actorEmail) {
+        return {
+          ok: false,
+          error: `Only the assigned Production Team Lead (${job.productionLeadName || "Unassigned"}) can record attendance for ${job.spec.name}.`,
+        }
+      }
+    } else {
+      const onsiteLeadEmail = (order.teamLeadEmail ?? "").trim().toLowerCase()
+      if (!onsiteLeadEmail || onsiteLeadEmail !== actorEmail) {
+        return {
+          ok: false,
+          error: `Only the designated Onsite Event Lead (${order.teamLeadName || "Unassigned"}) can record onsite attendance for ${order.eventTitle}.`,
+        }
+      }
+    }
+
+    // Build set of eligible crew emails scoped to this specific job or event
+    const eligibleEmails = new Set<string>()
+    if (payload.workGroup === "Production" && job) {
+      for (const e of job.participantEmails ?? []) eligibleEmails.add(e.trim().toLowerCase())
+      for (const e of job.assignedCrewEmails ?? []) eligibleEmails.add(e.trim().toLowerCase())
+      for (const a of job.assignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
+      for (const s of job.schedules ?? []) {
+        if (s.status === "scheduled") eligibleEmails.add(s.crewEmail.trim().toLowerCase())
+      }
+      const lead = (job.productionLeadEmail ?? job.inheritedLeadEmail ?? "").trim().toLowerCase()
+      if (lead) eligibleEmails.add(lead)
+    } else {
+      for (const r of order.eventRoster ?? []) {
+        if (!r.removedAt) eligibleEmails.add(r.crewEmail.trim().toLowerCase())
+      }
+      for (const a of order.eventAssignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
+      for (const a of order.crewAssignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
+      for (const s of order.eventSchedules ?? []) {
+        if (s.status === "scheduled") eligibleEmails.add(s.crewEmail.trim().toLowerCase())
+      }
+      if (order.teamLeadEmail) eligibleEmails.add(order.teamLeadEmail.trim().toLowerCase())
+    }
+
+    const targetList = job
+      ? (job.contributions ?? (job.contributions = []))
+      : (order.eventContributions ?? (order.eventContributions = []))
+    const now = new Date().toISOString()
+    let updatedCount = 0
+
+    for (const entry of payload.entries) {
+      const cleanEmail = entry.crewEmail.trim().toLowerCase()
+      if (!cleanEmail || !eligibleEmails.has(cleanEmail)) continue
+
+      const existing = targetList.find(
+        (c) => c.crewEmail.trim().toLowerCase() === cleanEmail && c.manilaDate === dateKey,
+      )
+      if (existing?.enteredByManager) {
+        continue
+      }
+
+      const matchedAssignment = job
+        ? (job.assignments ?? []).find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail)
+        : (order.eventAssignments ?? []).find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail) ??
+          order.crewAssignments.find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail)
+
+      const scheduledHours = (job ? (job.schedules ?? []) : (order.eventSchedules ?? []))
+        .filter((s) => s.status === "scheduled" && s.crewEmail.trim().toLowerCase() === cleanEmail)
+        .reduce((sum, s) => sum + (s.dailyProductiveHoursByManilaDate?.[dateKey] ?? 0), 0)
+
+      const attendance: "Present" | "Absent" = entry.present ? "Present" : "Absent"
+      const hours = entry.present
+        ? Math.max(0, Number.isFinite(entry.hours) ? Number(entry.hours) : scheduledHours > 0 ? scheduledHours : 8)
+        : 0
+      const summary =
+        entry.note?.trim() ||
+        `${payload.workGroup} attendance marked ${attendance} by ${actor.name} on ${dateKey}.`
+
+      if (existing) {
+        const prevHistory = existing.decisionHistory ?? [
+          {
+            action: "Submitted" as const,
+            actorEmail: existing.submittedByEmail,
+            actorName: existing.submittedByName,
+            at: existing.submittedAt,
+            note: existing.contributionSummary || undefined,
+          },
+        ]
+        existing.attendance = attendance
+        existing.actualProductiveHours = hours
+        existing.contributionSummary = summary
+        existing.submittedByEmail = actorEmail
+        existing.submittedByName = actor.name
+        existing.submittedAt = now
+        existing.updatedAt = now
+        existing.status = "Submitted"
+        existing.decisionHistory = [
+          ...prevHistory,
+          {
+            action: "Submitted",
+            actorEmail,
+            actorName: actor.name,
+            at: now,
+            note: `${payload.workGroup} roster attendance updated (${attendance})`,
+          },
+        ]
+      } else {
+        targetList.push({
+          id: `wcl-lead-${Date.now().toString(36)}-${targetList.length + 1}-${updatedCount + 1}`,
+          assignmentId:
+            matchedAssignment?.id ??
+            (job ? `lead-job-${job.id}` : `lead-onsite-${order.eventId}`),
+          eventId: order.eventId,
+          ...(job ? { jobId: job.id } : {}),
+          crewEmail: cleanEmail,
+          crewName: entry.crewName.trim() || cleanEmail,
+          manilaDate: dateKey,
+          attendance,
+          actualProductiveHours: hours,
+          contributionSummary: summary,
+          photoUrls: [],
+          submittedByEmail: actorEmail,
+          submittedByName: actor.name,
+          submittedAt: now,
+          updatedAt: now,
+          status: "Submitted",
+          decisionHistory: [
+            {
+              action: "Submitted",
+              actorEmail,
+              actorName: actor.name,
+              at: now,
+              note: `${payload.workGroup} roster attendance (${attendance})`,
+            },
+          ],
+        })
+      }
+      updatedCount += 1
+    }
+
+    return { ok: true, updatedCount }
+  })
+
+  if (res.ok) {
+    recordWorkflowAudit({
+      actor,
+      fallbackRole: "Ground Crew",
+      action: "Production job updated",
+      target: { type: payload.workGroup === "Production" ? "production" : "order", id: payload.jobId ?? payload.eventId, label: eventLabel },
+      description: `Submitted ${payload.workGroup} attendance roster for ${eventLabel} (${dateKey}).`,
+      operationId: `lead-attendance:${payload.eventId}:${payload.jobId ?? "onsite"}:${dateKey}`,
+    })
+  }
+
+  return res
 }
