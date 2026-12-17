@@ -21,8 +21,10 @@ export function PageHeader({
   beforeHeading,
   onHome,
   large,
+  hideCrumbsOnMobile = false,
 }: {
   large?: boolean
+  hideCrumbsOnMobile?: boolean
   crumbs: string[]
   title: string
   subtitle: string
@@ -34,7 +36,7 @@ export function PageHeader({
   const home = onHome ?? (() => navigation?.go('overview'))
   return (
     <div className="mb-7">
-      <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-2 text-[14px] text-muted-foreground">
+      <nav aria-label="Breadcrumb" className={cx('mb-4 flex-wrap items-center gap-2 text-[14px] text-muted-foreground', hideCrumbsOnMobile ? 'hidden lg:flex' : 'flex')}>
         <button type="button" onClick={home} className="transition-colors hover:text-foreground" aria-label="Home">
           <Home size={16} />
         </button>

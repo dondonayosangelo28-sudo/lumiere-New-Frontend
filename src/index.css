@@ -624,7 +624,7 @@ body {
   }
 }
 
-.dark :is(#dashboard-image-export, .warehouse-dashboard-surfaces) .dashboard-card.dashboard-welcome {
+.dark :is(#dashboard-image-export, .dashboard-surfaces, .warehouse-dashboard-surfaces) .dashboard-card.dashboard-welcome {
   isolation: isolate;
   background-color: #0e0e0e;
   background-image: radial-gradient(2100px 1200px at 0% 0%,
@@ -633,7 +633,7 @@ body {
       rgba(0, 0, 0, 0) 70%);
 }
 
-.dark :is(#dashboard-image-export, .warehouse-dashboard-surfaces) .dashboard-card.dashboard-welcome::before {
+.dark :is(#dashboard-image-export, .dashboard-surfaces, .warehouse-dashboard-surfaces) .dashboard-card.dashboard-welcome::before {
   content: '';
   position: absolute;
   inset: -50% 0 auto auto;

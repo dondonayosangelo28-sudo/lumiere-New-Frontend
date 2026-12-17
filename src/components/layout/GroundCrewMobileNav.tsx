@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { CalendarDays, ClipboardCheck, Home, UserRound } from 'lucide-react'
 import { cx } from '../ui/ui'
 import type { Route } from '../../navigation'
@@ -10,6 +10,20 @@ export function isIosMobileDevice(): boolean {
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   )
+}
+
+function subscribeViewportChanges(onStoreChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener('resize', onStoreChange)
+  window.addEventListener('orientationchange', onStoreChange)
+  return () => {
+    window.removeEventListener('resize', onStoreChange)
+    window.removeEventListener('orientationchange', onStoreChange)
+  }
+}
+
+export function useIsIosMobileDevice(): boolean {
+  return useSyncExternalStore(subscribeViewportChanges, isIosMobileDevice, () => false)
 }
 
 export default function GroundCrewMobileNav({
@@ -35,7 +49,7 @@ export default function GroundCrewMobileNav({
     items.findIndex((item) => item.match(canonical)),
   )
 
-  const [isIos] = useState(() => isIosMobileDevice())
+  const isIos = useIsIosMobileDevice()
   const indicatorRef = useRef<HTMLSpanElement>(null)
   const [highlightedIndex, setHighlightedIndex] = useState(activeIndex)
 

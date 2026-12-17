@@ -199,7 +199,7 @@ export function ProductionPage({
         backLabel="Back"
         onBack={onBack}
       />
-      <div className="mt-3 max-w-[720px] space-y-3 text-sm">
+      <div className="mt-3 max-w-[720px] lg:max-w-none space-y-3 text-sm">
         {job.status === "Needs Correction" && (
           <p>
             {job.correctionNotes || job.correctionRequests?.at(-1)?.explanation}

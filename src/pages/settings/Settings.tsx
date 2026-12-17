@@ -1,5 +1,5 @@
 import { useNotify } from '../../components/ui/Notifications'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { UserRound, Shield, Settings as Gear, SquarePen, Lock, TriangleAlert, Check } from 'lucide-react'
 import { Button, Card, Field, Input, PageHeader, Toggle, cx } from '../../components/ui/ui'
 import { type Route } from '../../navigation'
@@ -116,15 +116,92 @@ function Security() {
   )
 }
 
-function AppSettings() {
-  const [s, setS] = useState({ email: true, push: false, weekly: true, compact: false, analytics: true })
-  const rows: [keyof typeof s, string, string][] = [
+export type AppPreferencesState = {
+  email: boolean
+  push: boolean
+  weekly: boolean
+  compact: boolean
+  analytics: boolean
+}
+
+const DEFAULT_APP_PREFERENCES: AppPreferencesState = {
+  email: true,
+  push: false,
+  weekly: true,
+  compact: false,
+  analytics: true,
+}
+
+const PREF_EVENT = 'lumiere:app-preferences'
+
+function prefsStorageKey(email?: string) {
+  const normalized = email?.trim().toLowerCase()
+  return normalized ? `lumiere.app.preferences.${normalized}` : 'lumiere.app.preferences'
+}
+
+export function readAppPreferences(email?: string): AppPreferencesState {
+  if (typeof window === 'undefined') return DEFAULT_APP_PREFERENCES
+  try {
+    const raw = window.localStorage.getItem(prefsStorageKey(email))
+    if (!raw) return DEFAULT_APP_PREFERENCES
+    const parsed = JSON.parse(raw) as Partial<AppPreferencesState>
+    return { ...DEFAULT_APP_PREFERENCES, ...parsed }
+  } catch {
+    return DEFAULT_APP_PREFERENCES
+  }
+}
+
+export function writeAppPreferences(next: AppPreferencesState, email?: string) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(prefsStorageKey(email), JSON.stringify(next))
+    window.dispatchEvent(new CustomEvent(PREF_EVENT, { detail: { email: email?.trim().toLowerCase() } }))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function AppPreferencesList({ email, compact = false }: { email?: string; compact?: boolean }) {
+  const [s, setS] = useState<AppPreferencesState>(() => readAppPreferences(email))
+  useEffect(() => {
+    setS(readAppPreferences(email))
+    const onSync = () => setS(readAppPreferences(email))
+    window.addEventListener(PREF_EVENT, onSync)
+    return () => window.removeEventListener(PREF_EVENT, onSync)
+  }, [email])
+
+  const rows: [keyof AppPreferencesState, string, string][] = [
     ['email', 'Email notifications', 'Receive account and activity updates by email'],
     ['push', 'Push notifications', 'Get real-time alerts in the browser'],
     ['weekly', 'Weekly digest', 'A summary of platform metrics every Monday'],
     ['compact', 'Compact tables', 'Reduce row height in data tables'],
     ['analytics', 'Usage analytics', 'Share anonymous usage to improve the product'],
   ]
+
+  return (
+    <ul className={cx('divide-y divide-line', !compact && 'mt-6')}>
+      {rows.map(([k, title, desc]) => (
+        <li key={k} className="flex items-center justify-between gap-4 py-3.5">
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-foreground">{title}</p>
+            <p className="text-xs text-muted-foreground">{desc}</p>
+          </div>
+          <Toggle
+            label={title}
+            checked={s[k]}
+            onChange={(v) => {
+              const next = { ...s, [k]: v }
+              setS(next)
+              writeAppPreferences(next, email)
+            }}
+          />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function AppSettings({ email }: { email?: string }) {
   return (
     <>
       <div className="flex items-center gap-3">
@@ -134,17 +211,7 @@ function AppSettings() {
           <p className="text-xs text-muted-foreground">Notifications and display preferences</p>
         </div>
       </div>
-      <ul className="mt-6 divide-y divide-line">
-        {rows.map(([k, title, desc]) => (
-          <li key={k} className="flex items-center justify-between gap-4 py-4">
-            <div>
-              <p className="text-[13px] font-semibold">{title}</p>
-              <p className="text-xs text-muted-foreground">{desc}</p>
-            </div>
-            <Toggle label={title} checked={s[k]} onChange={(v) => setS({ ...s, [k]: v })} />
-          </li>
-        ))}
-      </ul>
+      <AppPreferencesList email={email} />
     </>
   )
 }
@@ -160,7 +227,14 @@ export default function SettingsPage({ account, tab, go, onHome }: { account: Ac
   const current = visibleTabs.find((t) => t.id === tab)!
   return (
     <>
-      <PageHeader large onHome={onHome} crumbs={['Dashboard', 'Settings', current.label]} title="Settings" subtitle="Manage your account settings and preferences" />
+      <PageHeader
+        large
+        hideCrumbsOnMobile={account.role === 'Ground Crew'}
+        onHome={onHome}
+        crumbs={['Dashboard', 'Settings', current.label]}
+        title="Settings"
+        subtitle="Manage your account settings and preferences"
+      />
       <div className="grid items-start gap-4 lg:grid-cols-[260px_1fr]">
         <Card className="p-3">
           {visibleTabs.map((t) => (
@@ -180,7 +254,7 @@ export default function SettingsPage({ account, tab, go, onHome }: { account: Ac
         <Card className="p-5 sm:p-6">
           {tab === 'settings-profile' && <Profile key={account.id} account={account} />}
           {tab === 'settings-security' && <Security />}
-          {tab === 'settings-app' && <AppSettings />}
+          {tab === 'settings-app' && <AppSettings email={account.email} />}
         </Card>
       </div>
     </>

@@ -79,8 +79,8 @@ console.log("Phase 3.1: Events Mood Board & Notes viewer data, guest staffing, a
 localStorageMock.clear()
 let state = store.readOperationsStore()
 
-const seedOrder = state.orderRequests.find((o) => o.eventId === "evt-celeste-marcos")
-assert.ok(seedOrder, "Seeded Celeste & Marcos order must exist")
+const seedOrder = state.orderRequests.find((o) => o.eventId === "evt-angelo-22")
+assert.ok(seedOrder, "Seeded Angelo 22nd Birthday order must exist")
 assert.ok(
   typeof seedOrder.moodBoardNotes === "string" && seedOrder.moodBoardNotes.length > 0,
   "Seeded order should carry read-only Mood Board notes",
@@ -91,9 +91,9 @@ assert.ok(
 )
 
 const guestStaffing = store.calculateGuestBasedEventStaffing(seedOrder.pax)
-assert.equal(guestStaffing.minCrew, 8) // ceil(180/25)=8
-assert.equal(guestStaffing.maxCrew, 12) // ceil(180/15)=12
-assert.equal(guestStaffing.rangeLabel, "8–12")
+assert.equal(guestStaffing.minCrew, 4) // ceil(100/25)=4
+assert.equal(guestStaffing.maxCrew, 7) // ceil(100/15)=7
+assert.equal(guestStaffing.rangeLabel, "4–7")
 
 // Verify publishApprovedEventToWarehouse carries moodBoardNotes & moodBoardPins
 const publishedOrder = store.publishApprovedEventToWarehouse(
@@ -226,7 +226,7 @@ const assetHistoryRows = assetHistory.deriveAssetUsageHistoryFromStore(
   state.incidentReports,
 )
 assert.ok(assetHistoryRows.length >= 1, "Seeded asset should appear in Event Usage History")
-const celesteRow = assetHistoryRows.find((r) => r.eventId === "evt-celeste-marcos")
+const celesteRow = assetHistoryRows.find((r) => r.eventId === "evt-angelo-22")
 assert.ok(celesteRow)
 assert.equal(celesteRow.requestedQty, firstSeededLine.approvedRequestedQty)
 assert.equal(celesteRow.allocatedQty, firstSeededLine.allocatedQty)
@@ -468,12 +468,52 @@ assert.notEqual(
 console.log(
   "Phase 3.5: Non-circular Migration-Review Controls (preserving legacyScheduleText & requiring audit reason)...",
 )
+store.mutateOperationsStore((draft) => {
+  draft.orderRequests.push({
+    id: "ORD-LEGACY-P3",
+    eventId: "evt-phase3-legacy-mig",
+    eventTitle: "Legacy Unparseable Schedule Fixture",
+    clientName: "Legacy Client",
+    venue: "Manila Loft",
+    startDateTime: "2026-06-18T18:00",
+    endDateTime: "2026-06-18T23:00",
+    theme: "Classic",
+    pax: 80,
+    approvalNote: "Legacy imported event",
+    approvedByName: "Manager",
+    approvedByEmail: "eventmanager@demo.com",
+    approvedAt: "2026-04-01T08:00:00.000Z",
+    revisionAtApproval: 1,
+    stockLines: [],
+    customSpecs: [],
+    rentals: [],
+    crewAssignments: [
+      {
+        id: "asg-legacy-unparseable-p3",
+        eventId: "evt-phase3-legacy-mig",
+        crewEmail: "crew1@demo.com",
+        crewName: "Demo Ground Crew 1",
+        schedule: "Wed 6pm - midnight",
+        duties: "Setup staging",
+        shiftLabel: "Shift 1",
+        taskStatus: "Assigned",
+        updatedAt: "2026-04-01T08:00:00.000Z",
+      },
+    ],
+    teamLeadHistory: [],
+    manifestPrepared: true,
+    warehouseClosed: false,
+  })
+  const migrated = store.migrateOperationsStore(draft)
+  draft.orderRequests = migrated.orderRequests
+})
+
 state = store.readOperationsStore()
-const celesteOrder = state.orderRequests.find((o) => o.eventId === "evt-celeste-marcos")
+const celesteOrder = state.orderRequests.find((o) => o.eventId === "evt-phase3-legacy-mig")
 const unparseableFlagsBefore = (celesteOrder.migrationReviewFlags ?? []).filter(
   (f) => f.code === "UNPARSEABLE_SCHEDULE_TEXT" && !f.resolvedAt,
 )
-assert.ok(unparseableFlagsBefore.length >= 1, "Seeded order has UNPARSEABLE_SCHEDULE_TEXT flag")
+assert.ok(unparseableFlagsBefore.length >= 1, "Isolated legacy order has UNPARSEABLE_SCHEDULE_TEXT flag")
 const targetLegacyAssignmentId = unparseableFlagsBefore[0].targetId
 const legacyAssignmentBefore = celesteOrder.crewAssignments.find(
   (a) => a.id === targetLegacyAssignmentId,
@@ -482,7 +522,7 @@ assert.ok(legacyAssignmentBefore?.legacyScheduleText, "Legacy schedule text must
 
 // Scheduling a structured shift for that worker resolves UNPARSEABLE_SCHEDULE_TEXT while preserving legacyScheduleText
 const resolveViaScheduleRes = store.scheduleWorkerShift(warehouseActor, {
-  eventId: "evt-celeste-marcos",
+  eventId: "evt-phase3-legacy-mig",
   crewEmail: legacyAssignmentBefore.crewEmail,
   crewName: legacyAssignmentBefore.crewName,
   role: "crew",
@@ -495,7 +535,7 @@ const resolveViaScheduleRes = store.scheduleWorkerShift(warehouseActor, {
 assert.equal(resolveViaScheduleRes.ok, true)
 
 state = store.readOperationsStore()
-const celesteOrderAfter = state.orderRequests.find((o) => o.eventId === "evt-celeste-marcos")
+const celesteOrderAfter = state.orderRequests.find((o) => o.eventId === "evt-phase3-legacy-mig")
 const resolvedFlag = (celesteOrderAfter.migrationReviewFlags ?? []).find(
   (f) => f.id === unparseableFlagsBefore[0].id,
 )
@@ -513,7 +553,7 @@ assert.equal(
 store.mutateOperationsStore((draft) => {
   draft.fabricationJobs.push({
     id: "fab-legacy-mig-p3",
-    eventId: "evt-celeste-marcos",
+    eventId: "evt-phase3-legacy-mig",
     eventTitle: celesteOrderAfter.eventTitle,
     customItemId: "spec-legacy-p3",
     spec: {

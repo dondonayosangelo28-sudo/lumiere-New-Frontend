@@ -345,7 +345,6 @@ export default function LeaveLettersTab({
         collapseSidebar={false}
         onClose={() => setReviewId(null)}
         title="Leave letter"
-        panelClassName="w-[560px]"
         headerClassName="pb-3"
         bodyClassName="pt-0 pb-5"
         footerClassName="border-t border-line pt-4"

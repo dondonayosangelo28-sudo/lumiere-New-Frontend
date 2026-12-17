@@ -25,6 +25,8 @@ import type { EventData, Stage } from "./events"
 import type { OpsActor } from "../../operations/store"
 import { initials } from "../../components/layout/Shell"
 import Modal from "../../components/overlay/Modal"
+import { Badge, Button, Card, PageHeader, StatCard } from "../../components/ui/ui"
+import { Hero } from "../../components/dashboard/WelcomeHero"
 type Origin = "Home" | "Events"
 type UpdateItem = { id: string; title: string; message: string; time: string }
 type SheetName = "settings" | "password"
@@ -32,13 +34,15 @@ function PageTitle({
   eyebrow,
   title,
   description,
+  className,
 }: {
   eyebrow?: string
   title: string
   description?: string
+  className?: string
 }) {
   return (
-    <div className="page-heading">
+    <div className={className ? `page-heading ${className}` : "page-heading"}>
       <div>
         {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1>{title}</h1>
@@ -116,12 +120,12 @@ function SearchField({
   })
   const matches = searchQuery.trim()
     ? results
-        .filter((result) =>
-          result.name
-            .toLocaleLowerCase()
-            .includes(searchQuery.trim().toLocaleLowerCase()),
-        )
-        .slice(0, 6)
+      .filter((result) =>
+        result.name
+          .toLocaleLowerCase()
+          .includes(searchQuery.trim().toLocaleLowerCase()),
+      )
+      .slice(0, 6)
     : []
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
@@ -239,55 +243,165 @@ export function HomeView({
   notificationsOn: boolean
   onOpenNotifications: () => void
 } & SearchProps) {
+  const hasTodayWork =
+    groups.length > 0 || attendanceRows.length > 0 || personalStatuses.length > 0
+
   return (
     <>
-      <PageTitle
-        eyebrow={now ? eyebrowDate(now) : "\u00a0"}
-        title={now ? `${greetingFor(now)}, ${firstName}` : "\u00a0"}
-        description="Here’s what’s happening with your events today."
-      />
-      <SearchField {...searchProps} />
-      <section className="summary-list" aria-label="Summary">
-        <SummaryCard
-          label="Events"
-          value={String(assignedCount)}
-          icon={<CalendarDays />}
+      <div className="hidden lg:block space-y-6">
+        <PageHeader
+          crumbs={["Home"]}
+          title="Home"
+          subtitle="Here’s what’s happening with your events today."
         />
-        <SummaryCard
-          label="Tasks"
-          value={String(openTaskCount)}
-          icon={<ListChecks />}
+        <Hero
+          name={firstName}
+          subtitle="Here’s what’s happening with your events today."
         />
-        <SummaryCard
-          label="Updates"
-          value={String(unreadCount)}
-          icon={<Bell />}
-          hasUnread={notificationsOn && unreadCount > 0}
-          onClick={onOpenNotifications}
+
+        <div className="grid grid-cols-3 gap-4">
+          <StatCard
+            icon={CalendarDays}
+            title="Events"
+            value={assignedCount}
+            showHandle={false}
+            aligned
+          />
+          <StatCard
+            icon={ListChecks}
+            title="Tasks"
+            value={openTaskCount}
+            showHandle={false}
+            aligned
+          />
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            className="block w-full rounded-xl text-left transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+          >
+            <StatCard
+              icon={Bell}
+              title="Updates"
+              value={unreadCount}
+              showHandle={false}
+              aligned
+              trendContent={
+                notificationsOn && unreadCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-foreground">
+                    <span className="size-2 rounded-full bg-[#d8754c]" />
+                    Unread
+                  </span>
+                ) : undefined
+              }
+            />
+          </button>
+        </div>
+
+        <SearchField {...searchProps} />
+
+        <Card className="p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-semibold text-foreground">
+                Today’s assignments
+              </h2>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                Attendance, production tasks, and dispatch stages scheduled for today.
+              </p>
+            </div>
+          </div>
+          {!hasTodayWork ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-edge bg-elev/30 px-6 py-10 text-center">
+              <CalendarDays
+                size={24}
+                className="mb-2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <p className="text-[14px] font-semibold text-foreground">
+                Nothing assigned today
+              </p>
+              <p className="mt-1 text-[13px] text-muted-foreground">
+                You have no active shifts or event stages scheduled for today.
+              </p>
+            </div>
+          ) : (
+            <TodaySection
+              groups={groups}
+              personalStatuses={personalStatuses}
+              attendanceRows={attendanceRows}
+            />
+          )}
+        </Card>
+
+        {updates.map((update) => (
+          <button
+            type="button"
+            className="update-banner"
+            key={update.id}
+            onClick={onOpenNotifications}
+          >
+            <span className="update-icon">
+              <Users size={18} />
+            </span>
+            <span className="update-banner-copy">
+              <b>{update.title}</b>
+              <p>{update.message}</p>
+            </span>
+            <span className="update-time">{update.time}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="lg:hidden">
+        <PageTitle
+          className="home-heading"
+          eyebrow={now ? eyebrowDate(now) : "\u00a0"}
+          title={now ? `${greetingFor(now)}, ${firstName}` : "\u00a0"}
+          description="Here’s what’s happening with your events today."
         />
-      </section>
-      <TodaySection
-        groups={groups}
-        personalStatuses={personalStatuses}
-        attendanceRows={attendanceRows}
-      />
-      {updates.map((update) => (
-        <button
-          type="button"
-          className="update-banner"
-          key={update.id}
-          onClick={onOpenNotifications}
-        >
-          <span className="update-icon">
-            <Users size={18} />
-          </span>
-          <span className="update-banner-copy">
-            <b>{update.title}</b>
-            <p>{update.message}</p>
-          </span>
-          <span className="update-time">{update.time}</span>
-        </button>
-      ))}
+        <SearchField {...searchProps} />
+        <section className="summary-list" aria-label="Summary">
+          <SummaryCard
+            label="Events"
+            value={String(assignedCount)}
+            icon={<CalendarDays />}
+          />
+          <SummaryCard
+            label="Tasks"
+            value={String(openTaskCount)}
+            icon={<ListChecks />}
+          />
+          <SummaryCard
+            label="Updates"
+            value={String(unreadCount)}
+            icon={<Bell />}
+            hasUnread={notificationsOn && unreadCount > 0}
+            onClick={onOpenNotifications}
+          />
+        </section>
+        <TodaySection
+          groups={groups}
+          personalStatuses={personalStatuses}
+          attendanceRows={attendanceRows}
+        />
+        {updates.map((update) => (
+          <button
+            type="button"
+            className="update-banner"
+            key={update.id}
+            onClick={onOpenNotifications}
+          >
+            <span className="update-icon">
+              <Users size={18} />
+            </span>
+            <span className="update-banner-copy">
+              <b>{update.title}</b>
+              <p>{update.message}</p>
+            </span>
+            <span className="update-time">{update.time}</span>
+          </button>
+        ))}
+      </div>
     </>
   )
 }
@@ -370,16 +484,14 @@ function EventCard({
           </span>
           <span className="event-date-short">
             {event.dateKey &&
-              `${
-                event.date.startsWith("Today")
-                  ? "Today, "
-                  : event.date.startsWith("Tomorrow")
-                    ? "Tomorrow, "
-                    : ""
-              }${shortDate(event.dateKey)}${
-                showOnsiteDetails
-                  ? ` · Dispatch ${shortDate(event.dispatchDate)} · ${event.time}`
+              `${event.date.startsWith("Today")
+                ? "Today, "
+                : event.date.startsWith("Tomorrow")
+                  ? "Tomorrow, "
                   : ""
+              }${shortDate(event.dateKey)}${showOnsiteDetails
+                ? ` · Dispatch ${shortDate(event.dispatchDate)} · ${event.time}`
+                : ""
               }`}
           </span>
         </span>
@@ -427,11 +539,20 @@ export function EventsView({
   )
   return (
     <>
-      <PageTitle
-        eyebrow="YOUR ASSIGNMENTS"
-        title="Assigned events"
-        description="Events assigned to you and your crew."
-      />
+      <div className="hidden lg:block">
+        <PageHeader
+          crumbs={["Assigned events"]}
+          title="Assigned events"
+          subtitle="Events assigned to you and your crew."
+        />
+      </div>
+      <div className="lg:hidden">
+        <PageTitle
+          eyebrow="YOUR ASSIGNMENTS"
+          title="Assigned events"
+          description="Events assigned to you and your crew."
+        />
+      </div>
       <SearchField {...searchProps} openEvent={onOpen} />
       <div className="filter-chips">
         {["All", "Today", "Upcoming"].map((item) => (
@@ -464,7 +585,14 @@ export function EventsView({
       </div>
       <div className="event-list">
         {!shown.length && (
-          <p className="today-empty">No assigned events for this filter.</p>
+          <Card className="col-span-full p-8 text-center">
+            <p className="text-[14px] font-semibold text-foreground">
+              No assigned events for this filter
+            </p>
+            <p className="mt-1 text-[13px] text-muted-foreground">
+              Try switching filters or clearing your search query.
+            </p>
+          </Card>
         )}
         {shown.map(({ event, index }) => (
           <EventCard
@@ -502,13 +630,12 @@ export function EventPage({
         <h1>{event.name}</h1>
         <p>
           {event.dateKey
-            ? `${
-                event.date.startsWith("Today")
-                  ? "Today, "
-                  : event.date.startsWith("Tomorrow")
-                    ? "Tomorrow, "
-                    : ""
-              }${shortDate(event.dateKey)}`
+            ? `${event.date.startsWith("Today")
+              ? "Today, "
+              : event.date.startsWith("Tomorrow")
+                ? "Tomorrow, "
+                : ""
+            }${shortDate(event.dateKey)}`
             : event.date}
           {event.onsite &&
             ` · Dispatch ${shortDate(event.dispatchDate)} · ${event.time}`}
@@ -565,6 +692,25 @@ export function MoreView({
   onOpenSheet: (sheet: SheetName) => void
 }) {
   const [help, setHelp] = useState(false)
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  const logoutActionsRef = useRef<HTMLDivElement>(null)
+  const logoutSubmittedRef = useRef(false)
+  useEffect(() => {
+    if (!logoutConfirmOpen) return
+    logoutActionsRef.current
+      ?.querySelector<HTMLButtonElement>('[data-cancel-logout]')
+      ?.focus({ preventScroll: true })
+  }, [logoutConfirmOpen])
+  const openLogoutConfirm = () => {
+    logoutSubmittedRef.current = false
+    setLogoutConfirmOpen(true)
+  }
+  const confirmLogout = () => {
+    if (logoutSubmittedRef.current) return
+    logoutSubmittedRef.current = true
+    setLogoutConfirmOpen(false)
+    onLogout()
+  }
   return (
     <div className="profile-page">
       <Modal title="Help & support" open={help} onClose={() => setHelp(false)}>
@@ -573,59 +719,176 @@ export function MoreView({
           changes or Warehouse Operations for schedule and leave questions.
         </p>
       </Modal>
-      <PageTitle
-        eyebrow="YOUR ACCOUNT"
-        title="Profile"
-        description="Your contact details, preferences, and support."
-      />
-      <div className="profile-view">
-        <div className="profile-header">
-          <div className="avatar large-avatar">{initials(actor.name)}</div>
-          <h2>{actor.name}</h2>
-          <p>{actor.email}</p>
+      <Modal
+        compact
+        title="Log out of Lumière?"
+        open={logoutConfirmOpen}
+        onClose={() => setLogoutConfirmOpen(false)}
+      >
+        <p className="text-sm text-muted-foreground">
+          You will need to sign back in to access your Ground Crew assignments.
+        </p>
+        <div ref={logoutActionsRef} className="mt-5 flex justify-end gap-2">
+          <Button
+            data-cancel-logout=""
+            type="button"
+            variant="outline"
+            onClick={() => setLogoutConfirmOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button type="button" variant="danger" onClick={confirmLogout}>
+            Log out
+          </Button>
         </div>
-        <section
-          className="profile-account"
-          aria-labelledby="profile-account-heading"
-        >
-          <div className="eyebrow" id="profile-account-heading">
-            ACCOUNT
-          </div>
-          <div className="panel-card profile-account-card">
-            <div className="profile-account-row">
-              <span>Name</span>
-              <span className="profile-account-value">{actor.name}</span>
+      </Modal>
+      <div className="hidden lg:block">
+        <PageHeader
+          crumbs={["Profile"]}
+          title="Profile"
+          subtitle="Your contact details, preferences, and support."
+        />
+        <div className="grid grid-cols-[minmax(280px,340px)_minmax(0,1fr)] items-start gap-6">
+          <Card className="flex flex-col items-center p-6 text-center">
+            <div className="avatar large-avatar">{initials(actor.name)}</div>
+            <h2 className="mt-4 text-[18px] font-semibold text-foreground">
+              {actor.name}
+            </h2>
+            <p className="mt-1 text-[13px] text-muted-foreground">
+              {actor.email}
+            </p>
+            <div className="mt-3">
+              <Badge tone="neutral">{actor.role}</Badge>
             </div>
-            <div className="profile-account-row">
-              <span>Email</span>
-              <span className="profile-account-value">{actor.email}</span>
-            </div>
-            <div className="profile-account-row">
-              <span>Password</span>
-              <div className="profile-password-value">
-                <span className="profile-account-value">••••••••</span>
+          </Card>
+          <div className="space-y-6">
+            <Card className="p-6">
+              <h2 className="text-[16px] font-semibold text-foreground">
+                Account
+              </h2>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                Your signed-in identity and password settings.
+              </p>
+              <div className="mt-4 divide-y divide-edge rounded-xl border border-edge bg-transparent">
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5 text-[14px]">
+                  <span className="text-muted-foreground">Name</span>
+                  <span className="font-medium text-foreground">{actor.name}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5 text-[14px]">
+                  <span className="text-muted-foreground">Email</span>
+                  <span className="font-medium text-foreground">{actor.email}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5 text-[14px]">
+                  <span className="text-muted-foreground">Password</span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-muted-foreground">••••••••</span>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-[13px] font-medium text-foreground hover:underline"
+                      onClick={() => onOpenSheet("password")}
+                    >
+                      Change <ChevronRight size={15} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </Card>
+            <Card className="p-6">
+              <h2 className="text-[16px] font-semibold text-foreground">
+                Preferences &amp; support
+              </h2>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                Notifications, help resources, and session actions.
+              </p>
+              <div className="mt-4 divide-y divide-edge rounded-xl border border-edge bg-transparent">
                 <button
                   type="button"
-                  className="profile-password-change"
-                  onClick={() => onOpenSheet("password")}
+                  onClick={() => onOpenSheet("settings")}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14px] text-foreground transition-colors hover:bg-elev/40"
                 >
-                  Change <ChevronRight size={16} />
+                  <Settings size={17} className="text-muted-foreground" />
+                  <span className="flex-1 font-medium">Settings</span>
+                  <ChevronRight size={16} className="text-muted-foreground" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHelp(true)}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14px] text-foreground transition-colors hover:bg-elev/40"
+                >
+                  <CircleHelp size={17} className="text-muted-foreground" />
+                  <span className="flex-1 font-medium">Help &amp; support</span>
+                  <ChevronRight size={16} className="text-muted-foreground" />
+                </button>
+                <button
+                  type="button"
+                  onClick={openLogoutConfirm}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14px] text-foreground transition-colors hover:bg-elev/40"
+                >
+                  <LogOut size={17} className="text-muted-foreground" />
+                  <span className="flex-1 font-medium">Log out</span>
+                  <ChevronRight size={16} className="text-muted-foreground" />
                 </button>
               </div>
-            </div>
+            </Card>
           </div>
-        </section>
-        <div className="more-links panel-card">
-          <button onClick={() => onOpenSheet("settings")}>
-            <Settings /> Settings <ChevronRight />
-          </button>
-          <button onClick={() => setHelp(true)}>
-            <CircleHelp /> Help &amp; support <ChevronRight />
-          </button>
-          <button onClick={onLogout}>
-            <LogOut /> Log out
-            <ChevronRight />
-          </button>
+        </div>
+      </div>
+
+      <div className="lg:hidden">
+        <PageTitle
+          eyebrow="YOUR ACCOUNT"
+          title="Profile"
+          description="Your contact details, preferences, and support."
+        />
+        <div className="profile-view">
+          <div className="profile-header">
+            <div className="avatar large-avatar">{initials(actor.name)}</div>
+            <h2>{actor.name}</h2>
+            <p>{actor.email}</p>
+          </div>
+          <section
+            className="profile-account"
+            aria-labelledby="profile-account-heading"
+          >
+            <div className="eyebrow" id="profile-account-heading">
+              ACCOUNT
+            </div>
+            <div className="panel-card profile-account-card">
+              <div className="profile-account-row">
+                <span>Name</span>
+                <span className="profile-account-value">{actor.name}</span>
+              </div>
+              <div className="profile-account-row">
+                <span>Email</span>
+                <span className="profile-account-value">{actor.email}</span>
+              </div>
+              <div className="profile-account-row">
+                <span>Password</span>
+                <div className="profile-password-value">
+                  <span className="profile-account-value">••••••••</span>
+                  <button
+                    type="button"
+                    className="profile-password-change"
+                    onClick={() => onOpenSheet("password")}
+                  >
+                    Change <ChevronRight size={16} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div className="more-links panel-card">
+            <button onClick={() => onOpenSheet("settings")}>
+              <Settings /> Settings <ChevronRight />
+            </button>
+            <button onClick={() => setHelp(true)}>
+              <CircleHelp /> Help &amp; support <ChevronRight />
+            </button>
+            <button onClick={openLogoutConfirm}>
+              <LogOut /> Log out
+              <ChevronRight />
+            </button>
+          </div>
         </div>
       </div>
     </div>

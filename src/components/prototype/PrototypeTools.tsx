@@ -81,7 +81,7 @@ export default function PrototypeTools({
               </li>
             ))}
           </ul>
- 
+
           {confirmReset && (
             <div role="alertdialog" aria-labelledby="proto-reset-title" aria-describedby="proto-reset-desc" className="mt-3 rounded-xl border border-line bg-fg/[0.05] p-3 text-[12px]">
               <p id="proto-reset-title" className="font-semibold text-foreground">Restore the default demo state?</p>

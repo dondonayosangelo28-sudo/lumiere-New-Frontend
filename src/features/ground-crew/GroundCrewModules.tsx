@@ -277,7 +277,7 @@ export default function GroundCrewModulePage({
         <MoreView
           actor={actor}
           onOpenSheet={(s) =>
-            onNavigate(s === "password" ? "settings-security" : "settings-app")
+            onNavigate(s === "password" ? "settings-security" : "settings-profile")
           }
           onLogout={() => onLogout?.()}
         />
@@ -444,7 +444,7 @@ export default function GroundCrewModulePage({
     )
   }
   return (
-    <div className="crew-ui crew-content" key={actor.email}>
+    <div className="crew-ui crew-content dashboard-surfaces" key={actor.email}>
       {content()}
       {createPortal(
         <div className="crew-ui" id="crew-overlays" />,

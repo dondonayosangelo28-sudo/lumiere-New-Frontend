@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { cx } from '../ui/ui'
 import CommandPalette from './CommandPalette'
-import GroundCrewMobileNav, { isIosMobileDevice } from './GroundCrewMobileNav'
+import GroundCrewMobileNav, { useIsIosMobileDevice } from './GroundCrewMobileNav'
 import { NavigationContext } from './NavigationContext'
 import { adminModules, roleModules } from '../../auth/roleConfig'
 import { accountName, type Account, type Role } from '../../auth/store'
@@ -124,7 +124,6 @@ function navFor(role: Role): NavGroup[] {
           { label: 'Home', icon: Home, route: 'overview' },
           toNavItem('events'),
           toNavItem('calendar'),
-          toNavItem('profile'),
         ],
       },
       account,
@@ -766,6 +765,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
     document.documentElement.classList.add('em-theme')
     return () => document.documentElement.classList.remove('em-theme')
   }, [studio])
+  const isIosMobile = useIsIosMobileDevice()
   return (
     <ShellContext.Provider value={{ collapsed, setCollapsed }}>
       <NavigationContext.Provider value={{ route, go }}>
@@ -822,11 +822,15 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
               <main
                 key={route}
                 className={cx(
-                  'shell-main-enter w-full flex-1 pt-[14px]',
-                  account.role === 'Ground Crew' &&
-                  (isIosMobileDevice()
-                    ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
-                    : 'pb-20 lg:pb-0'),
+                  'shell-main-enter w-full flex-1',
+                  account.role === 'Ground Crew'
+                    ? cx(
+                        'pt-2 lg:pt-[14px]',
+                        isIosMobile
+                          ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+                          : 'pb-20 lg:pb-0',
+                      )
+                    : 'pt-[14px]',
                 )}
               >
                 {children}

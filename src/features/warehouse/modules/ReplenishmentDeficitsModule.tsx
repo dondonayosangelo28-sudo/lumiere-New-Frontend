@@ -2269,8 +2269,10 @@ export default function ReplenishmentDeficitsModule({
                       : drawerLine.status === "Ordered"
                         ? 1
                         : 2
-                  const done = idx < step
-                  const current = idx === step
+                  const done =
+                    drawerLine.status === "Received" || idx < step
+                  const current =
+                    drawerLine.status !== "Received" && idx === step
                   return (
                     <li
                       key={label}

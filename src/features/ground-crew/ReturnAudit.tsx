@@ -117,7 +117,7 @@ export default function ReturnAudit({
       )
   }
   return (
-    <section className="max-w-[720px] space-y-4">
+    <section className="max-w-[720px] lg:max-w-none space-y-4">
       <button className="back-link" onClick={onBack}>
         <ArrowLeft size={16} /> Back
       </button>

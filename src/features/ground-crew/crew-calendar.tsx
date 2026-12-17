@@ -16,6 +16,7 @@ import type { EventData } from "./events"
 import { getManilaTodayKey } from "./ground-crew-model"
 import { addDays, toDateKey } from "./schedule-dates"
 import { lockModalScroll } from "./modal-scroll"
+import { PageHeader } from "../../components/ui/ui"
 
 type CalendarEvent = EventData
 type LeavePhoto = { id: string; label: string; file?: File; src?: string }
@@ -425,7 +426,35 @@ export default function CrewCalendar({
 
   return (
     <>
-      <div className="calendar-heading">
+      <div className="hidden lg:block">
+        <PageHeader
+          crumbs={["Calendar"]}
+          title="Calendar"
+          subtitle="Your assignments, attendance results, and leave."
+          actions={
+            <div className="calendar-month-control">
+              <button
+                className="icon-button"
+                aria-label="Previous month"
+                onClick={() => changeMonth(-1)}
+              >
+                <ChevronLeft size={17} />
+              </button>
+              <b>
+                {selectedMonth} {viewDate.getFullYear()}
+              </b>
+              <button
+                className="icon-button"
+                aria-label="Next month"
+                onClick={() => changeMonth(1)}
+              >
+                <ChevronRight size={17} />
+              </button>
+            </div>
+          }
+        />
+      </div>
+      <div className="calendar-heading lg:hidden">
         <div>
           <PageTitle
             eyebrow="YOUR AVAILABILITY"

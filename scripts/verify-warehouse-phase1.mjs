@@ -1140,8 +1140,8 @@ assert.ok(
   'Compiled UI bundle must include OperationsPersistenceBanner warning text',
 )
 assert.ok(
-  combinedBundle.includes('Submit Finished Job for Verification'),
-  'Compiled UI bundle must include Ground Crew EvidenceCaptureModule Submit Finished Job for Verification button',
+  combinedBundle.includes('Submit for verification'),
+  'Compiled UI bundle must include Ground Crew Submit for verification button',
 )
 assert.ok(
   combinedBundle.includes('Approve Finished Work') ||
@@ -1149,8 +1149,9 @@ assert.ok(
   'Compiled UI bundle must include Warehouse Verification approval button',
 )
 assert.ok(
-  combinedBundle.includes('Submit Final Loading Checklist (Team Lead)'),
-  'Compiled UI bundle must include Ground Crew DispatchLoadingChecksModule submission button',
+  combinedBundle.includes('Confirm truck dispatch') &&
+    combinedBundle.includes('Save progress'),
+  'Compiled UI bundle must include Ground Crew loading progress and truck departure controls',
 )
 
 // End-to-end simulation of the normal UI entry points across account switches:

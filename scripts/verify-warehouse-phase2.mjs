@@ -78,8 +78,12 @@ assert.equal(
 const gcModules = roleConfig.roleModules['Ground Crew']
 assert.deepEqual(
   gcModules.map((m) => ({ key: m.key, label: m.label })),
-  [{ key: 'my-work', label: 'My Work' }],
-  'Ground Crew sidebar must have My Work as its single operational module entry',
+  [
+    { key: 'events', label: 'Events' },
+    { key: 'calendar', label: 'Calendar' },
+    { key: 'profile', label: 'Profile' },
+  ],
+  'Ground Crew sidebar must define Events, Calendar, and Profile after Home',
 )
 
 // ----------------------------------------------------------------------------
@@ -143,6 +147,7 @@ assert.equal(parameterizedVerify.impliedContext.jobId, 'fab-celeste-1')
 assert.equal(parameterizedVerify.impliedContext.subView, 'verification')
 
 const gcAliasChecks = [
+  { raw: 'module-my-work', op: 'overview' },
   { raw: 'module-assigned-work', op: 'overview' },
   { raw: 'module-dispatch-checks', op: 'loading' },
   { raw: 'module-venue-arrival', op: 'venue-arrival' },
@@ -152,14 +157,21 @@ const gcAliasChecks = [
 
 for (const check of gcAliasChecks) {
   const res = store.resolveOperationsRoute(check.raw)
-  assert.equal(res.canonicalRoute, 'module-my-work', `${check.raw} must map to module-my-work`)
-  assert.equal(res.moduleKey, 'my-work')
+  assert.equal(res.canonicalRoute, 'module-events', `${check.raw} must map to module-events`)
+  assert.equal(res.moduleKey, 'events')
   assert.equal(res.isLegacyAlias, true)
   assert.equal(
     res.impliedContext.groundCrewOperation,
     check.op,
-    `${check.raw} must open ${check.op} within My Work`,
+    `${check.raw} must open ${check.op} within Events`,
   )
+}
+
+for (const key of ['calendar', 'profile']) {
+  const res = store.resolveOperationsRoute(`module-${key}`)
+  assert.equal(res.canonicalRoute, `module-${key}`)
+  assert.equal(res.moduleKey, key)
+  assert.equal(res.isLegacyAlias, false)
 }
 
 // Context persistence in sessionStorage + memory
@@ -200,12 +212,15 @@ for (const route of [
     `Warehouse Operations Manager must have access to ${route}`,
   )
 }
-assert.equal(roleConfig.canAccess('Warehouse Operations Manager', 'module-my-work'), false)
-assert.equal(roleConfig.canAccess('Warehouse Operations Manager', 'module-assigned-work'), false)
+assert.equal(roleConfig.canAccess('Warehouse Operations Manager', 'module-calendar'), false)
+assert.equal(roleConfig.canAccess('Warehouse Operations Manager', 'module-profile'), false)
 assert.equal(roleConfig.canAccess('Warehouse Operations Manager', 'accounts'), false)
 
 for (const route of [
   'overview',
+  'module-events',
+  'module-calendar',
+  'module-profile',
   'module-my-work',
   'module-assigned-work',
   'module-dispatch-checks',
@@ -219,9 +234,11 @@ for (const route of [
     `Ground Crew must have access to ${route}`,
   )
 }
-assert.equal(roleConfig.canAccess('Ground Crew', 'module-events'), false)
+assert.equal(roleConfig.canAccess('Ground Crew', 'module-asset-inventory'), false)
 assert.equal(roleConfig.canAccess('Ground Crew', 'module-production'), false)
 assert.equal(roleConfig.canAccess('Ground Crew', 'module-verification'), false)
+assert.equal(roleConfig.canAccess('Ground Crew', 'module-dispatch-returns'), false)
+assert.equal(roleConfig.canAccess('Ground Crew', 'accounts'), false)
 
 // ----------------------------------------------------------------------------
 // 4. Overview Calculations, Missing-Data Handling, and Action Queue
@@ -303,7 +320,14 @@ assert.equal(unconfigSummary.scheduledCapacitySummary.displayLabel, 'Not configu
 
 // Trigger stock deficit, crew blocker, daily workload > 8h, shared-shift shortfall, and legacy flag
 // so all 7 Action Queue categories are populated and verified!
-store.allocateStockForOrderLine(unconfiguredEventId, 'evtast-0001', 5, true) // creates deficit of 15
+store.createReplenishmentRequest(warehouseActor, {
+  eventId: unconfiguredEventId,
+  assetId: 'evtast-0001',
+  quantity: 15,
+  urgency: 'High',
+  triggerSource: 'Manual Request',
+  notes: 'Shortage trigger',
+}) // creates deficit of 15
 
 store.addCrewToEventRoster(warehouseActor, {
   eventId: unconfiguredEventId,
@@ -344,6 +368,94 @@ store.scheduleWorkerShift(warehouseActor, {
   instructions: 'Build canopy frame',
 })
 
+const verifyJobRes = store.createCustomFabricationJob(unconfiguredEventId, {
+  name: 'Gilded Entry Arch',
+  requestedQty: 1,
+  dimensions: '2.5m x 2.2m',
+  materials: 'Brass frame',
+  colors: 'Gold',
+  finish: 'Matte',
+  buildInstructions: 'Verify weld seams and lacquer.',
+  referenceImages: ['/event-manager-images/planning.jpg'],
+})
+assert.equal(verifyJobRes.ok, true)
+store.addCrewToEventRoster(warehouseActor, {
+  eventId: unconfiguredEventId,
+  crewEmail: 'crew1@demo.com',
+  crewName: 'Demo Ground Crew 1',
+})
+assert.equal(
+  store.confirmProductionJobWindowAndEstimate(warehouseActor, {
+    jobId: verifyJobRes.job.id,
+    startDate: '2026-11-24',
+    deadlineDate: '2026-11-27',
+    availableProductionDays: 4,
+    estimatedHoursPerUnitOrSet: 6,
+    estimateBasis: 'per-unit',
+    participantEmails: ['crew1@demo.com'],
+    productionLeadEmail: 'crew1@demo.com',
+    assignmentMode: 'individual',
+  }).ok,
+  true,
+)
+assert.equal(
+  store.scheduleWorkerShift(warehouseActor, {
+    eventId: unconfiguredEventId,
+    jobId: verifyJobRes.job.id,
+    crewEmail: 'crew1@demo.com',
+    crewName: 'Demo Ground Crew 1',
+    activityType: 'fabrication',
+    startDateTime: '2026-11-25T08:00',
+    endDateTime: '2026-11-25T16:00',
+    instructions: 'Build gilded entry arch',
+  }).ok,
+  true,
+)
+const verifyJobWithAsg = store
+  .readOperationsStore()
+  .fabricationJobs.find((j) => j.id === verifyJobRes.job.id)
+const crew1Actor = { name: 'Demo Ground Crew 1', email: 'crew1@demo.com', role: 'Ground Crew' }
+assert.equal(
+  store.recordWorkerContributionAndHours(crew1Actor, {
+    eventId: unconfiguredEventId,
+    jobId: verifyJobRes.job.id,
+    assignmentId: verifyJobWithAsg.assignments[0].id,
+    manilaDate: '2026-11-25',
+    attendance: 'Present',
+    actualProductiveHours: 4,
+    contributionSummary: 'Blocked by service elevator schedule.',
+    blockerReason: 'Service elevator reserved by hotel engineering.',
+    markContributionSubmitted: false,
+  }).ok,
+  true,
+)
+assert.equal(
+  store.submitProductionJobForVerification(crew1Actor, {
+    jobId: verifyJobRes.job.id,
+    completedQty: 1,
+    photoUrls: ['/event-manager-images/planning.jpg'],
+    summary: 'Finished gilded entry arch ready for inspection.',
+  }).ok,
+  true,
+)
+
+store.mutateOperationsStore((draft) => {
+  const o = draft.orderRequests.find((x) => x.eventId === unconfiguredEventId)
+  if (o) {
+    o.migrationReviewFlags = [
+      {
+        id: 'flag-p2-legacy-1',
+        code: 'UNPARSEABLE_SCHEDULE_TEXT',
+        targetType: 'assignment',
+        targetId: 'asg-legacy-p2',
+        message: 'Legacy free-text schedule requires review.',
+        blockingActions: [],
+        flaggedAt: '2026-11-20T08:00:00.000Z',
+      },
+    ]
+  }
+})
+
 overview = store.computeWarehouseOverviewData(store.readOperationsStore())
 
 // Verify all 7 Action Queue categories have actionable entries with correct target routes!
@@ -380,16 +492,18 @@ assert.equal(damageRouteWithReport.moduleKey, 'damage-missing-reports')
 assert.equal(damageRouteWithReport.impliedContext.eventId, 'evt-celeste-marcos')
 assert.equal(damageRouteWithReport.impliedContext.reportId, 'inc-test-1')
 
-store.submitFieldIncidentReport(crewLeadActor, {
-  eventId: 'evt-celeste-marcos',
-  itemCode: 'AST-0001',
-  itemName: 'Gold Arch Backdrop',
+const incActor = { name: 'Demo Ground Crew 5', email: 'crew5@demo.com', role: 'Ground Crew' }
+const incRes = store.submitFieldIncidentReport(incActor, {
+  eventId: 'evt-angelo-22',
+  itemCode: 'evtast-0016',
+  itemName: 'Clear glass vase',
   reportType: 'Damage',
   quantity: 1,
-  checkpoint: 'Return Audit',
+  checkpoint: 'Warehouse Arrival',
   description: 'Role guard regression check report',
   photoUrl: 'data:image/png;base64,iVBORw0KGgo=',
 })
+assert.equal(incRes.ok, true, incRes.error)
 const latestIncident = store.readOperationsStore().incidentReports[0]
 assert.ok(latestIncident, 'Incident report must be created')
 

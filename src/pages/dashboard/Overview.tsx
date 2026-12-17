@@ -30,55 +30,12 @@ import { AdminSummaryCards, AuditActivity, SignInActivity, UsersByRole } from '.
 import type { AdminNavigation } from '../../components/admin/adminNavigation'
 
 
-const greeting = (h: number) => (h < 5 ? 'Time to reflect' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Nice to see you')
+import { Hero } from '../../components/dashboard/WelcomeHero'
+
+export { Hero }
 
 export const adminGreeting = (h: number) =>
   h < 5 ? 'Time to reflect' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : h < 22 ? 'Nice to see you' : 'Wrapping up the day'
-
-export function Hero({ name, getGreeting = greeting }: { name?: string; getGreeting?: (hour: number) => string }) {
-  const [t, setT] = useState(new Date())
-  const [authFirstName, setAuthFirstName] = useState(() => currentAccount()?.firstName?.trim() || '')
-  useEffect(() => {
-    const id = setInterval(() => setT(new Date()), 1000)
-    return () => clearInterval(id)
-  }, [])
-  useEffect(() => {
-    setAuthFirstName(currentAccount()?.firstName?.trim() || '')
-    return subscribeAuth(() => {
-      setAuthFirstName(currentAccount()?.firstName?.trim() || '')
-    })
-  }, [])
-  const resolvedName = name?.trim() || authFirstName || 'User'
-  const h = t.getHours()
-  const time = `${String(h % 12 || 12).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
-  const date = t.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
-  const night = h < 6 || h >= 18
-  return (
-    <Card className="dashboard-welcome relative flex min-h-[210px] items-center overflow-hidden px-8 py-7">
-      <div className="relative flex w-full flex-wrap items-center justify-between gap-6">
-        <div>
-          <h2 className="text-[28px] font-bold leading-9 text-foreground">{getGreeting(h)}, {resolvedName}</h2>
-          <p className="text-[14px] text-muted-foreground">Ready to make today productive! 🚀</p>
-          <p className="mt-5 flex items-baseline gap-2 text-[48px] font-bold leading-none tabular-nums text-foreground">
-            {time} <span className="text-[20px] font-medium text-muted-foreground">{h < 12 ? 'AM' : 'PM'}</span>
-          </p>
-        </div>
-        <div className="text-right">
-          <div className="flex items-center justify-end gap-3">
-            <span className="relative size-12">
-              {night ? <Moon size={22} className="absolute left-0 top-0 text-[#3b82f6]" fill="#3b82f6" /> : <Sun size={22} className="absolute left-0 top-0 text-amber-400" fill="currentColor" />}
-              <Cloud size={36} className="absolute bottom-0 right-0 text-slate-300 dark:text-white" fill="white" />
-            </span>
-            <span className="text-[44px] font-bold leading-none text-foreground">26°C</span>
-          </div>
-          <p className="mt-2 text-[14px] text-muted-foreground">Partly Cloudy</p>
-          <p className="mt-1 text-[14px] font-semibold text-muted-foreground">Quezon City</p>
-          <p className="mt-0.5 text-[14px] text-muted-foreground">{date}</p>
-        </div>
-      </div>
-    </Card>
-  )
-}
 
 const BLUE = '#2563eb'
 const GREEN = '#10b981'
