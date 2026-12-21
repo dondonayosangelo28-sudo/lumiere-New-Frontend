@@ -28,25 +28,38 @@ import Modal from "../../components/overlay/Modal"
 import { Badge, Button, Card, PageHeader, StatCard } from "../../components/ui/ui"
 import { Hero } from "../../components/dashboard/WelcomeHero"
 type Origin = "Home" | "Events"
-type UpdateItem = { id: string; title: string; message: string; time: string }
+type UpdateItem = {
+  id: string
+  notificationId?: string
+  eventId?: string
+  title: string
+  message: string
+  time: string
+}
 type SheetName = "settings" | "password"
 function PageTitle({
   eyebrow,
   title,
   description,
   className,
+  hideTitle = false,
 }: {
   eyebrow?: string
   title: string
   description?: string
   className?: string
+  hideTitle?: boolean
 }) {
   return (
     <div className={className ? `page-heading ${className}` : "page-heading"}>
       <div>
         {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-        <h1>{title}</h1>
-        {description && <p>{description}</p>}
+        <h1 className={hideTitle ? "sr-only" : undefined}>{title}</h1>
+        {description && (
+          <p className={hideTitle && eyebrow ? "mt-1" : undefined}>
+            {description}
+          </p>
+        )}
       </div>
     </div>
   )
@@ -229,6 +242,7 @@ export function HomeView({
   unreadCount,
   notificationsOn,
   onOpenNotifications,
+  onMarkUpdateRead,
   ...searchProps
 }: {
   firstName: string
@@ -242,9 +256,20 @@ export function HomeView({
   unreadCount: number
   notificationsOn: boolean
   onOpenNotifications: () => void
+  onMarkUpdateRead?: (id: string) => void
 } & SearchProps) {
   const hasTodayWork =
     groups.length > 0 || attendanceRows.length > 0 || personalStatuses.length > 0
+  const openUpdateCard = (update: UpdateItem) => {
+    if (update.notificationId) onMarkUpdateRead?.(update.notificationId)
+    const matchIndex = update.eventId
+      ? searchProps.searchEvents.findIndex(
+          (entry) => entry.event.id === update.eventId,
+        )
+      : -1
+    if (matchIndex >= 0) searchProps.openEvent(matchIndex)
+    else onOpenNotifications()
+  }
 
   return (
     <>
@@ -310,7 +335,7 @@ export function HomeView({
               </p>
             </div>
           </div>
-          {!hasTodayWork ? (
+          {!hasTodayWork && updates.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-edge bg-elev/30 px-6 py-10 text-center">
               <CalendarDays
                 size={24}
@@ -325,11 +350,14 @@ export function HomeView({
               </p>
             </div>
           ) : (
-            <TodaySection
-              groups={groups}
-              personalStatuses={personalStatuses}
-              attendanceRows={attendanceRows}
-            />
+            hasTodayWork && (
+              <TodaySection
+                groups={groups}
+                personalStatuses={personalStatuses}
+                attendanceRows={attendanceRows}
+                hasScheduledAssignments={updates.length > 0}
+              />
+            )
           )}
         </Card>
 
@@ -338,7 +366,7 @@ export function HomeView({
             type="button"
             className="update-banner"
             key={update.id}
-            onClick={onOpenNotifications}
+            onClick={() => openUpdateCard(update)}
           >
             <span className="update-icon">
               <Users size={18} />
@@ -383,13 +411,14 @@ export function HomeView({
           groups={groups}
           personalStatuses={personalStatuses}
           attendanceRows={attendanceRows}
+          hasScheduledAssignments={updates.length > 0}
         />
         {updates.map((update) => (
           <button
             type="button"
             className="update-banner"
             key={update.id}
-            onClick={onOpenNotifications}
+            onClick={() => openUpdateCard(update)}
           >
             <span className="update-icon">
               <Users size={18} />
@@ -548,6 +577,7 @@ export function EventsView({
       </div>
       <div className="lg:hidden">
         <PageTitle
+          hideTitle
           eyebrow="YOUR ASSIGNMENTS"
           title="Assigned events"
           description="Events assigned to you and your crew."
@@ -834,8 +864,9 @@ export function MoreView({
         </div>
       </div>
 
-      <div className="lg:hidden">
+      <div className="lg:hidden profile-mobile-page">
         <PageTitle
+          hideTitle
           eyebrow="YOUR ACCOUNT"
           title="Profile"
           description="Your contact details, preferences, and support."

@@ -89,7 +89,7 @@ export default function App() {
       {route === 'accounts-deleted' && <AccountsPage key="deleted" deleted actor={account} onHome={home} />}
       {route === 'projects' && <ProjectsPage {...projectProps} />}
       {route === 'projects-deleted' && <ProjectsPage deleted {...projectProps} />}
-      {route.startsWith('settings') && <SettingsPage account={account} tab={route as 'settings-profile'} go={go} onHome={home} />}
+      {route.startsWith('settings') && <SettingsPage account={account} tab={route as 'settings-profile'} go={go} onHome={home} dark={dark} setDark={setDark} />}
     </>
   )
 

@@ -319,12 +319,18 @@ function Sidebar({ role, route, go, open, onClose, collapsed, onExpand, onLogout
 
 function useClickOutside(onOut: () => void) {
   const ref = useRef<HTMLDivElement>(null)
+  const extraRef = useRef<HTMLElement>(null)
   useEffect(() => {
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && onOut()
+    const h = (e: MouseEvent) => {
+      const target = e.target as Node
+      const inPrimary = ref.current?.contains(target) ?? false
+      const inExtra = extraRef.current?.contains(target) ?? false
+      if ((ref.current || extraRef.current) && !inPrimary && !inExtra) onOut()
+    }
     document.addEventListener('mousedown', h)
     return () => document.removeEventListener('mousedown', h)
   }, [onOut])
-  return ref
+  return [ref, extraRef] as const
 }
 
 type AccountNotification = {
@@ -351,11 +357,40 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   const unread = isGroundCrew
     ? gcNotifications.filter((n) => !gcReadIds.has(n.id)).length
     : notes.filter((n) => n.unread).length
+  const [gcSettingsView, setGcSettingsView] = useState<string>(() =>
+    typeof window !== 'undefined' && window.history.state?.gcSettings
+      ? String(window.history.state.gcSettings)
+      : route,
+  )
+  useEffect(() => {
+    if (!isGroundCrew) return
+    const syncFromHistory = () => {
+      const next = window.history.state?.gcSettings
+      setGcSettingsView(typeof next === 'string' ? next : route)
+    }
+    const onSettingsView = (event: Event) => {
+      const view = (event as CustomEvent<{ view?: string }>).detail?.view
+      if (view) setGcSettingsView(view)
+    }
+    syncFromHistory()
+    window.addEventListener('popstate', syncFromHistory)
+    window.addEventListener('crew:settings-view', onSettingsView)
+    return () => {
+      window.removeEventListener('popstate', syncFromHistory)
+      window.removeEventListener('crew:settings-view', onSettingsView)
+    }
+  }, [isGroundCrew, route])
   const gcMobileTitle = (() => {
     if (route === 'overview') return 'Home'
     if (route === 'module-calendar') return 'Calendar'
     if (route === 'module-profile') return 'Profile'
-    if (route.startsWith('settings')) return 'Settings'
+    if (route.startsWith('settings')) {
+      const activeSettings = gcSettingsView === 'menu' ? 'menu' : route
+      if (activeSettings === 'settings-profile') return 'Profile'
+      if (activeSettings === 'settings-security') return 'Security'
+      if (activeSettings === 'settings-app') return 'App Settings'
+      return 'Settings'
+    }
     const op = navCtx.groundCrewOperation
     if (op === 'loading') return 'Dispatch Loading'
     if (op === 'venue-arrival') return 'Venue Arrival'
@@ -366,18 +401,81 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     if (op === 'event' && navCtx.eventId) return 'Event'
     return 'Events'
   })()
-  const [gcScrolled, setGcScrolled] = useState(false)
+  const [ref, gcMobileHeaderRef] = useClickOutside(() => setMenu(null))
+  const gcLargeTitleRef = useRef<HTMLDivElement>(null)
+  const [gcCollapsed, setGcCollapsed] = useState(false)
   useEffect(() => {
     if (!isGroundCrew) {
-      setGcScrolled(false)
+      setGcCollapsed(false)
       return
     }
-    const update = () => setGcScrolled(window.scrollY > 24)
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    return () => window.removeEventListener('scroll', update)
-  }, [isGroundCrew, route, navCtx.groundCrewOperation, navCtx.eventId, navCtx.jobId])
-  const ref = useClickOutside(() => setMenu(null))
+    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const applyScrollState = (scrollTop: number) => {
+      const collapsed = scrollTop >= 28
+      setGcCollapsed((prev) => (prev === collapsed ? prev : collapsed))
+      const el = gcLargeTitleRef.current
+      if (el) {
+        if (reducedMotionQuery.matches) {
+          el.style.opacity = collapsed ? '0' : '1'
+        } else {
+          const progress = Math.min(1, Math.max(0, scrollTop / 24))
+          el.style.opacity = String(1 - progress)
+        }
+      }
+    }
+    const readScrollTop = (scrollTarget?: EventTarget | null): number => {
+      const anchor = gcMobileHeaderRef.current
+      if (
+        scrollTarget instanceof HTMLElement &&
+        scrollTarget !== document.documentElement &&
+        scrollTarget !== document.body &&
+        anchor &&
+        scrollTarget.contains(anchor)
+      ) {
+        return Math.max(0, scrollTarget.scrollTop)
+      }
+      let parent = anchor?.parentElement ?? null
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const { overflowY } = window.getComputedStyle(parent)
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+          parent.scrollHeight > parent.clientHeight
+        ) {
+          return Math.max(0, parent.scrollTop)
+        }
+        parent = parent.parentElement
+      }
+      return Math.max(
+        0,
+        window.scrollY || document.scrollingElement?.scrollTop || document.documentElement.scrollTop || 0,
+      )
+    }
+    const onScroll = (event: Event) => {
+      const target = event.target
+      const anchor = gcMobileHeaderRef.current
+      if (
+        target &&
+        target !== document &&
+        target !== window &&
+        target !== document.documentElement &&
+        target !== document.body &&
+        !(target instanceof HTMLElement && anchor && target.contains(anchor))
+      ) {
+        return
+      }
+      applyScrollState(readScrollTop(target))
+    }
+    const syncNow = () => applyScrollState(readScrollTop())
+    syncNow()
+    const raf = requestAnimationFrame(syncNow)
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    window.addEventListener('resize', syncNow, { passive: true })
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', syncNow)
+    }
+  }, [isGroundCrew, route, navCtx.groundCrewOperation, navCtx.eventId, navCtx.jobId, gcSettingsView])
   useCloseOnOverlay((root) => { setMenu(null); if (!root?.querySelector('[data-command-palette]')) setPalette(false) })
   useEffect(() => { setMenu(null) }, [route])
   useEffect(() => {
@@ -387,20 +485,35 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   useEffect(()=>{
     if(!isGroundCrew)return
     const open=()=>setMenu('bell')
+    const sync=()=>setGcReadIds(getNotificationReadSet(account.email))
     window.addEventListener('crew:updates',open)
-    return ()=>window.removeEventListener('crew:updates',open)
-  },[isGroundCrew])
+    window.addEventListener('crew:read',sync)
+    return ()=>{
+      window.removeEventListener('crew:updates',open)
+      window.removeEventListener('crew:read',sync)
+    }
+  },[account.email,isGroundCrew])
   const markAllGcRead = () => {
     const next = new Set(gcNotifications.map((n) => n.id))
     setGcReadIds(next)
     saveNotificationReadSet(account.email, next)
   }
   const markOneGcRead = (id: string) => {
-    const next = new Set(gcReadIds)
-    next.add(id)
-    setGcReadIds(next)
-    saveNotificationReadSet(account.email, next)
+    const current = getNotificationReadSet(account.email)
+    if (current.has(id)) return
+    current.add(id)
+    setGcReadIds(current)
+    saveNotificationReadSet(account.email, current)
   }
+  useEffect(() => {
+    if (!isGroundCrew) return
+    const onMarkRead = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id
+      if (id) markOneGcRead(id)
+    }
+    window.addEventListener('crew:mark-read', onMarkRead)
+    return () => window.removeEventListener('crew:mark-read', onMarkRead)
+  }, [account.email, isGroundCrew])
   const menuBackdrop = useOverlayPresence(menu === 'user', 200)
   const name = accountName(account)
   const ini = initials(name)
@@ -475,7 +588,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                     itemUnread ? 'bg-chip/60' : 'hover:bg-chip/40',
                   )}
                 >
-                  <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', dotClass)} />
+                  <span className={cx('mt-1.5 size-1.5 shrink-0 rounded-full', itemUnread ? dotClass : 'bg-transparent')} />
                   <div className="min-w-0 flex-1">
                     <p className="pr-8 text-[13px] font-semibold leading-snug">{n.title}</p>
                     <p className="mt-0.5 text-[12px] leading-[18px] whitespace-pre-line text-muted-foreground">{n.detail}</p>
@@ -564,8 +677,93 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
           )}
         />
       )}
+      {isGroundCrew && (
+        <>
+          <header
+            ref={gcMobileHeaderRef}
+            className={cx(
+              'sticky top-0 z-40 w-full border-b transition-[background-color,border-color,backdrop-filter] duration-200 ease-out motion-reduce:transition-none lg:hidden',
+              gcCollapsed
+                ? 'border-black/[0.07] bg-bg/80 backdrop-blur-xl supports-[not(backdrop-filter:blur(1px))]:bg-bg/95 dark:border-white/[0.08] dark:bg-[#0b0b0b]/78 dark:supports-[not(backdrop-filter:blur(1px))]:bg-[#0b0b0b]/95'
+                : 'border-transparent bg-transparent',
+            )}
+            style={{
+              paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))',
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className={cx(
+                'pointer-events-none absolute inset-x-0 top-0 bg-bg transition-opacity duration-150 motion-reduce:transition-none',
+                gcCollapsed ? 'opacity-0' : 'opacity-100',
+              )}
+              style={{ height: 'calc(8px + env(safe-area-inset-top, 0px))' }}
+            />
+            <div
+              className="relative flex h-12 w-full items-center"
+              style={{
+                paddingLeft: route.startsWith('settings')
+                  ? 'calc(14px + env(safe-area-inset-left, 0px))'
+                  : 'calc(17px + env(safe-area-inset-left, 0px))',
+                paddingRight: route.startsWith('settings')
+                  ? 'calc(16px + env(safe-area-inset-right, 0px))'
+                  : 'calc(19px + env(safe-area-inset-right, 0px))',
+              }}
+            >
+              <span
+                aria-hidden={!gcCollapsed}
+                className={cx(
+                  'pointer-events-none absolute inset-x-14 truncate text-center text-[16px] font-semibold tracking-[-0.015em] text-foreground transition-[opacity,transform] duration-200 ease-out motion-reduce:translate-y-0 motion-reduce:transition-none',
+                  gcCollapsed ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0',
+                )}
+              >
+                {gcMobileTitle}
+              </span>
+              <div className="relative ml-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggle('bell')}
+                  aria-label="Notifications"
+                  aria-expanded={menu === 'bell'}
+                  className={cx('relative grid size-9 place-items-center rounded-full', chip)}
+                >
+                  <Bell size={17} />
+                  {unread > 0 && (
+                    <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[#f87171] px-1 text-[10px] font-semibold leading-none text-white">
+                      {unread}
+                    </span>
+                  )}
+                </button>
+                {bellPopover}
+              </div>
+            </div>
+          </header>
+          <div
+            ref={gcLargeTitleRef}
+            aria-hidden={gcCollapsed}
+            className="pointer-events-none relative z-10 will-change-[opacity] lg:hidden"
+            style={{
+              marginTop: '-44px',
+              minHeight: '44px',
+              paddingBottom: '4px',
+              paddingLeft: route.startsWith('settings')
+                ? 'calc(14px + env(safe-area-inset-left, 0px))'
+                : 'calc(17px + env(safe-area-inset-left, 0px))',
+              paddingRight: route.startsWith('settings')
+                ? 'calc(64px + env(safe-area-inset-right, 0px))'
+                : 'calc(67px + env(safe-area-inset-right, 0px))',
+            }}
+          >
+            <div className="flex min-h-[40px] items-center">
+              <span className="block break-words text-[clamp(26px,7.5vw,32px)] font-bold leading-[1.15] tracking-[-0.025em] text-foreground">
+                {gcMobileTitle}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
       <div
-        className="sticky top-0 z-40"
+        className={cx('sticky top-0 z-40', isGroundCrew && 'hidden lg:block')}
         style={{
           paddingTop: 'calc(10px + env(safe-area-inset-top))',
           paddingLeft: 'calc(15px + env(safe-area-inset-left))',
@@ -579,63 +777,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
         />
         <header ref={ref} className="app-topbar relative z-10 flex h-14 lg:h-16 items-center rounded-[14px] border border-edge not-dark:bg-chrome/95 backdrop-blur-xl">
           <div className="pointer-events-none absolute inset-0 rounded-[14px] dark:hidden" style={{ backgroundImage: 'radial-gradient(2800px 900px at 0% 0%, rgba(205,205,205,0.04) 0%, rgba(205,205,205,0) 30%, rgba(0,0,0,0) 70%)' }} />
-          {isGroundCrew && (
-            <div className="relative flex w-full items-center gap-2 px-3 lg:hidden">
-              <button
-                type="button"
-                onClick={() => go('overview')}
-                aria-label="Lumière Home"
-                className="grid size-9 shrink-0 place-items-center rounded-xl text-foreground transition-opacity hover:opacity-80"
-              >
-                <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-                  <polygon
-                    points="12.0,0.0 12.8,10.2 15.7,8.3 13.8,11.2 24.0,12.0 13.8,12.8 15.7,15.7 12.8,13.8 12.0,24.0 11.2,13.8 8.3,15.7 10.2,12.8 0.0,12.0 10.2,11.2 8.3,8.3 11.2,10.2"
-                    fill="currentColor"
-                  />
-                </svg>
-              </button>
-              <div className="relative flex h-9 min-w-0 flex-1 items-center">
-                <span
-                  aria-hidden={gcScrolled}
-                  className={cx(
-                    'pointer-events-none absolute inset-0 flex items-center justify-center truncate px-2 text-center text-[15px] font-semibold tracking-tight text-foreground transition-opacity duration-150 motion-reduce:transition-none',
-                    gcScrolled ? 'opacity-0' : 'opacity-100',
-                  )}
-                >
-                  {gcMobileTitle}
-                </span>
-                <div
-                  aria-hidden={!gcScrolled}
-                  className={cx(
-                    'flex min-w-0 items-center gap-1.5 pl-0.5 text-[13px] transition-opacity duration-150 motion-reduce:transition-none',
-                    gcScrolled ? 'opacity-100' : 'pointer-events-none opacity-0',
-                  )}
-                >
-                  <span className="shrink-0 text-muted-foreground">Ground Crew</span>
-                  <ChevronRight size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate font-semibold text-foreground">{gcMobileTitle}</span>
-                </div>
-              </div>
-              <div className="relative shrink-0">
-                <button
-                  type="button"
-                  onClick={() => toggle('bell')}
-                  aria-label="Notifications"
-                  aria-expanded={menu === 'bell'}
-                  className={cx('relative grid size-9 place-items-center rounded-xl', chip)}
-                >
-                  <Bell size={17} />
-                  {unread > 0 && (
-                    <span className="absolute -right-1 -top-1 grid min-w-4 h-4 px-1 place-items-center rounded-full bg-[#f87171] text-[10px] font-semibold leading-none text-white">
-                      {unread}
-                    </span>
-                  )}
-                </button>
-                {bellPopover}
-              </div>
-            </div>
-          )}
-          <div className={cx('relative w-full items-center', isGroundCrew ? 'hidden lg:flex' : 'flex')}>
+          <div className="relative flex w-full items-center">
             <div className="relative flex w-60 items-center px-3">
               <button onClick={onMenu} aria-label="Toggle sidebar" className={cx('mr-2 grid size-8 place-items-center rounded-full text-muted-foreground', chip)}>
                 <Menu size={16} />
@@ -765,6 +907,12 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
     document.documentElement.classList.add('em-theme')
     return () => document.documentElement.classList.remove('em-theme')
   }, [studio])
+  const isGroundCrew = account.role === 'Ground Crew'
+  useEffect(() => {
+    if (!isGroundCrew) return
+    document.documentElement.classList.add('gc-hide-mobile-scrollbar')
+    return () => document.documentElement.classList.remove('gc-hide-mobile-scrollbar')
+  }, [isGroundCrew])
   const isIosMobile = useIsIosMobileDevice()
   return (
     <ShellContext.Provider value={{ collapsed, setCollapsed }}>

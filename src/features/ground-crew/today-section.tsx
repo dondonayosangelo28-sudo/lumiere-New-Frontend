@@ -20,10 +20,12 @@ export function TodaySection({
   groups,
   personalStatuses,
   attendanceRows = [],
+  hasScheduledAssignments = false,
 }: {
   groups: TodayGroup[]
   personalStatuses: PersonalStatus[]
   attendanceRows?: TodayRow[]
+  hasScheduledAssignments?: boolean
 }) {
   return (
     <section className="today-section" aria-labelledby="today-heading">
@@ -46,7 +48,7 @@ export function TodaySection({
           ))}
         </div>
       )}
-      {groups.length === 0 && attendanceRows.length === 0 && (
+      {groups.length === 0 && attendanceRows.length === 0 && !hasScheduledAssignments && (
         <p className="today-empty">Nothing assigned today.</p>
       )}
       {groups.map((group) => (

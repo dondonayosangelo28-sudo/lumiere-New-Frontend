@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, Camera, Check, History } from "lucide-react"
+import { ArrowLeft, Camera, Check, History, Minus, Plus } from "lucide-react"
 import {
   ProductionDisclosure,
   productionStatus,
@@ -29,12 +29,15 @@ export function AssetPage({
   backLabel,
   onBack,
 }: AssetPageProps) {
-  const [count, setCount] = useState(String(asset.count))
+  const [count, setCount] = useState(asset.count)
   const [photosOpen, setPhotosOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [saved, setSaved] = useState(false)
   const savedTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(savedTimer.current), [])
+  useEffect(() => {
+    setCount((prev) => Math.min(asset.total, Math.max(asset.count, prev)))
+  }, [asset.count, asset.total])
 
   const percentage = Math.round((asset.count / asset.total) * 100)
   const complete = asset.count === asset.total
@@ -46,21 +49,21 @@ export function AssetPage({
       : { label: "In progress", tone: "open" }
   const photos = (asset.referencePhotos ?? []).slice(0, maxReferencePhotos)
   const showUpdate = canUpdate && !complete && !startsLabel
-  const nextCount = Number(count)
-  const countError =
-    !count.trim() || !Number.isInteger(nextCount)
-      ? "Enter a whole number."
-      : nextCount < asset.count
-        ? `Enter ${asset.count} or more.`
-        : nextCount > asset.total
-          ? `Enter ${asset.total} or fewer.`
-          : null
+  const countError = !Number.isInteger(count)
+    ? "Enter a whole number."
+    : count < asset.count
+      ? `Enter ${asset.count} or more.`
+      : count > asset.total
+        ? `Enter ${asset.total} or fewer.`
+        : null
   const countErrorId = `asset-count-${asset.id}-error`
+  const canDecrement = count > asset.count
+  const canIncrement = count < asset.total
 
   function submit(formEvent: React.FormEvent<HTMLFormElement>) {
     formEvent.preventDefault()
     if (!showUpdate || countError) return
-    if (!production.saveAsset(asset.id, nextCount)) return
+    if (!production.saveAsset(asset.id, count)) return
     setSaved(true)
     window.clearTimeout(savedTimer.current)
     savedTimer.current = window.setTimeout(() => setSaved(false), 2600)
@@ -112,21 +115,40 @@ export function AssetPage({
       {showUpdate && (
         <form className="home-count-form" onSubmit={submit} noValidate>
           <div className="home-count-field">
-            <label className="field-label" htmlFor={`asset-count-${asset.id}`}>
+            <span className="field-label" id={`asset-count-${asset.id}-label`}>
               Cumulative count
-            </label>
-            <input
-              id={`asset-count-${asset.id}`}
-              type="number"
-              min={asset.count}
-              max={asset.total}
-              step="1"
-              required
-              value={count}
-              aria-invalid={countError ? true : undefined}
+            </span>
+            <div
+              role="group"
+              aria-labelledby={`asset-count-${asset.id}-label`}
               aria-describedby={countError ? countErrorId : undefined}
-              onChange={(changeEvent) => setCount(changeEvent.target.value)}
-            />
+              className="flex h-12 w-full items-center justify-between rounded-xl border border-line bg-field p-1"
+            >
+              <button
+                type="button"
+                aria-label={`Decrease cumulative count for ${asset.name}`}
+                disabled={!canDecrement}
+                onClick={() => setCount((prev) => Math.max(asset.count, prev - 1))}
+                className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-foreground transition-colors hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Minus size={18} aria-hidden="true" />
+              </button>
+              <span
+                aria-live="polite"
+                className="min-w-0 flex-1 text-center text-[16px] font-semibold tabular-nums text-foreground"
+              >
+                {count}
+              </span>
+              <button
+                type="button"
+                aria-label={`Increase cumulative count for ${asset.name}`}
+                disabled={!canIncrement}
+                onClick={() => setCount((prev) => Math.min(asset.total, prev + 1))}
+                className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-foreground transition-colors hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus size={18} aria-hidden="true" />
+              </button>
+            </div>
             <small>
               Current {asset.count} of {asset.total}
             </small>

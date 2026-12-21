@@ -34,7 +34,6 @@ import {
 import type { StudioSnapshot } from "../background-removal/studio-session"
 import type { ThumbnailFraming } from "../background-removal/thumbnail-framing"
 import {
-  FALLBACK_COVER,
   FieldError,
   Visual,
   textareaCls,
@@ -434,14 +433,17 @@ export default function AssetInventoryModule({
       stock: draft.stock,
       ...(editingAssetId ? { availableStock: draft.availableStock } : {}),
       primaryVendorId: draft.primaryVendorId,
-      image: draft.image || undefined,
+      image: draft.image,
       thumbnailFraming: draft.thumbnailFraming,
       estimatedHoursPerUnitOrSet: draft.estimatedHoursPerUnitOrSet,
       estimateBasis: draft.estimateBasis,
       defaultSharedShiftMinCrew: draft.defaultSharedShiftMinCrew,
     }
 
-    const check = validateWarehouseInventoryItemInput(payload)
+    const check = validateWarehouseInventoryItemInput(payload, {
+      currentVendorId: editingAsset?.primaryVendorId,
+      requireImage: !editingAssetId,
+    })
 
     if (!check.parsed) {
       setErrors(check.errors)
@@ -582,17 +584,23 @@ export default function AssetInventoryModule({
                   className="flex h-full w-full cursor-pointer flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/50"
                 >
                   <div className="relative w-full">
-                    <Visual
-                      src={item.image}
-                      fallbackSrc={FALLBACK_COVER}
-                      label={item.name}
-                      icon={PackageOpen}
-                      framing={item.thumbnailFraming}
-                      className={cx(
-                        "em-asset-card-media em-product",
-                        isCutout && "em-product--cutout",
-                      )}
-                    />
+                    {item.image ? (
+                      <Visual
+                        src={item.image}
+                        label={item.name}
+                        icon={PackageOpen}
+                        framing={item.thumbnailFraming}
+                        className={cx(
+                          "em-asset-card-media em-product",
+                          isCutout && "em-product--cutout",
+                        )}
+                      />
+                    ) : (
+                      <div className="em-asset-card-media flex flex-col items-center justify-center gap-1.5 bg-elev text-muted-foreground">
+                        <ImagePlus size={22} strokeWidth={1.6} aria-hidden="true" />
+                        <span className="text-xs font-medium">No image</span>
+                      </div>
+                    )}
                     {isLow && (
                       <div className="absolute right-3 top-3">
                         <Badge tone="warning">Low Stock</Badge>
@@ -851,37 +859,31 @@ export default function AssetInventoryModule({
               <div>
                 <Field label="Category">
                   <div className="relative">
-                    <Dropdown
-                      id="inv-item-category"
+                    <SearchableDropdown
                       aria-label="Category"
                       value={draft.category}
-                      aria-invalid={!!errors.category || undefined}
-                      aria-describedby={
-                        errors.category ? "inv-err-category" : undefined
-                      }
-                      onChange={(e) => {
-                        if (e.target.value === ADD_CATEGORY_OPTION) {
+                      onChange={(value) => {
+                        if (value === ADD_CATEGORY_OPTION) {
                           setAddingCategory(true)
                           setNewCategoryName("")
                           setNewCategoryError("")
                           return
                         }
-                        updateField("category", e.target.value)
+                        updateField("category", value)
                       }}
+                      options={[
+                        ...modalCategories.map((cat) => ({ value: cat, label: cat })),
+                        { value: ADD_CATEGORY_OPTION, label: "+ Add category" },
+                      ]}
+                      placeholder="Select category"
+                      searchPlaceholder="Search categories…"
+                      emptyMessage="No categories found"
                       className={cx(
                         fieldCls,
-                        "appearance-none pr-9",
+                        "appearance-none pr-9 text-left",
                         errors.category && "border-red-400",
                       )}
-                    >
-                      <option value="">Select category</option>
-                      {modalCategories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                      <option value={ADD_CATEGORY_OPTION}>+ Add category</option>
-                    </Dropdown>
+                    />
                     <ChevronDown
                       size={16}
                       aria-hidden

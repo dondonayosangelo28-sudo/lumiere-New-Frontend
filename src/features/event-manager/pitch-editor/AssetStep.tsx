@@ -6,6 +6,7 @@ import {
   CircleAlert,
   ImagePlus,
   PackageOpen,
+  Pencil,
   Plus,
   Upload,
   Users,
@@ -134,6 +135,7 @@ export function AssetStep({
   const customItems = brief.customItems ?? []
   const setCustomItems = (next: CustomItemRequirement[]) => update({ customItems: next })
   const [newCustomOpen, setNewCustomOpen] = useState(false)
+  const [editingCustomId, setEditingCustomId] = useState<string | null>(null)
   const customFileInputRef = useRef<HTMLInputElement>(null)
   const [customImageError, setCustomImageError] = useState("")
   const [customImageUploading, setCustomImageUploading] = useState(false)
@@ -211,7 +213,31 @@ export function AssetStep({
   const closeCustomModal = () => {
     if (customImageUploading) return
     setNewCustomOpen(false)
+    setEditingCustomId(null)
+    resetCustomDraft()
+  }
+
+  const openEditCustomModal = (ci: CustomItemRequirement) => {
+    if (readOnly) return
+    const parsedDims = ci.dimensions.match(/\d+(?:\.\d+)?/g) ?? []
+    setEditingCustomId(ci.id)
+    setCustomDraft({
+      name: ci.name,
+      quantity: String(ci.quantity),
+      heightCm: ci.heightCm != null ? String(ci.heightCm) : (parsedDims[0] ?? ""),
+      widthCm: ci.widthCm != null ? String(ci.widthCm) : (parsedDims[1] ?? ""),
+      depthCm: ci.depthCm != null ? String(ci.depthCm) : (parsedDims[2] ?? ""),
+      materials: ci.materials,
+      colors: ci.colors,
+      finish: ci.finish,
+      instructions: ci.instructions,
+      referenceImages: [...(ci.referenceImages ?? [])],
+    })
     setCustomImageError("")
+    setCustomTouched({})
+    setCustomSubmitted(false)
+    setCustomImageUploading(false)
+    setNewCustomOpen(true)
   }
 
   const handleCustomImagesUpload = async (files: FileList | null) => {
@@ -246,7 +272,7 @@ export function AssetStep({
     }
   }
 
-  const addCustomItem = (e?: FormEvent) => {
+  const saveCustomItem = (e?: FormEvent) => {
     e?.preventDefault()
     if (readOnly || customImageUploading) return
     setCustomSubmitted(true)
@@ -255,8 +281,7 @@ export function AssetStep({
     const heightCm = Number(customDraft.heightCm.trim())
     const widthCm = Number(customDraft.widthCm.trim())
     const depthCm = Number(customDraft.depthCm.trim())
-    const item: CustomItemRequirement = {
-      id: `cust-${crypto.randomUUID().slice(0, 8)}`,
+    const fields = {
       name: customDraft.name.trim(),
       quantity: Number(customDraft.quantity.trim()),
       dimensions: `${heightCm} cm H × ${widthCm} cm W × ${depthCm} cm D`,
@@ -269,7 +294,22 @@ export function AssetStep({
       instructions: customDraft.instructions.trim(),
       referenceImages: customDraft.referenceImages,
     }
-    setCustomItems([...customItems, item])
+    if (editingCustomId) {
+      setCustomItems(
+        customItems.map((ci) =>
+          ci.id === editingCustomId ? { ...ci, ...fields } : ci,
+        ),
+      )
+    } else {
+      setCustomItems([
+        ...customItems,
+        {
+          id: `cust-${crypto.randomUUID().slice(0, 8)}`,
+          ...fields,
+        },
+      ])
+    }
+    setEditingCustomId(null)
     resetCustomDraft()
     setNewCustomOpen(false)
   }
@@ -497,6 +537,7 @@ export function AssetStep({
                   variant="outline"
                   icon={Plus}
                   onClick={() => {
+                    setEditingCustomId(null)
                     resetCustomDraft()
                     setNewCustomOpen(true)
                   }}
@@ -510,11 +551,11 @@ export function AssetStep({
           <Modal
             open={!readOnly && newCustomOpen}
             onClose={closeCustomModal}
-            title="Add Custom Item"
+            title={editingCustomId ? "Edit Custom Item" : "Add Custom Item"}
             panelClassName="w-full max-w-[460px] !p-0 flex flex-col !overflow-hidden [&>div:first-child]:px-5 [&>div:first-child]:pt-3.5 [&>div:first-child]:pb-3 [&>div:first-child]:!mb-0 [&>div:first-child]:border-b [&>div:first-child]:border-line [&>div:first-child]:shrink-0"
           >
-            <form onSubmit={addCustomItem} noValidate className="flex min-h-0 flex-1 flex-col">
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-3.5 [&_label>span:first-child]:mb-1.5">
+            <form onSubmit={saveCustomItem} noValidate className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3.5 [&_label>span:first-child]:mb-1.5">
                 {/* Top Photo Upload Block (matches Add New Item) */}
                 <div className="space-y-2.5">
                   <div className="flex items-center gap-4">
@@ -571,6 +612,7 @@ export function AssetStep({
                   <FieldError
                     id="em-custom-img-err"
                     text={customImageError || showFieldErr("images")}
+                    reserveSpace
                   />
 
                   {customDraft.referenceImages.length > 0 && (
@@ -605,7 +647,7 @@ export function AssetStep({
                 <div className="border-t border-line" />
 
                 {/* Name & Requested Qty */}
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_120px]">
+                <div className="grid gap-x-3 gap-y-1.5 sm:grid-cols-[minmax(0,1fr)_120px]">
                   <div>
                     <Field label="Custom item name">
                       <Input
@@ -615,7 +657,7 @@ export function AssetStep({
                         placeholder="e.g. Bespoke Monogram Arch"
                       />
                     </Field>
-                    <FieldError id="em-custom-name-err" text={showFieldErr("name")} />
+                    <FieldError id="em-custom-name-err" text={showFieldErr("name")} reserveSpace />
                   </div>
                   <div>
                     <Field label="Requested qty">
@@ -630,61 +672,112 @@ export function AssetStep({
                         }
                       />
                     </Field>
-                    <FieldError id="em-custom-qty-err" text={showFieldErr("quantity")} />
+                    <FieldError id="em-custom-qty-err" text={showFieldErr("quantity")} reserveSpace />
                   </div>
                 </div>
 
                 <div className="border-t border-line" />
 
                 {/* Measurements (cm) */}
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-x-3 gap-y-1.5 sm:grid-cols-2">
                   <div>
-                    <Field label="Height (cm)">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={customDraft.heightCm}
-                        onBlur={() => setCustomTouched((prev) => ({ ...prev, heightCm: true }))}
-                        onChange={(e) =>
-                          setCustomDraft({ ...customDraft, heightCm: e.target.value })
-                        }
-                        placeholder="e.g. 240"
-                      />
+                    <Field label="Height">
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={customDraft.heightCm}
+                          onBlur={() => setCustomTouched((prev) => ({ ...prev, heightCm: true }))}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, heightCm: e.target.value })
+                          }
+                          placeholder="0"
+                          aria-describedby={
+                            showFieldErr("heightCm")
+                              ? "em-custom-h-desc em-custom-h-err"
+                              : "em-custom-h-desc"
+                          }
+                          className="pr-11"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 right-3 flex select-none items-center text-xs text-muted-foreground"
+                        >
+                          cm
+                        </span>
+                      </div>
+                      <span id="em-custom-h-desc" className="sr-only">
+                        Height in centimeters
+                      </span>
                     </Field>
-                    <FieldError id="em-custom-h-err" text={showFieldErr("heightCm")} />
+                    <FieldError id="em-custom-h-err" text={showFieldErr("heightCm")} reserveSpace />
                   </div>
                   <div>
-                    <Field label="Width (cm)">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={customDraft.widthCm}
-                        onBlur={() => setCustomTouched((prev) => ({ ...prev, widthCm: true }))}
-                        onChange={(e) =>
-                          setCustomDraft({ ...customDraft, widthCm: e.target.value })
-                        }
-                        placeholder="e.g. 180"
-                      />
+                    <Field label="Width">
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={customDraft.widthCm}
+                          onBlur={() => setCustomTouched((prev) => ({ ...prev, widthCm: true }))}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, widthCm: e.target.value })
+                          }
+                          placeholder="0"
+                          aria-describedby={
+                            showFieldErr("widthCm")
+                              ? "em-custom-w-desc em-custom-w-err"
+                              : "em-custom-w-desc"
+                          }
+                          className="pr-11"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 right-3 flex select-none items-center text-xs text-muted-foreground"
+                        >
+                          cm
+                        </span>
+                      </div>
+                      <span id="em-custom-w-desc" className="sr-only">
+                        Width in centimeters
+                      </span>
                     </Field>
-                    <FieldError id="em-custom-w-err" text={showFieldErr("widthCm")} />
+                    <FieldError id="em-custom-w-err" text={showFieldErr("widthCm")} reserveSpace />
                   </div>
                   <div>
-                    <Field label="Depth (cm)">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={customDraft.depthCm}
-                        onBlur={() => setCustomTouched((prev) => ({ ...prev, depthCm: true }))}
-                        onChange={(e) =>
-                          setCustomDraft({ ...customDraft, depthCm: e.target.value })
-                        }
-                        placeholder="e.g. 60"
-                      />
+                    <Field label="Depth">
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={customDraft.depthCm}
+                          onBlur={() => setCustomTouched((prev) => ({ ...prev, depthCm: true }))}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, depthCm: e.target.value })
+                          }
+                          placeholder="0"
+                          aria-describedby={
+                            showFieldErr("depthCm")
+                              ? "em-custom-d-desc em-custom-d-err"
+                              : "em-custom-d-desc"
+                          }
+                          className="pr-11"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 right-3 flex select-none items-center text-xs text-muted-foreground"
+                        >
+                          cm
+                        </span>
+                      </div>
+                      <span id="em-custom-d-desc" className="sr-only">
+                        Depth in centimeters
+                      </span>
                     </Field>
-                    <FieldError id="em-custom-d-err" text={showFieldErr("depthCm")} />
+                    <FieldError id="em-custom-d-err" text={showFieldErr("depthCm")} reserveSpace />
                   </div>
                   <div>
                     <Field label="Materials">
@@ -697,7 +790,7 @@ export function AssetStep({
                         placeholder="e.g. Brushed brass, travertine"
                       />
                     </Field>
-                    <FieldError id="em-custom-mat-err" text={showFieldErr("materials")} />
+                    <FieldError id="em-custom-mat-err" text={showFieldErr("materials")} reserveSpace />
                   </div>
                   <div>
                     <Field label="Color">
@@ -708,7 +801,7 @@ export function AssetStep({
                         placeholder="e.g. Champagne Gold & Ivory"
                       />
                     </Field>
-                    <FieldError id="em-custom-col-err" text={showFieldErr("colors")} />
+                    <FieldError id="em-custom-col-err" text={showFieldErr("colors")} reserveSpace />
                   </div>
                   <div>
                     <Field label="Finish">
@@ -719,7 +812,7 @@ export function AssetStep({
                         placeholder="e.g. Satin matte lacquer"
                       />
                     </Field>
-                    <FieldError id="em-custom-fin-err" text={showFieldErr("finish")} />
+                    <FieldError id="em-custom-fin-err" text={showFieldErr("finish")} reserveSpace />
                   </div>
                 </div>
 
@@ -740,7 +833,7 @@ export function AssetStep({
                       placeholder="Describe structural requirements, lighting channels, branding placement, and assembly tolerances…"
                     />
                   </Field>
-                  <FieldError id="em-custom-inst-err" text={showFieldErr("instructions")} />
+                  <FieldError id="em-custom-inst-err" text={showFieldErr("instructions")} reserveSpace />
                 </div>
               </div>
 
@@ -757,7 +850,7 @@ export function AssetStep({
                   type="submit"
                   disabled={customImageUploading || !isCustomDraftValid}
                 >
-                  Save item
+                  {editingCustomId ? "Save changes" : "Save item"}
                 </Button>
               </div>
             </form>
@@ -807,22 +900,32 @@ export function AssetStep({
                         </div>
                       </div>
                       {!readOnly && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          icon={X}
-                          className={cx(
-                            "active:text-destructive!",
-                            pendingRemoval?.kind === "custom" &&
-                              pendingRemoval.id === ci.id &&
-                              "text-destructive!",
-                          )}
-                          onClick={() =>
-                            setPendingRemoval({ kind: "custom", id: ci.id, name: ci.name })
-                          }
-                        >
-                          Remove
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            icon={Pencil}
+                            onClick={() => openEditCustomModal(ci)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            icon={X}
+                            className={cx(
+                              "hover:bg-red-500/10! hover:text-destructive! focus-visible:bg-red-500/10! focus-visible:text-destructive! focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/60 active:bg-red-500/10! active:text-destructive!",
+                              pendingRemoval?.kind === "custom" &&
+                                pendingRemoval.id === ci.id &&
+                                "text-destructive!",
+                            )}
+                            onClick={() =>
+                              setPendingRemoval({ kind: "custom", id: ci.id, name: ci.name })
+                            }
+                          >
+                            Remove
+                          </Button>
+                        </div>
                       )}
                     </div>
                   </li>

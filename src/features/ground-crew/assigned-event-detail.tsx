@@ -127,8 +127,7 @@ export function EventDetail({
                   title={stageNames[stage]}
                   detail={
                     lockReason ??
-                    `${checkedCount} of ${itemCount} ${
-                      stage === "loading" ? "loaded" : "checked"
+                    `${checkedCount} of ${itemCount} ${stage === "loading" ? "loaded" : "checked"
                     }`
                   }
                   status={lockReason ? "Locked" : complete ? "Done" : "Open"}

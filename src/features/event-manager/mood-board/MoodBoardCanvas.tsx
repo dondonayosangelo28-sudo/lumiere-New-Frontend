@@ -250,9 +250,10 @@ export default function MoodBoardCanvas({
     if (!v || !v.clientWidth || !v.clientHeight) return
     autoFit.current = true
     setZoomMode("fit")
+    const padX = v.clientWidth < 520 ? 32 : 96
     setZoomState(
       clamp(
-        Math.min((v.clientWidth - 96) / 800, (v.clientHeight - 144) / PAGE_H),
+        Math.min((v.clientWidth - padX) / 800, (v.clientHeight - 144) / PAGE_H),
         0.1,
         3,
       ),
@@ -1372,46 +1373,66 @@ export default function MoodBoardCanvas({
                       </>
                     )}
                   </div>
-                  <div className="relative">
-                    <Board
-                      pins={brief.pins}
-                      page={i}
-                      theme={brief.theme}
-                      background={p.background}
-                      editable={isEditing && tool !== "pan"}
-                      selected={selected}
-                      onSelect={select}
-                      onChange={setPins}
-                      label={`${p.title} mood board`}
-                      className="mb-paper"
-                      draw={tool === "draw" && isEditing}
-                      drawColor={penColor}
-                      onGesture={(active) => {
-                        history.current.grouping = active
-                        if (active) history.current.recorded = false
-                      }}
-                      onDropItem={(key, x, y) => onDropItem(key, x, y, i)}
-                      onFillFrame={fillFrame}
-                      onFiles={(files, x, y) => void upload(files, x, y, i)}
-                      onDraw={(points) => {
-                        const xs = points.filter((_, n) => n % 2 === 0),
-                          ys = points.filter((_, n) => n % 2 === 1),
-                          x = Math.min(...xs),
-                          y = Math.min(...ys)
-                        add({
-                          title: "Drawing",
-                          kind: "draw",
-                          page: i,
-                          x: x / 8,
-                          y: (y / PAGE_H) * 100,
-                          width: Math.max(24, Math.max(...xs) - x),
-                          height: Math.max(24, Math.max(...ys) - y),
-                          points: points.map((v, n) => v - (n % 2 === 0 ? x : y)),
-                          color: penColor,
-                        })
-                        setTool("draw")
-                      }}
-                    />
+                  <div
+                    className="relative"
+                    style={
+                      !isEditing
+                        ? { width: 800 * zoom, height: PAGE_H * zoom, overflow: "hidden" }
+                        : undefined
+                    }
+                  >
+                    <div
+                      style={
+                        !isEditing
+                          ? {
+                              width: 800,
+                              height: PAGE_H,
+                              transform: `scale(${zoom})`,
+                              transformOrigin: "top left",
+                            }
+                          : undefined
+                      }
+                    >
+                      <Board
+                        pins={brief.pins}
+                        page={i}
+                        theme={brief.theme}
+                        background={p.background}
+                        editable={isEditing && tool !== "pan"}
+                        selected={selected}
+                        onSelect={select}
+                        onChange={setPins}
+                        label={`${p.title} mood board`}
+                        className="mb-paper"
+                        draw={tool === "draw" && isEditing}
+                        drawColor={penColor}
+                        onGesture={(active) => {
+                          history.current.grouping = active
+                          if (active) history.current.recorded = false
+                        }}
+                        onDropItem={(key, x, y) => onDropItem(key, x, y, i)}
+                        onFillFrame={fillFrame}
+                        onFiles={(files, x, y) => void upload(files, x, y, i)}
+                        onDraw={(points) => {
+                          const xs = points.filter((_, n) => n % 2 === 0),
+                            ys = points.filter((_, n) => n % 2 === 1),
+                            x = Math.min(...xs),
+                            y = Math.min(...ys)
+                          add({
+                            title: "Drawing",
+                            kind: "draw",
+                            page: i,
+                            x: x / 8,
+                            y: (y / PAGE_H) * 100,
+                            width: Math.max(24, Math.max(...xs) - x),
+                            height: Math.max(24, Math.max(...ys) - y),
+                            points: points.map((v, n) => v - (n % 2 === 0 ? x : y)),
+                            color: penColor,
+                          })
+                          setTool("draw")
+                        }}
+                      />
+                    </div>
                     {isNotes && (
                       <BoardCommentOverlay
                         boardId={effectiveBoardId}

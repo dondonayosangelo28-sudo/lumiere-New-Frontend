@@ -147,13 +147,13 @@ export default function ReturnAudit({
         <>
           <div className="flat-card">
             {rows.map((row, i) => (
-              <label className="flat-row" key={row.id}>
-                <span className="flex-1">
+              <label className="flat-row return-audit-row" key={row.id}>
+                <span className="return-audit-label">
                   {row.label} · {row.max} expected
                 </span>
                 <input
                   type="number"
-                  className="w-20 rounded-lg border border-edge bg-elev p-2"
+                  className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center tabular-nums"
                   min={0}
                   max={row.max}
                   value={values[i]}

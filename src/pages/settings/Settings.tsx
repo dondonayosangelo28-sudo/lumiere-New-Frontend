@@ -1,7 +1,7 @@
 import { useNotify } from '../../components/ui/Notifications'
 import { useEffect, useRef, useState } from 'react'
-import { UserRound, Shield, Settings as Gear, SquarePen, Lock, TriangleAlert, Check } from 'lucide-react'
-import { Button, Card, Field, Input, PageHeader, Toggle, cx } from '../../components/ui/ui'
+import { ChevronRight, Pencil, UserRound, Shield, Settings as Gear, SquarePen, Lock, TriangleAlert, Check, Sun, Moon } from 'lucide-react'
+import { Button, Card, Field, IconButton, Input, PageHeader, Segmented, Toggle, cx } from '../../components/ui/ui'
 import { type Route } from '../../navigation'
 import { PasswordInput, PasswordRequirements, Notice } from '../../components/auth/AuthShell'
 import { authService, updateOwnProfile } from '../../auth/mockAuthService'
@@ -35,17 +35,27 @@ function Profile({ account }: { account: Account }) {
       setBusy(false)
     }
   }
+  const isGroundCrew = account.role === 'Ground Crew'
   return (
     <>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="grid size-[52px] place-items-center rounded-full bg-[#3c3d41] text-muted-foreground"><UserRound size={22} strokeWidth={1.6} /></span>
-          <div>
-            <p className="text-[18px] font-semibold">{accountName(account)}</p>
-            <p className="text-[13px] text-muted-foreground">{account.email}</p>
+      <div className={cx('flex items-center justify-between gap-3', (!isGroundCrew || editing) && 'flex-wrap items-start gap-4')}>
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <span className="grid size-[52px] shrink-0 place-items-center rounded-full bg-[#3c3d41] text-muted-foreground"><UserRound size={22} strokeWidth={1.6} /></span>
+          <div className="min-w-0">
+            <p className="truncate text-[18px] font-semibold">{accountName(account)}</p>
+            <p className="truncate text-[13px] text-muted-foreground">{account.email}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        {isGroundCrew && !editing && (
+          <IconButton
+            icon={Pencil}
+            label="Edit profile"
+            disabled={busy}
+            onClick={() => setEditing(true)}
+            className="shrink-0 lg:hidden"
+          />
+        )}
+        <div className={cx('items-center gap-2', isGroundCrew && !editing ? 'hidden lg:flex' : 'flex')}>
           {editing && <button type="button" disabled={busy} onClick={() => (reset(), setErrors({}), setEditing(false))} className="flex h-8 items-center rounded-full border border-edge px-3 text-[12px] font-semibold hover:bg-fg/[0.08]">Cancel</button>}
           <button type="button" disabled={busy} onClick={() => (editing ? void save() : setEditing(true))} className="flex h-8 items-center gap-2 rounded-full border border-edge px-3 text-[12px] font-semibold transition-colors hover:bg-fg/[0.08] disabled:opacity-60">{editing ? <Check size={14} /> : <SquarePen size={14} />} {editing ? (busy ? 'Saving…' : 'Save Changes') : 'Edit Profile'}</button>
         </div>
@@ -161,7 +171,17 @@ export function writeAppPreferences(next: AppPreferencesState, email?: string) {
   }
 }
 
-export function AppPreferencesList({ email, compact = false }: { email?: string; compact?: boolean }) {
+export function AppPreferencesList({
+  email,
+  compact = false,
+  dark,
+  setDark,
+}: {
+  email?: string
+  compact?: boolean
+  dark?: boolean
+  setDark?: (v: boolean) => void
+}) {
   const [s, setS] = useState<AppPreferencesState>(() => readAppPreferences(email))
   useEffect(() => {
     setS(readAppPreferences(email))
@@ -180,8 +200,26 @@ export function AppPreferencesList({ email, compact = false }: { email?: string;
 
   return (
     <ul className={cx('divide-y divide-line', !compact && 'mt-6')}>
+      {dark !== undefined && setDark && (
+        <li className="flex items-center justify-between gap-4 py-3.5 first:pt-0">
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-foreground">Appearance</p>
+            <p className="text-xs text-muted-foreground">Active theme: {dark ? 'Dark' : 'Light'}</p>
+          </div>
+          <Segmented
+            compact
+            keyboardNavigation
+            options={[
+              { value: 'light', label: 'Light', icon: Sun },
+              { value: 'dark', label: 'Dark', icon: Moon },
+            ]}
+            value={dark ? 'dark' : 'light'}
+            onChange={(v) => setDark(v === 'dark')}
+          />
+        </li>
+      )}
       {rows.map(([k, title, desc]) => (
-        <li key={k} className="flex items-center justify-between gap-4 py-3.5">
+        <li key={k} className="flex items-center justify-between gap-4 py-3.5 last:pb-0">
           <div className="min-w-0">
             <p className="text-[13px] font-semibold text-foreground">{title}</p>
             <p className="text-xs text-muted-foreground">{desc}</p>
@@ -201,22 +239,48 @@ export function AppPreferencesList({ email, compact = false }: { email?: string;
   )
 }
 
-function AppSettings({ email }: { email?: string }) {
+function AppSettings({
+  email,
+  dark,
+  setDark,
+  showHeader = true,
+}: {
+  email?: string
+  dark?: boolean
+  setDark?: (v: boolean) => void
+  showHeader?: boolean
+}) {
   return (
     <>
-      <div className="flex items-center gap-3">
-        <span className="grid size-12 place-items-center rounded-full bg-elev"><Gear size={18} /></span>
-        <div>
-          <p className="text-base font-semibold">App Settings</p>
-          <p className="text-xs text-muted-foreground">Notifications and display preferences</p>
+      {showHeader && (
+        <div className="flex items-center gap-3">
+          <span className="grid size-12 place-items-center rounded-full bg-elev"><Gear size={18} /></span>
+          <div>
+            <p className="text-base font-semibold">App Settings</p>
+            <p className="text-xs text-muted-foreground">Notifications and display preferences</p>
+          </div>
         </div>
-      </div>
-      <AppPreferencesList email={email} />
+      )}
+      <AppPreferencesList email={email} compact={!showHeader} dark={dark} setDark={setDark} />
     </>
   )
 }
 
-export default function SettingsPage({ account, tab, go, onHome }: { account: Account; tab: Tab; go: (r: Route) => void; onHome: () => void }) {
+export default function SettingsPage({
+  account,
+  tab,
+  go,
+  onHome,
+  dark,
+  setDark,
+}: {
+  account: Account
+  tab: Tab
+  go: (r: Route) => void
+  onHome: () => void
+  dark: boolean
+  setDark: (v: boolean) => void
+}) {
   const tabs = [
     { id: 'settings-profile', label: 'Profile', icon: UserRound },
     { id: 'settings-security', label: 'Security', icon: Shield },
@@ -225,37 +289,178 @@ export default function SettingsPage({ account, tab, go, onHome }: { account: Ac
   const visibleTabs = tabs.filter((t) => canAccess(account.role, t.id))
   if (!canAccess(account.role, tab)) return <AccessDenied go={go} />
   const current = visibleTabs.find((t) => t.id === tab)!
+  const isGroundCrew = account.role === 'Ground Crew'
+  const [mobileView, setMobileView] = useState<'menu' | Tab>(() => {
+    if (isGroundCrew && typeof window !== 'undefined' && window.history.state?.gcSettings === 'menu') {
+      return 'menu'
+    }
+    return tab
+  })
+  const enteredViaMenuRef = useRef(
+    isGroundCrew && typeof window !== 'undefined' && Boolean(window.history.state?.gcSettings),
+  )
+
+  useEffect(() => {
+    if (!isGroundCrew || typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent('crew:settings-view', { detail: { view: mobileView } }))
+  }, [isGroundCrew, mobileView])
+
+  useEffect(() => {
+    if (!isGroundCrew || typeof window === 'undefined') return
+    const onPopState = (event: PopStateEvent) => {
+      const next = event.state?.gcSettings as 'menu' | Tab | undefined
+      if (next === 'menu') {
+        setMobileView('menu')
+      } else if (next === 'settings-profile' || next === 'settings-security' || next === 'settings-app') {
+        setMobileView(next)
+        go(next)
+      } else if (enteredViaMenuRef.current) {
+        go('module-profile')
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [go, isGroundCrew])
+
+  const openMobileChoice = (next: Tab) => {
+    if (typeof window !== 'undefined') {
+      if (!enteredViaMenuRef.current) {
+        enteredViaMenuRef.current = true
+      }
+      window.history.pushState({ ...(window.history.state ?? {}), gcSettings: next }, '')
+    }
+    setMobileView(next)
+    go(next)
+  }
+
+  const handleMobileBackFromDetail = () => {
+    if (typeof window !== 'undefined' && window.history.state?.gcSettings === mobileView) {
+      window.history.back()
+    } else {
+      setMobileView('menu')
+    }
+  }
+
+  const handleMobileBackFromMenu = () => {
+    if (typeof window !== 'undefined' && window.history.state?.gcSettings === 'menu') {
+      window.history.back()
+    } else {
+      go('module-profile')
+    }
+  }
+
+  const isMenu = isGroundCrew && mobileView === 'menu'
+  const detailTab = isGroundCrew && mobileView !== 'menu' ? mobileView : tab
+  const detailCurrent = visibleTabs.find((t) => t.id === detailTab) ?? current
+  const detailSubtitle: Record<Tab, string> = {
+    'settings-profile': 'Your contact details and account role',
+    'settings-security': 'Update your password and account security',
+    'settings-app': 'Notifications and display preferences',
+  }
+
   return (
     <>
-      <PageHeader
-        large
-        hideCrumbsOnMobile={account.role === 'Ground Crew'}
-        onHome={onHome}
-        crumbs={['Dashboard', 'Settings', current.label]}
-        title="Settings"
-        subtitle="Manage your account settings and preferences"
-      />
-      <div className="grid items-start gap-4 lg:grid-cols-[260px_1fr]">
-        <Card className="p-3">
-          {visibleTabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => go(t.id)}
-              className={cx(
-                'relative mb-1.5 flex w-full items-center gap-2 overflow-hidden rounded-md px-4 py-3 text-[14px] font-semibold transition-colors duration-150',
-                tab === t.id ? 'bg-[#f5f5f5] text-foreground dark:bg-fg/20' : 'text-foreground hover:bg-[#f5f5f5]/80 dark:hover:bg-fg/[0.06]',
-              )}
+      {isGroundCrew && (
+        <div className="lg:hidden">
+          <div className="mb-7">
+            <nav
+              aria-label="Breadcrumb"
+              className="mb-4 flex flex-wrap items-center gap-2 text-[14px] text-muted-foreground"
             >
-              {tab === t.id && <span className="absolute inset-y-0 left-0 w-[3px] bg-fg" />}
-              <t.icon size={16} /> {t.label}
-            </button>
-          ))}
-        </Card>
-        <Card className="p-5 sm:p-6">
-          {tab === 'settings-profile' && <Profile key={account.id} account={account} />}
-          {tab === 'settings-security' && <Security />}
-          {tab === 'settings-app' && <AppSettings email={account.email} />}
-        </Card>
+              <button
+                type="button"
+                aria-label="Back to Profile"
+                onClick={isMenu ? handleMobileBackFromMenu : () => go('module-profile')}
+                className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              >
+                <UserRound size={16} aria-hidden="true" />
+              </button>
+              <ChevronRight size={16} aria-hidden="true" />
+              {isMenu ? (
+                <span aria-current="page" className="font-semibold text-foreground">
+                  Settings
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleMobileBackFromDetail}
+                    className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+                  >
+                    Settings
+                  </button>
+                  <ChevronRight size={16} aria-hidden="true" />
+                  <span aria-current="page" className="font-semibold text-foreground">
+                    {detailCurrent.label}
+                  </span>
+                </>
+              )}
+            </nav>
+            <h1 className="sr-only">
+              {isMenu ? 'Settings' : detailCurrent.label}
+            </h1>
+            <p className="text-[15px] text-muted-foreground">
+              {isMenu ? 'Manage your account settings and preferences' : detailSubtitle[detailTab]}
+            </p>
+          </div>
+          {isMenu ? (
+            <Card className="divide-y divide-edge p-2">
+              {visibleTabs.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => openMobileChoice(t.id)}
+                  className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3.5 py-3 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-[#f5f5f5]/80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring dark:hover:bg-fg/[0.06]"
+                >
+                  <t.icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1">{t.label}</span>
+                  <ChevronRight size={17} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </Card>
+          ) : (
+            <Card className="p-5 sm:p-6">
+              {detailTab === 'settings-profile' && <Profile key={account.id} account={account} />}
+              {detailTab === 'settings-security' && <Security />}
+              {detailTab === 'settings-app' && <AppSettings email={account.email} dark={dark} setDark={setDark} showHeader={false} />}
+            </Card>
+          )}
+        </div>
+      )}
+      <div className={cx(isGroundCrew && 'hidden lg:block')}>
+        <PageHeader
+          large
+          hideCrumbsOnMobile={isGroundCrew}
+          onHome={onHome}
+          crumbs={['Dashboard', 'Settings', current.label]}
+          title="Settings"
+          subtitle="Manage your account settings and preferences"
+        />
+        <div className="grid items-start gap-4 lg:grid-cols-[260px_1fr]">
+          <Card className="p-3">
+            {visibleTabs.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setMobileView(t.id)
+                  go(t.id)
+                }}
+                className={cx(
+                  'relative mb-1.5 flex w-full items-center gap-2 overflow-hidden rounded-md px-4 py-3 text-[14px] font-semibold transition-colors duration-150',
+                  tab === t.id ? 'bg-[#f5f5f5] text-foreground dark:bg-fg/20' : 'text-foreground hover:bg-[#f5f5f5]/80 dark:hover:bg-fg/[0.06]',
+                )}
+              >
+                {tab === t.id && <span className="absolute inset-y-0 left-0 w-[3px] bg-fg" />}
+                <t.icon size={16} /> {t.label}
+              </button>
+            ))}
+          </Card>
+          <Card className="p-5 sm:p-6">
+            {tab === 'settings-profile' && <Profile key={account.id} account={account} />}
+            {tab === 'settings-security' && <Security />}
+            {tab === 'settings-app' && <AppSettings email={account.email} />}
+          </Card>
+        </div>
       </div>
     </>
   )

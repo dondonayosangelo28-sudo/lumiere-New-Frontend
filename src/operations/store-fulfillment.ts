@@ -168,8 +168,8 @@ export function publishApprovedEventToWarehouse(
       existingOrder.pax = brief.pax
       existingOrder.approvalNote = project.approvalNote || existingOrder.approvalNote
       existingOrder.moodBoardNotes = brief.notes || existingOrder.moodBoardNotes
-      existingOrder.moodBoardPages = brief.boardPages || existingOrder.moodBoardPages
-      existingOrder.moodBoardPins = brief.pins || existingOrder.moodBoardPins
+      existingOrder.moodBoardPages = brief.boardPages?.map((p) => ({ ...p })) || existingOrder.moodBoardPages
+      existingOrder.moodBoardPins = brief.pins?.map((p) => ({ ...p })) || existingOrder.moodBoardPins
       existingOrder.eventContributions = existingOrder.eventContributions ?? []
       existingOrder.customSpecs = customSpecs
       existingOrder.rentals = mapRentals(existingOrder.rentals)
@@ -345,8 +345,8 @@ export function publishApprovedEventToWarehouse(
       manifestPrepared: false,
       warehouseClosed: false,
       moodBoardNotes: brief.notes,
-      moodBoardPages: brief.boardPages,
-      moodBoardPins: brief.pins,
+      moodBoardPages: brief.boardPages?.map((p) => ({ ...p })),
+      moodBoardPins: brief.pins?.map((p) => ({ ...p })),
       migrationReviewFlags: [],
       migrationResolutionHistory: [],
     }

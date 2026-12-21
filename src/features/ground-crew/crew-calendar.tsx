@@ -661,7 +661,7 @@ export default function CrewCalendar({
           </div>
           <button
             ref={requestLeaveTriggerRef}
-            className="primary-button"
+            className="primary-button leave-request-button"
             onClick={() => {
               leaveSubmitLock.current = false
               setClosingSheet(false)
@@ -934,8 +934,8 @@ function PageTitle({
     <div className="page-heading">
       <div>
         <div className="eyebrow">{eyebrow}</div>
-        <h1>{title}</h1>
-        <p>{description}</p>
+        <h1 className="sr-only">{title}</h1>
+        <p className="mt-1">{description}</p>
       </div>
     </div>
   )

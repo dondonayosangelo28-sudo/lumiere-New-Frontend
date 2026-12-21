@@ -844,6 +844,20 @@ export default function PersonnelDeploymentModule({
     return allConfirmedInStore
   }
 
+  const canConfirmNow =
+    !deadlineUnavailable &&
+    !deadlinePassed &&
+    isWindowValid &&
+    laborSummary.allValid &&
+    planGenerated &&
+    shortageCount === 0 &&
+    onsiteDraftEmails.length > 0 &&
+    (eventJobs.length === 0 ||
+      eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0))
+
+  const canOpenConfirmStep =
+    canConfirmNow || (allConfirmedInStore && !isEditingConfirmed)
+
   const stepUnlocked = (target: StepKey): boolean => {
     if (eventJobs.length === 0) {
       if (target < 2) return false
@@ -855,19 +869,8 @@ export default function PersonnelDeploymentModule({
     if (target > maxReachedStep) return false
     if (target === 1) return isWindowValid
     if (target === 2) return isWindowValid && laborSummary.allValid
-    return canConfirmNow
+    return canOpenConfirmStep
   }
-
-  const canConfirmNow =
-    !deadlineUnavailable &&
-    !deadlinePassed &&
-    isWindowValid &&
-    laborSummary.allValid &&
-    planGenerated &&
-    shortageCount === 0 &&
-    onsiteDraftEmails.length > 0 &&
-    (eventJobs.length === 0 ||
-      eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0))
 
   const onStepTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const unlockedSteps = STEP_LABELS.map((s) => s.key).filter((k) =>
@@ -1166,85 +1169,85 @@ export default function PersonnelDeploymentModule({
                         ? "Delivery status unavailable"
                         : "Notified"
                       return (
-                      <div className="overflow-x-auto">
-                        <table className="w-full border-collapse text-left text-xs">
-                          <thead>
-                            <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                              <th className="px-4 py-2">Name</th>
-                              <th className="px-4 py-2 text-left">
-                                <span className="inline-grid place-items-center">
-                                  <span className="col-start-1 row-start-1">
-                                    Role
-                                  </span>
-                                  <span
-                                    aria-hidden
-                                    className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
-                                  >
-                                    {widestRoleLabel}
-                                  </span>
-                                </span>
-                              </th>
-                              <th className="px-4 py-2 text-right">
-                                <span className="inline-grid place-items-center">
-                                  <span className="col-start-1 row-start-1">
-                                    Status
-                                  </span>
-                                  <span
-                                    aria-hidden
-                                    className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
-                                  >
-                                    <Badge tone="neutral">
-                                      {widestStatusLabel}
-                                    </Badge>
-                                  </span>
-                                </span>
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-line">
-                            {allAssignedEmails.map((em) => {
-                              const isProd = prodCrew.has(em)
-                              const isOnsite = onsiteSet.has(em)
-                              const roleLabel =
-                                isProd && isOnsite
-                                  ? "Production & Onsite"
-                                  : isProd
-                                    ? "Production"
-                                    : "Onsite"
-                              const isNotified = isEmailNotified(em)
-                              return (
-                                <tr key={em}>
-                                  <td className="px-4 py-2.5 font-medium text-foreground">
-                                    {crewNameByEmail.get(em) ?? em}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-left text-muted-foreground">
-                                    <span className="inline-grid place-items-center">
-                                      <span className="col-start-1 row-start-1">
-                                        {roleLabel}
-                                      </span>
-                                      <span
-                                        aria-hidden
-                                        className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
-                                      >
-                                        {widestRoleLabel}
-                                      </span>
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <th className="px-4 py-2">Name</th>
+                                <th className="px-4 py-2 text-left">
+                                  <span className="inline-grid place-items-center">
+                                    <span className="col-start-1 row-start-1">
+                                      Role
                                     </span>
-                                  </td>
-                                  <td className="px-4 py-2.5 text-right">
-                                    <Badge
-                                      tone={isNotified ? "success" : "neutral"}
+                                    <span
+                                      aria-hidden
+                                      className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
                                     >
-                                      {isNotified
-                                        ? "Notified"
-                                        : "Delivery status unavailable"}
-                                    </Badge>
-                                  </td>
-                                </tr>
-                              )
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                                      {widestRoleLabel}
+                                    </span>
+                                  </span>
+                                </th>
+                                <th className="px-4 py-2 text-right">
+                                  <span className="inline-grid place-items-center">
+                                    <span className="col-start-1 row-start-1">
+                                      Status
+                                    </span>
+                                    <span
+                                      aria-hidden
+                                      className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
+                                    >
+                                      <Badge tone="neutral">
+                                        {widestStatusLabel}
+                                      </Badge>
+                                    </span>
+                                  </span>
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-line">
+                              {allAssignedEmails.map((em) => {
+                                const isProd = prodCrew.has(em)
+                                const isOnsite = onsiteSet.has(em)
+                                const roleLabel =
+                                  isProd && isOnsite
+                                    ? "Production & Onsite"
+                                    : isProd
+                                      ? "Production"
+                                      : "Onsite"
+                                const isNotified = isEmailNotified(em)
+                                return (
+                                  <tr key={em}>
+                                    <td className="px-4 py-2.5 font-medium text-foreground">
+                                      {crewNameByEmail.get(em) ?? em}
+                                    </td>
+                                    <td className="px-4 py-2.5 text-left text-muted-foreground">
+                                      <span className="inline-grid place-items-center">
+                                        <span className="col-start-1 row-start-1">
+                                          {roleLabel}
+                                        </span>
+                                        <span
+                                          aria-hidden
+                                          className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
+                                        >
+                                          {widestRoleLabel}
+                                        </span>
+                                      </span>
+                                    </td>
+                                    <td className="px-4 py-2.5 text-right">
+                                      <Badge
+                                        tone={isNotified ? "success" : "neutral"}
+                                      >
+                                        {isNotified
+                                          ? "Notified"
+                                          : "Delivery status unavailable"}
+                                      </Badge>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       )
                     })()}
                   </Card>
@@ -1851,7 +1854,7 @@ export default function PersonnelDeploymentModule({
                                     Est. hours per item
                                   </th>
                                   <th className="px-3 py-2.5">
-                                    People at once
+                                    Min. crew per item
                                   </th>
                                   <th className="px-4 py-2.5 text-right">
                                     Total hours
@@ -2509,7 +2512,7 @@ export default function PersonnelDeploymentModule({
                           </Button>
                         )}
                         <div className="flex flex-wrap items-center gap-3">
-                          {!canConfirmNow && (
+                          {!canOpenConfirmStep && (
                             <span className="text-xs text-muted-foreground">
                               {shortageCount > 0
                                 ? "Resolve the crew shortage before continuing."
@@ -2520,7 +2523,7 @@ export default function PersonnelDeploymentModule({
                           )}
                           <Button
                             variant="solid"
-                            disabled={!canConfirmNow}
+                            disabled={!canOpenConfirmStep}
                             onClick={() => goToStep(3)}
                           >
                             Continue to confirmation
@@ -2769,89 +2772,89 @@ export default function PersonnelDeploymentModule({
                                 ? "Delivery status unavailable"
                                 : "Notified"
                               return (
-                              <div className="overflow-x-auto">
-                                <table className="w-full border-collapse text-left text-xs">
-                                  <thead>
-                                    <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                      <th className="px-4 py-2">Name</th>
-                                      <th className="px-4 py-2 text-left">
-                                        <span className="inline-grid place-items-center">
-                                          <span className="col-start-1 row-start-1">
-                                            Role
-                                          </span>
-                                          <span
-                                            aria-hidden
-                                            className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
-                                          >
-                                            {widestRoleLabel}
-                                          </span>
-                                        </span>
-                                      </th>
-                                      <th className="px-4 py-2 text-right">
-                                        <span className="inline-grid place-items-center">
-                                          <span className="col-start-1 row-start-1">
-                                            Status
-                                          </span>
-                                          <span
-                                            aria-hidden
-                                            className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
-                                          >
-                                            <Badge tone="neutral">
-                                              {widestStatusLabel}
-                                            </Badge>
-                                          </span>
-                                        </span>
-                                      </th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-line">
-                                    {allEmails.map((em) => {
-                                      const isProd = prodCrew.has(em)
-                                      const isOnsite = onsiteSet.has(em)
-                                      const roleLabel =
-                                        isProd && isOnsite
-                                          ? "Production & Onsite"
-                                          : isProd
-                                            ? "Production"
-                                            : "Onsite"
-                                      const isNotified = isEmailNotified(em)
-                                      return (
-                                        <tr key={em}>
-                                          <td className="px-4 py-2.5 font-medium text-foreground">
-                                            {crewNameByEmail.get(em) ?? em}
-                                          </td>
-                                          <td className="px-4 py-2.5 text-left text-muted-foreground">
-                                            <span className="inline-grid place-items-center">
-                                              <span className="col-start-1 row-start-1">
-                                                {roleLabel}
-                                              </span>
-                                              <span
-                                                aria-hidden
-                                                className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
-                                              >
-                                                {widestRoleLabel}
-                                              </span>
+                                <div className="overflow-x-auto">
+                                  <table className="w-full border-collapse text-left text-xs">
+                                    <thead>
+                                      <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                        <th className="px-4 py-2">Name</th>
+                                        <th className="px-4 py-2 text-left">
+                                          <span className="inline-grid place-items-center">
+                                            <span className="col-start-1 row-start-1">
+                                              Role
                                             </span>
-                                          </td>
-                                          <td className="px-4 py-2.5 text-right">
-                                            <Badge
-                                              tone={
-                                                isNotified
-                                                  ? "success"
-                                                  : "neutral"
-                                              }
+                                            <span
+                                              aria-hidden
+                                              className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
                                             >
-                                              {isNotified
-                                                ? "Notified"
-                                                : "Delivery status unavailable"}
-                                            </Badge>
-                                          </td>
-                                        </tr>
-                                      )
-                                    })}
-                                  </tbody>
-                                </table>
-                              </div>
+                                              {widestRoleLabel}
+                                            </span>
+                                          </span>
+                                        </th>
+                                        <th className="px-4 py-2 text-right">
+                                          <span className="inline-grid place-items-center">
+                                            <span className="col-start-1 row-start-1">
+                                              Status
+                                            </span>
+                                            <span
+                                              aria-hidden
+                                              className="invisible col-start-1 row-start-1 h-0 overflow-hidden normal-case tracking-normal"
+                                            >
+                                              <Badge tone="neutral">
+                                                {widestStatusLabel}
+                                              </Badge>
+                                            </span>
+                                          </span>
+                                        </th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-line">
+                                      {allEmails.map((em) => {
+                                        const isProd = prodCrew.has(em)
+                                        const isOnsite = onsiteSet.has(em)
+                                        const roleLabel =
+                                          isProd && isOnsite
+                                            ? "Production & Onsite"
+                                            : isProd
+                                              ? "Production"
+                                              : "Onsite"
+                                        const isNotified = isEmailNotified(em)
+                                        return (
+                                          <tr key={em}>
+                                            <td className="px-4 py-2.5 font-medium text-foreground">
+                                              {crewNameByEmail.get(em) ?? em}
+                                            </td>
+                                            <td className="px-4 py-2.5 text-left text-muted-foreground">
+                                              <span className="inline-grid place-items-center">
+                                                <span className="col-start-1 row-start-1">
+                                                  {roleLabel}
+                                                </span>
+                                                <span
+                                                  aria-hidden
+                                                  className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
+                                                >
+                                                  {widestRoleLabel}
+                                                </span>
+                                              </span>
+                                            </td>
+                                            <td className="px-4 py-2.5 text-right">
+                                              <Badge
+                                                tone={
+                                                  isNotified
+                                                    ? "success"
+                                                    : "neutral"
+                                                }
+                                              >
+                                                {isNotified
+                                                  ? "Notified"
+                                                  : "Delivery status unavailable"}
+                                              </Badge>
+                                            </td>
+                                          </tr>
+                                        )
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
                               )
                             })()}
                           </div>

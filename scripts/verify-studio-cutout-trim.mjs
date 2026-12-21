@@ -9,10 +9,10 @@ registerHooks({
       if (specifier.startsWith(".")) {
         try {
           return next(`${specifier}.ts`, context)
-        } catch {}
+        } catch { }
         try {
           return next(`${specifier}.tsx`, context)
-        } catch {}
+        } catch { }
       }
       throw error
     }
@@ -28,15 +28,15 @@ globalThis.localStorage = {
 }
 globalThis.sessionStorage = {
   getItem: () => null,
-  setItem: () => {},
-  removeItem: () => {},
-  clear: () => {},
+  setItem: () => { },
+  removeItem: () => { },
+  clear: () => { },
 }
 globalThis.window = {
   localStorage: globalThis.localStorage,
   sessionStorage: globalThis.sessionStorage,
-  addEventListener: () => {},
-  removeEventListener: () => {},
+  addEventListener: () => { },
+  removeEventListener: () => { },
   dispatchEvent: () => true,
 }
 globalThis.CustomEvent = class CustomEvent {

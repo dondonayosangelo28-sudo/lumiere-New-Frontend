@@ -218,8 +218,8 @@ export function ProductionPage({
             />
             <textarea
               aria-label="Work summary"
-              placeholder="Work summary"
-              className="w-full rounded-lg border border-edge bg-elev p-3"
+              placeholder="Describe the completed work"
+              className="w-full min-h-[104px] rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
             />

@@ -534,7 +534,7 @@ export type ManifestLineItem = {
 }
 
 export type CheckpointEvidence = {
-  location?: {status:"captured"; latitude:number;longitude:number;accuracy:number} | {status:"not-shared"}
+  location?: { status: "captured"; latitude: number; longitude: number; accuracy: number } | { status: "not-shared" }
   photoUrls?: string[]
 }
 
@@ -573,7 +573,7 @@ export type ReturnChecklistSubmission = {
 }
 
 export type FieldIncidentReport = {
-  photoUrls?:string[]
+  photoUrls?: string[]
   id: string
   eventId: string
   eventTitle: string
@@ -844,7 +844,7 @@ export type WarehouseOrderRequest = {
   isPreviewSeed?: boolean
   moodBoardNotes?: string
   moodBoardPages?: { title: string; background: string }[]
-  moodBoardPins?: {
+  moodBoardPins?: ({
     id: string
     title: string
     image?: string
@@ -854,7 +854,7 @@ export type WarehouseOrderRequest = {
     y: number
     width: number
     rotation: number
-  }[]
+  } & Record<string, unknown>)[]
   migrationReviewFlags?: MigrationReviewFlag[]
   migrationResolutionHistory?: MigrationResolutionAudit[]
   legacyReturnReconciliations?: LegacyReturnReconciliationAudit[]

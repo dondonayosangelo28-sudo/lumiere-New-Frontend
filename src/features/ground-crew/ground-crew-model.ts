@@ -126,26 +126,31 @@ export function formatDateRangeKeys(startKey: string, endKey: string): string {
   return `${formatShortDateKey(startKey)} - ${formatShortDateKey(endKey)}`
 }
 
+export function formatManilaTime(isoOrLocal: string): string {
+  const raw = isoOrLocal.trim()
+  if (!raw) return ""
+  const hasTz = /[zZ]$|[+-]\d{2}:\d{2}$/.test(raw)
+  const date = new Date(
+    hasTz ? raw : `${raw.length === 16 ? `${raw}:00` : raw}+08:00`,
+  )
+  if (Number.isNaN(date.getTime())) return raw
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    hourCycle: "h12",
+  })
+    .format(date)
+    .toUpperCase()
+}
+
 export function formatManilaTimeRange(
   startIsoOrLocal: string,
   endIsoOrLocal: string,
 ): string {
-  const fmt = (val: string) => {
-    const raw = val.trim()
-    if (!raw) return ""
-    const hasTz = /[zZ]$|[+-]\d{2}:\d{2}$/.test(raw)
-    const date = new Date(
-      hasTz ? raw : `${raw.length === 16 ? `${raw}:00` : raw}+08:00`,
-    )
-    if (Number.isNaN(date.getTime())) return raw
-    return new Intl.DateTimeFormat("en-US", {
-      timeZone: MANILA_TIME_ZONE,
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(date)
-  }
-  const s = fmt(startIsoOrLocal)
-  const e = fmt(endIsoOrLocal)
+  const s = formatManilaTime(startIsoOrLocal)
+  const e = formatManilaTime(endIsoOrLocal)
   if (s && e) return `${s} - ${e}`
   return s || e || "Scheduled shift"
 }
@@ -501,7 +506,7 @@ function buildCrewNotifications(
         items.push({
           id: `lead-load-${es.order.eventId}`,
           eventId: es.order.eventId,
-          title: `Loading check ready · ${es.order.eventTitle}`,
+          title: es.order.eventTitle,
           detail: `${lines.length} manifest item(s) released for Dispatch Loading verification.`,
           timestamp: es.order.manifestPreparedAt || es.order.approvedAt,
           tone: "info",

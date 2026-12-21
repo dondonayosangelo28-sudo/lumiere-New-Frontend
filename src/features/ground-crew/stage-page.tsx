@@ -103,9 +103,9 @@ export function StagePage({
     stage === "loading"
       ? []
       : state.reports.filter(
-          (report) =>
-            report.stage === proofStage && items.includes(report.item),
-        )
+        (report) =>
+          report.stage === proofStage && items.includes(report.item),
+      )
   const reportedItems = new Set(stageReports.map((report) => report.item))
   const checked = stageCheckedItems(stage, assetNames, state)
   const record = state.records[stage]
@@ -196,10 +196,10 @@ export function StagePage({
         const result =
           stage === "arrival"
             ? submitArrivalCheckpoint(actor, {
-                eventId: event.id,
-                checkpoint: "Venue Arrival",
-                ...evidence,
-              })
+              eventId: event.id,
+              checkpoint: "Venue Arrival",
+              ...evidence,
+            })
             : confirmPostEventPullOut(actor, event.id, evidence)
         if (!notifyGroundCrewResult(notify, result, "")) return
       }
@@ -269,18 +269,16 @@ export function StagePage({
             <button
               type="button"
               key={item}
-              aria-label={`${stageNames[item]}${
-                lockReasons[item] ? ` — ${lockReasons[item]}` : ""
-              }`}
+              aria-label={`${stageNames[item]}${lockReasons[item] ? ` — ${lockReasons[item]}` : ""
+                }`}
               title={
                 lockReasons[item]
                   ? `${stageNames[item]} — ${lockReasons[item]}`
                   : stageNames[item]
               }
               disabled={!isUnlocked(item)}
-              className={`${state.records[item]?.completed ? "complete" : ""} ${
-                stage === item ? "current" : ""
-              }`}
+              className={`${state.records[item]?.completed ? "complete" : ""} ${stage === item ? "current" : ""
+                }`}
               onClick={() => onStageChange(item)}
             >
               <span className="stage-circle">
@@ -322,20 +320,44 @@ export function StagePage({
                   No assets are assigned to this event.
                 </p>
               )}
-              {items.map((item) => (
-                <LoadingAssetRow
-                  key={item}
-                  title={item}
-                  checked={checked.includes(item)}
-                  editable={
-                    isEventLead &&
-                    !capturing &&
-                    !finished &&
-                    !lockReasons[stage]
-                  }
-                  onToggle={() => toggleCheck(item)}
-                />
-              ))}
+              {isEventLead ? (
+                items.map((item) => (
+                  <LoadingAssetRow
+                    key={item}
+                    title={item}
+                    checked={checked.includes(item)}
+                    editable={
+                      !capturing &&
+                      !finished &&
+                      !lockReasons[stage]
+                    }
+                    onToggle={() => toggleCheck(item)}
+                  />
+                ))
+              ) : (
+                <ul
+                  className="loading-status-list"
+                  aria-label="Dispatch loading status"
+                >
+                  {items.map((item) => {
+                    const loaded = checked.includes(item)
+                    return (
+                      <li className="loading-status-row" key={item}>
+                        <span
+                          className={`loading-status-dot ${loaded ? "is-loaded" : ""}`}
+                          aria-hidden="true"
+                        />
+                        <span className="loading-status-name">{item}</span>
+                        <span
+                          className={`stage-row-status ${loaded ? "is-complete" : ""}`}
+                        >
+                          {loaded ? "Loaded" : "Not loaded"}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
               {!isEventLead && !finished && (
                 <div className="notice loading-waiting-notice" role="status">
                   <CircleHelp size={17} />
@@ -685,9 +707,8 @@ function ChecklistRow({
             disabled={readOnly}
           />
           <span
-            className={`stage-row-status ${
-              reported ? "is-reported" : checked ? "is-complete" : ""
-            }`}
+            className={`stage-row-status ${reported ? "is-reported" : checked ? "is-complete" : ""
+              }`}
           >
             {reported ? "Issue reported" : checked ? "Checked" : "Not checked"}
           </span>
@@ -702,13 +723,12 @@ function ChecklistRow({
                   {report.type} × {report.quantity}
                 </span>
                 <span
-                  className={`report-verdict ${
-                    report.status === "Validated"
-                      ? "is-validated"
-                      : report.status === "Rejected"
-                        ? "is-rejected"
-                        : ""
-                  }`}
+                  className={`report-verdict ${report.status === "Validated"
+                    ? "is-validated"
+                    : report.status === "Rejected"
+                      ? "is-rejected"
+                      : ""
+                    }`}
                 >
                   {report.status}
                 </span>

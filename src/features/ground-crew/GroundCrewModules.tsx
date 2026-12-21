@@ -205,9 +205,9 @@ export default function GroundCrewModulePage({
             detail:
               locked ??
               count +
-                " of " +
-                names.length +
-                (stage === "loading" ? " loaded" : " checked"),
+              " of " +
+              names.length +
+              (stage === "loading" ? " loaded" : " checked"),
             status: locked ? "Locked" : done ? "Done" : "Open",
             tone: locked ? "locked" : done ? "done" : "open",
             done,
@@ -238,14 +238,42 @@ export default function GroundCrewModulePage({
         onOpenNotifications={() =>
           window.dispatchEvent(new Event("crew:updates"))
         }
-        updates={unread
-          .slice(0, 2)
-          .map((n) => ({
-            id: n.id,
-            title: n.title,
-            message: n.detail,
-            time: shortDate(n.timestamp.slice(0, 10)),
-          }))}
+        onMarkUpdateRead={(id) =>
+          window.dispatchEvent(
+            new CustomEvent("crew:mark-read", { detail: { id } }),
+          )
+        }
+        updates={entries
+          .filter(
+            ({ event, scope }) =>
+              !scope.order.warehouseClosed && event.days.includes(todayKey),
+          )
+          .map(({ event, scope }) => {
+            const linkedNotification =
+              notifications.find(
+                (n) =>
+                  n.eventId === event.id &&
+                  (!n.actionTarget?.op || n.actionTarget.op === "event"),
+              ) ?? notifications.find((n) => n.eventId === event.id)
+            const role = [
+              scope.hasProduction &&
+                (scope.isProductionLeadOnAnyJob
+                  ? "Production Team Lead"
+                  : "Production Crew"),
+              scope.hasOnsite &&
+                (scope.isOnsiteLead ? "Onsite Event Lead" : "Onsite Crew"),
+            ]
+              .filter(Boolean)
+              .join(" + ")
+            return {
+              id: event.id,
+              notificationId: linkedNotification?.id,
+              eventId: event.id,
+              title: event.name,
+              message: `${role || event.roleLabel} · ${shortDate(scope.eventStartDate)}\n${event.venue}`,
+              time: shortDate(todayKey),
+            }
+          })}
         openEvent={(i) => showEvent(entries[i].event.id)}
       />
     )
@@ -276,9 +304,19 @@ export default function GroundCrewModulePage({
       return (
         <MoreView
           actor={actor}
-          onOpenSheet={(s) =>
-            onNavigate(s === "password" ? "settings-security" : "settings-profile")
-          }
+          onOpenSheet={(s) => {
+            if (s === "settings") {
+              if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                window.history.pushState(
+                  { ...(window.history.state ?? {}), gcSettings: "menu" },
+                  "",
+                )
+              }
+              onNavigate("settings-profile")
+            } else {
+              onNavigate("settings-security")
+            }
+          }}
           onLogout={() => onLogout?.()}
         />
       )
@@ -290,8 +328,8 @@ export default function GroundCrewModulePage({
         message: l.message,
         status:
           l.status === "Approved" &&
-          ((l.startDate && l.startDate !== l.requestedStart) ||
-            (l.endDate && l.endDate !== l.requestedEnd))
+            ((l.startDate && l.startDate !== l.requestedStart) ||
+              (l.endDate && l.endDate !== l.requestedEnd))
             ? "Adjusted"
             : l.status,
         adjustedFrom: l.startDate,

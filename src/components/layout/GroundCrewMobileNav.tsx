@@ -91,7 +91,7 @@ export default function GroundCrewMobileNav({
               className={cx('gc-ios-pill-item', active && 'is-active')}
             >
               <span className="gc-ios-pill-icon-wrap">
-                <item.icon size={24} strokeWidth={active ? 2 : 1.75} aria-hidden />
+                <item.icon size={22} strokeWidth={active ? 2 : 1.75} aria-hidden />
               </span>
               <span className="gc-ios-pill-label">{item.label}</span>
             </button>

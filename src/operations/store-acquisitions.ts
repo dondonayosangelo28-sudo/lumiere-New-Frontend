@@ -68,7 +68,7 @@ function parseOptionalNonNegativeNumber(
 
 export function validateWarehouseInventoryItemInput(
   payload: WarehouseInventoryItemInput,
-  options?: { currentVendorId?: string },
+  options?: { currentVendorId?: string; requireImage?: boolean },
 ): {
   errors: WarehouseInventoryValidationErrors
   parsed?: {
@@ -97,7 +97,11 @@ export function validateWarehouseInventoryItemInput(
   const material = String(payload.material ?? "").trim()
   const color = String(payload.color ?? "").trim()
   const primaryVendorId = String(payload.primaryVendorId ?? "").trim()
-  const image = String(payload.image ?? "").trim() || "/event-manager-images/planning.jpg"
+  const image = String(payload.image ?? "").trim()
+
+  if (options?.requireImage && !image) {
+    errors.image = "Add at least one image"
+  }
 
   if (!name) {
     errors.name = "Enter an item name."
@@ -278,7 +282,9 @@ export function createWarehouseInventoryItem(
 ):
   | { ok: true; item: WarehouseInventoryItem }
   | { ok: false; error: string; errors: WarehouseInventoryValidationErrors } {
-  const validation = validateWarehouseInventoryItemInput(payload)
+  const validation = validateWarehouseInventoryItemInput(payload, {
+    requireImage: true,
+  })
   if (!validation.parsed) {
     const firstError =
       Object.values(validation.errors).find(Boolean) ?? "Check the highlighted fields."
@@ -431,8 +437,8 @@ export function updateWarehouseInventoryItem(
         name: parsed.name,
         category: parsed.category,
         zone: zoneForInventoryCategory(parsed.category),
-        image: parsed.image || existing.image,
-        thumbnailFraming: parsed.thumbnailFraming ?? existing.thumbnailFraming,
+        image: parsed.image,
+        thumbnailFraming: parsed.image ? parsed.thumbnailFraming : undefined,
         totalStock: parsed.stock,
         availableStock: nextAvailable,
         reorderThreshold: isSeating ? 30 : existing.reorderThreshold,

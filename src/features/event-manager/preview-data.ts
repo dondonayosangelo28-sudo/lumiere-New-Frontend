@@ -597,10 +597,29 @@ const overlaps = (a: Brief, b: Brief, buffer = 0) =>
 
 function availability(brief: Brief, bookings: Project[]): Availability[] {
   const overlapping = bookings.filter(project => overlaps(brief, project.brief, day));
+  const ops = opsStore.readOperationsStore?.();
+  const invMap = new Map(
+    (ops?.inventory ?? []).map(item => [item.assetId, item] as const),
+  );
+  const orderMap = new Map(
+    (ops?.orderRequests ?? []).map(order => [order.eventId, order] as const),
+  );
   return brief.requirements.map(({ assetId, quantity }) => {
-    const stock = assets.find(asset => asset.id === assetId)?.stock ?? 0;
-    const reserved = overlapping.reduce((sum, project) =>
-      sum + (project.brief.requirements.find(item => item.assetId === assetId)?.quantity ?? 0), 0);
+    const invItem = invMap.get(assetId);
+    const stock =
+      invItem !== undefined
+        ? Math.max(0, Number(invItem.availableStock ?? invItem.totalStock) || 0)
+        : (assets.find(asset => asset.id === assetId)?.stock ?? 0);
+    const reserved = overlapping.reduce((sum, project) => {
+      const bookedQty = project.brief.requirements.find(item => item.assetId === assetId)?.quantity ?? 0;
+      if (bookedQty <= 0) return sum;
+      const order = orderMap.get(project.id);
+      const deductedByWarehouse =
+        order && !order.warehouseClosed
+          ? Math.max(0, order.stockLines?.find(line => line.assetId === assetId)?.allocatedQty ?? 0)
+          : 0;
+      return sum + Math.max(0, bookedQty - deductedByWarehouse);
+    }, 0);
     const available = Math.max(0, stock - reserved);
     return { assetId, available, requested: quantity, deficit: Math.max(0, quantity - available) };
   });

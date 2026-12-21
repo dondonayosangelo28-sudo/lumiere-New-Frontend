@@ -234,18 +234,18 @@ export function migrateOperationsStore(
       : [],
     leaveLetters: Array.isArray(rawState.leaveLetters)
       ? rawState.leaveLetters.filter(
-          (letter) =>
-            !(letter.id === "leave-live-1" && letter.crewEmail === "crew2@demo.com") &&
-            !(letter.id === "leave-live-2" && letter.crewEmail === "crew3@demo.com"),
-        )
+        (letter) =>
+          !(letter.id === "leave-live-1" && letter.crewEmail === "crew2@demo.com") &&
+          !(letter.id === "leave-live-2" && letter.crewEmail === "crew3@demo.com"),
+      )
       : [],
     crewNotificationDeliveries: Array.isArray(rawState.crewNotificationDeliveries)
       ? rawState.crewNotificationDeliveries
       : undefined,
     customInventoryCategories: Array.isArray(rawState.customInventoryCategories)
       ? rawState.customInventoryCategories.filter(
-          (c): c is string => typeof c === "string" && c.trim().length > 0,
-        )
+        (c): c is string => typeof c === "string" && c.trim().length > 0,
+      )
       : [],
     inventory: Array.isArray(rawState.inventory) ? rawState.inventory : [],
     orderRequests: Array.isArray(rawState.orderRequests)
@@ -1810,10 +1810,10 @@ export function tryAutoCompleteWarehouseDispatch(
       inv.availableStock = Math.max(
         0,
         inv.totalStock -
-          inv.allocatedStock -
-          inv.dispatchedStock -
-          inv.damagedCount -
-          inv.missingCount,
+        inv.allocatedStock -
+        inv.dispatchedStock -
+        inv.damagedCount -
+        inv.missingCount,
       )
     }
   }

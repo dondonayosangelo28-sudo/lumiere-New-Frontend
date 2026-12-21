@@ -10,6 +10,7 @@ import {
   getGroundCrewWorkspaceData,
   getProductionRosterForJob,
   getOnsiteRosterForEvent,
+  formatManilaTime,
   formatManilaTimeRange,
   normalizeEmail,
   type EventScopeInfo,
@@ -269,7 +270,9 @@ export function buildWorkspace(state: OperationsStoreState, email: string) {
       dispatchDate: dispatchDay(scope),
       productionKey: assets.map((a) => a.starts).sort()[0] ?? "",
       time: formatManilaTimeRange(order.startDateTime, order.endDateTime),
-      call: scope.myOnsiteSchedules[0]?.startDateTime.slice(11, 16) ?? "",
+      call: scope.myOnsiteSchedules[0]?.startDateTime
+        ? formatManilaTime(scope.myOnsiteSchedules[0].startDateTime)
+        : "",
       venue: order.venue,
       production: scope.hasProduction,
       onsite: scope.hasOnsite,

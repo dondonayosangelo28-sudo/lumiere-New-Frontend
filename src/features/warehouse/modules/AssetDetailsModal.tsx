@@ -4,7 +4,7 @@ import OverlayLayer from "../../../components/overlay/OverlayLayer"
 import { Badge, Button, IconButton, cx } from "../../../components/ui/ui"
 import { rentalCatalogOptions } from "../../event-manager/rentals/rental-catalog"
 import { isCutoutImage } from "../background-removal/studio-image"
-import { FALLBACK_COVER, Visual } from "../../event-manager/shared"
+import { Visual } from "../../event-manager/shared"
 import type {
   OperationsStoreState,
   WarehouseInventoryItem,
@@ -200,18 +200,24 @@ export default function AssetDetailsModal({
           {activeTab === "overview" && (
             <div role="tabpanel" aria-label="Overview" className="space-y-3">
               <div className="overflow-hidden rounded-xl border border-line bg-elev">
-                <Visual
-                  src={item.image}
-                  fallbackSrc={FALLBACK_COVER}
-                  label={item.name}
-                  icon={PackageOpen}
-                  iconSize={36}
-                  framing={item.thumbnailFraming}
-                  className={cx(
-                    "h-56 w-full sm:h-72",
-                    isCutout && "em-product em-product--cutout",
-                  )}
-                />
+                {item.image ? (
+                  <Visual
+                    src={item.image}
+                    label={item.name}
+                    icon={PackageOpen}
+                    iconSize={36}
+                    framing={item.thumbnailFraming}
+                    className={cx(
+                      "h-56 w-full sm:h-72",
+                      isCutout && "em-product em-product--cutout",
+                    )}
+                  />
+                ) : (
+                  <div className="flex h-56 w-full flex-col items-center justify-center gap-2 text-muted-foreground sm:h-72">
+                    <PackageOpen size={32} strokeWidth={1.5} aria-hidden="true" />
+                    <span className="text-xs font-medium">No image</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">

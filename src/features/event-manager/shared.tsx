@@ -394,14 +394,24 @@ export function Section({
 type FieldErrorProps = {
   id: string
   text?: string
+  reserveSpace?: boolean
 }
 
-export function FieldError({ id, text }: FieldErrorProps) {
-  return text ? (
-    <p id={id} className="em-error">
-      {text}
+export function FieldError({ id, text, reserveSpace = false }: FieldErrorProps) {
+  if (!text && !reserveSpace) return null
+  return (
+    <p
+      id={id}
+      aria-hidden={!text || undefined}
+      className={cx(
+        "em-error",
+        reserveSpace && "min-h-4 leading-4",
+        !text && "invisible",
+      )}
+    >
+      {text || "\u00a0"}
     </p>
-  ) : null
+  )
 }
 
 export const textareaCls = "em-textarea"

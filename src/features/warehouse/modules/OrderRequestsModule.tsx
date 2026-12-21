@@ -28,7 +28,8 @@ import {
   registeredPitchTheme,
   themeByName,
 } from "../../event-manager/shared"
-import { newBrief, type Brief, type Pin } from "../../event-manager/model"
+import { resolveApprovedOrderMoodBoardBrief } from "./order-mood-board"
+import { type Brief } from "../../event-manager/model"
 import MoodBoardCanvas from "../../event-manager/mood-board/MoodBoardCanvas"
 import { resolveOrderMoodBoardId } from "../../event-manager/mood-board/board-comments"
 import {
@@ -48,8 +49,6 @@ import CustomFabricationModule from "./CustomFabricationModule"
 import DamageMissingReportsModule from "./DamageMissingReportsModule"
 import DispatchReturnsModule from "./DispatchReturnsModule"
 import PersonnelDeploymentModule from "./PersonnelDeploymentModule"
-
-const EVENT_MANAGER_STORAGE_PREFIX = "lumiere-event-manager-preview-v1:"
 
 function parseManilaDateTime(value?: string): Date | null {
   const trimmed = value?.trim()
@@ -97,81 +96,6 @@ function formatEventCardDateTimeRange(start?: string, end?: string): string {
     return `${startLabel} – ${fmtTime(endDate)}`
   }
   return `${startLabel} – ${fmtDate(endDate)}, ${fmtTime(endDate)}`
-}
-
-function resolveApprovedOrderMoodBoardBrief(order?: WarehouseOrderRequest): Brief | null {
-  if (!order) return null
-  const targetProjectId = order.projectId?.trim() || order.eventId
-
-  if (typeof window !== "undefined" && targetProjectId) {
-    try {
-      const candidateKeys: string[] = []
-      const preferredEmail = order.approvedByEmail?.trim().toLowerCase()
-      if (preferredEmail) {
-        candidateKeys.push(`${EVENT_MANAGER_STORAGE_PREFIX}${preferredEmail}`)
-      }
-      for (let i = 0; i < window.localStorage.length; i++) {
-        const k = window.localStorage.key(i)
-        if (k && k.startsWith(EVENT_MANAGER_STORAGE_PREFIX) && !candidateKeys.includes(k)) {
-          candidateKeys.push(k)
-        }
-      }
-      for (const key of candidateKeys) {
-        const raw = window.localStorage.getItem(key)
-        if (!raw) continue
-        const parsed = JSON.parse(raw) as Array<{
-          project?: { id?: string; status?: string; brief?: Brief }
-        }>
-        if (!Array.isArray(parsed)) continue
-        const match = parsed.find(
-          (entry) =>
-            entry?.project?.id === targetProjectId &&
-            entry.project.status === "approved" &&
-            entry.project.brief,
-        )
-        const emBrief = match?.project?.brief
-        if (
-          emBrief &&
-          (emBrief.pins.length > 0 || (emBrief.boardPages?.length ?? 0) > 0)
-        ) {
-          return emBrief
-        }
-      }
-    } catch {
-      // Fall back to the order snapshot if Event Manager storage is unreadable.
-    }
-  }
-
-  const orderPins = order.moodBoardPins ?? []
-  const orderPages = order.moodBoardPages ?? []
-  if (orderPins.length === 0 && orderPages.length === 0) {
-    return null
-  }
-
-  return {
-    ...newBrief(order.eventId),
-    title: order.eventTitle,
-    client: order.clientName,
-    clientEmail: order.clientEmail ?? "",
-    start: order.startDateTime,
-    end: order.endDateTime,
-    venue: order.venue,
-    pax: order.pax,
-    theme: order.theme,
-    notes: order.moodBoardNotes ?? "",
-    pins: orderPins.map((p) => ({
-      id: p.id,
-      title: p.title,
-      image: p.image,
-      text: p.text,
-      page: p.page,
-      x: p.x,
-      y: p.y,
-      width: p.width,
-      rotation: p.rotation,
-    })) as Pin[],
-    ...(orderPages.length > 0 ? { boardPages: orderPages } : {}),
-  }
 }
 
 type EventWorkspaceTab =

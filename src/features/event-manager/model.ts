@@ -114,6 +114,7 @@ export function syncCatalogAssetsFromInventory(
     image: string;
     thumbnailFraming?: { zoom: number; offsetX: number; offsetY: number };
     totalStock: number;
+    availableStock?: number;
     description?: string;
     height?: number;
     width?: number;
@@ -124,13 +125,28 @@ export function syncCatalogAssetsFromInventory(
   }[],
 ): void {
   if (!Array.isArray(inventory)) return;
+  const invById = new Map(
+    inventory
+      .filter((item) => item && typeof item.assetId === 'string')
+      .map((item) => [item.assetId, item] as const),
+  );
+  let seedChanged = false;
+  for (let i = 0; i < SEED_CUTOUT_COUNT; i += 1) {
+    const inv = invById.get(cutouts[i].id);
+    if (!inv) continue;
+    const nextStock = Math.max(0, Number(inv.availableStock ?? inv.totalStock) || 0);
+    if (cutouts[i].stock !== nextStock) {
+      cutouts[i] = { ...cutouts[i], stock: nextStock };
+      seedChanged = true;
+    }
+  }
   const customAssets: CatalogAsset[] = inventory
     .filter((item) => item && typeof item.assetId === 'string' && !SEED_ASSET_IDS.has(item.assetId))
     .map((item) => ({
       id: item.assetId,
       name: item.name,
       category: item.category,
-      stock: Math.max(0, Number(item.totalStock) || 0),
+      stock: Math.max(0, Number(item.availableStock ?? item.totalStock) || 0),
       unit: item.unit || 'pieces',
       image: item.image || '/event-manager-images/planning.jpg',
       alt: item.name,
@@ -150,6 +166,7 @@ export function syncCatalogAssetsFromInventory(
     }));
   const existingCount = cutouts.length - SEED_CUTOUT_COUNT;
   if (
+    !seedChanged &&
     existingCount === customAssets.length &&
     customAssets.every((asset, index) =>
       catalogAssetsEqual(cutouts[SEED_CUTOUT_COUNT + index], asset),
