@@ -31,7 +31,7 @@ import {
   stageNames,
   type Stage,
 } from "./events"
-import { shortDate, useNow } from "./schedule-dates"
+import { shortDate } from "./schedule-dates"
 import CrewCalendar, { type LeaveRequest } from "./crew-calendar"
 import type { TodayRow, TodayGroup, PersonalStatus } from "./today-section"
 import ReturnAudit from "./ReturnAudit"
@@ -60,7 +60,6 @@ export default function GroundCrewModulePage({
   const store = useOperationsStore()
   const ctx = useOperationsNavigationContext()
   const notify = useGroundCrewNotify()
-  const now = useNow()
   const [searchQuery, setSearchQuery] = useState("")
   const [filter, setFilter] = useState("All")
   const [read, setRead] = useState(() => getNotificationReadSet(actor.email))
@@ -223,7 +222,6 @@ export default function GroundCrewModulePage({
         {...search}
         origin="Home"
         firstName={account.firstName}
-        now={now}
         assignedCount={entries.length}
         openTaskCount={
           [...attendanceRows, ...groups.flatMap((g) => g.rows)].filter(
@@ -305,17 +303,14 @@ export default function GroundCrewModulePage({
         <MoreView
           actor={actor}
           onOpenSheet={(s) => {
-            if (s === "settings") {
-              if (typeof window !== "undefined" && window.innerWidth < 1024) {
-                window.history.pushState(
-                  { ...(window.history.state ?? {}), gcSettings: "menu" },
-                  "",
-                )
-              }
-              onNavigate("settings-profile")
-            } else {
-              onNavigate("settings-security")
+            const openMenu = s === "settings"
+            if (typeof window !== "undefined" && window.innerWidth < 1024) {
+              window.history.pushState(
+                { ...(window.history.state ?? {}), gcSettings: openMenu ? "menu" : "settings-security" },
+                "",
+              )
             }
+            onNavigate(openMenu ? "settings-profile" : "settings-security")
           }}
           onLogout={() => onLogout?.()}
         />

@@ -20,7 +20,7 @@ import {
   type TodayGroup,
   type TodayRow,
 } from "./today-section"
-import { eyebrowDate, greetingFor, shortDate } from "./schedule-dates"
+import { shortDate } from "./schedule-dates"
 import type { EventData, Stage } from "./events"
 import type { OpsActor } from "../../operations/store"
 import { initials } from "../../components/layout/Shell"
@@ -232,7 +232,6 @@ function SearchField({
 
 export function HomeView({
   firstName,
-  now,
   assignedCount,
   openTaskCount,
   groups,
@@ -246,7 +245,6 @@ export function HomeView({
   ...searchProps
 }: {
   firstName: string
-  now: Date | null
   assignedCount: number
   openTaskCount: number
   groups: TodayGroup[]
@@ -381,12 +379,9 @@ export function HomeView({
       </div>
 
       <div className="lg:hidden">
-        <PageTitle
-          className="home-heading"
-          eyebrow={now ? eyebrowDate(now) : "\u00a0"}
-          title={now ? `${greetingFor(now)}, ${firstName}` : "\u00a0"}
-          description="Here’s what’s happening with your events today."
-        />
+        <div className="mb-4">
+          <Hero name={firstName} mobileCompact />
+        </div>
         <SearchField {...searchProps} />
         <section className="summary-list" aria-label="Summary">
           <SummaryCard
@@ -743,8 +738,8 @@ export function MoreView({
   }
   return (
     <div className="profile-page">
-      <Modal title="Help & support" open={help} onClose={() => setHelp(false)}>
-        <p>
+      <Modal compact title="Help & support" open={help} onClose={() => setHelp(false)}>
+        <p className="text-sm font-normal text-muted-foreground">
           Open Events to check your assignments. Contact your team lead for task
           changes or Warehouse Operations for schedule and leave questions.
         </p>

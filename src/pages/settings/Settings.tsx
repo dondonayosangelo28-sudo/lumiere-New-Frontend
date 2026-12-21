@@ -1,6 +1,6 @@
 import { useNotify } from '../../components/ui/Notifications'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, Pencil, UserRound, Shield, Settings as Gear, SquarePen, Lock, TriangleAlert, Check, Sun, Moon } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Pencil, UserRound, Shield, Settings as Gear, SquarePen, Lock, Check, Sun, Moon } from 'lucide-react'
 import { Button, Card, Field, IconButton, Input, PageHeader, Segmented, Toggle, cx } from '../../components/ui/ui'
 import { type Route } from '../../navigation'
 import { PasswordInput, PasswordRequirements, Notice } from '../../components/auth/AuthShell'
@@ -14,7 +14,7 @@ import { AccessDenied } from '../dashboard/RoleViews'
 
 type Tab = 'settings-profile' | 'settings-security' | 'settings-app'
 
-function Profile({ account }: { account: Account }) {
+function Profile({ account, mobileCrew = false }: { account: Account; mobileCrew?: boolean }) {
   const [editing, setEditing] = useState(false)
   const [p, setP] = useState({ first: account.firstName, last: account.lastName })
   const [busy, setBusy] = useState(false)
@@ -35,18 +35,23 @@ function Profile({ account }: { account: Account }) {
       setBusy(false)
     }
   }
-  const isGroundCrew = account.role === 'Ground Crew'
+  const cancel = () => {
+    reset()
+    setErrors({})
+    setEditing(false)
+  }
+  const detailText = mobileCrew ? '[overflow-wrap:anywhere]' : 'truncate'
   return (
     <>
-      <div className={cx('flex items-center justify-between gap-3', (!isGroundCrew || editing) && 'flex-wrap items-start gap-4')}>
+      <div className={cx('flex justify-between', mobileCrew ? 'items-start gap-3' : 'flex-wrap items-start gap-4')}>
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="grid size-[52px] shrink-0 place-items-center rounded-full bg-[#3c3d41] text-muted-foreground"><UserRound size={22} strokeWidth={1.6} /></span>
           <div className="min-w-0">
-            <p className="truncate text-[18px] font-semibold">{accountName(account)}</p>
-            <p className="truncate text-[13px] text-muted-foreground">{account.email}</p>
+            <p className={cx(detailText, 'text-[18px] font-semibold')}>{accountName(account)}</p>
+            <p className={cx(detailText, 'text-[13px] text-muted-foreground')}>{account.email}</p>
           </div>
         </div>
-        {isGroundCrew && !editing && (
+        {mobileCrew && !editing && (
           <IconButton
             icon={Pencil}
             label="Edit profile"
@@ -55,10 +60,10 @@ function Profile({ account }: { account: Account }) {
             className="shrink-0 lg:hidden"
           />
         )}
-        <div className={cx('items-center gap-2', isGroundCrew && !editing ? 'hidden lg:flex' : 'flex')}>
-          {editing && <button type="button" disabled={busy} onClick={() => (reset(), setErrors({}), setEditing(false))} className="flex h-8 items-center rounded-full border border-edge px-3 text-[12px] font-semibold hover:bg-fg/[0.08]">Cancel</button>}
+        {!mobileCrew && <div className="flex items-center gap-2">
+          {editing && <button type="button" disabled={busy} onClick={cancel} className="flex h-8 items-center rounded-full border border-edge px-3 text-[12px] font-semibold hover:bg-fg/[0.08]">Cancel</button>}
           <button type="button" disabled={busy} onClick={() => (editing ? void save() : setEditing(true))} className="flex h-8 items-center gap-2 rounded-full border border-edge px-3 text-[12px] font-semibold transition-colors hover:bg-fg/[0.08] disabled:opacity-60">{editing ? <Check size={14} /> : <SquarePen size={14} />} {editing ? (busy ? 'Saving…' : 'Save Changes') : 'Edit Profile'}</button>
-        </div>
+        </div>}
       </div>
       <div className="mt-7 grid gap-x-5 gap-y-5 md:grid-cols-2">
         <Field label="First Name"><Input disabled={!editing || busy} value={p.first} aria-invalid={!!errors.firstName} onChange={(e) => setP({ ...p, first: e.target.value })} />{errors.firstName && <span className="mt-1 block text-xs text-danger">{errors.firstName}</span>}</Field>
@@ -66,11 +71,17 @@ function Profile({ account }: { account: Account }) {
         <Field label="Email Address"><Input disabled readOnly value={account.email} /></Field>
         <Field label="Role"><Input disabled readOnly value={account.role} /><span className="mt-1 block text-xs text-muted-foreground">Your role is assigned by a System Admin and cannot be changed here.</span></Field>
       </div>
+      {mobileCrew && editing && (
+        <div className="mt-5 flex flex-col gap-2 min-[400px]:flex-row min-[400px]:justify-end">
+          <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Cancel</Button>
+          <Button type="button" icon={Check} disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save Changes'}</Button>
+        </div>
+      )}
     </>
   )
 }
 
-function Security() {
+function Security({ fullWidthMobileSubmit = false }: { fullWidthMobileSubmit?: boolean } = {}) {
   const [cur, setCur] = useState('')
   const [next, setNext] = useState('')
   const [conf, setConf] = useState('')
@@ -115,12 +126,8 @@ function Security() {
         <PasswordRequirements id="change-requirements" password={next} confirm={conf} />
         {errors.form && <Notice tone="error">{errors.form}</Notice>}
       </div>
-      <div className="mt-5 rounded-xl border border-line bg-field/50 p-4">
-        <p className="flex items-center gap-2 text-sm font-semibold text-muted-foreground"><TriangleAlert size={15} /> Security Notice</p>
-        <p className="mt-1 pl-6 text-xs text-muted-foreground">After changing your password, you'll remain signed in on this device. Any other device is signed out and must use the new password.</p>
-      </div>
       <div className="mt-5 flex items-center justify-end">
-        <Button type="submit" disabled={busy} aria-busy={busy}>{busy ? 'Updating password…' : 'Change Password'}</Button>
+        <Button type="submit" disabled={busy} aria-busy={busy} className={fullWidthMobileSubmit ? 'w-full lg:w-auto' : undefined}>{busy ? 'Updating password…' : 'Change Password'}</Button>
       </div>
     </form>
   )
@@ -291,10 +298,14 @@ export default function SettingsPage({
   const current = visibleTabs.find((t) => t.id === tab)!
   const isGroundCrew = account.role === 'Ground Crew'
   const [mobileView, setMobileView] = useState<'menu' | Tab>(() => {
-    if (isGroundCrew && typeof window !== 'undefined' && window.history.state?.gcSettings === 'menu') {
-      return 'menu'
+    if (!isGroundCrew) return tab
+    if (typeof window !== 'undefined') {
+      const saved = window.history.state?.gcSettings
+      if (saved === 'settings-profile' || saved === 'settings-security' || saved === 'settings-app') {
+        return saved
+      }
     }
-    return tab
+    return 'menu'
   })
   const enteredViaMenuRef = useRef(
     isGroundCrew && typeof window !== 'undefined' && Boolean(window.history.state?.gcSettings),
@@ -341,14 +352,6 @@ export default function SettingsPage({
     }
   }
 
-  const handleMobileBackFromMenu = () => {
-    if (typeof window !== 'undefined' && window.history.state?.gcSettings === 'menu') {
-      window.history.back()
-    } else {
-      go('module-profile')
-    }
-  }
-
   const isMenu = isGroundCrew && mobileView === 'menu'
   const detailTab = isGroundCrew && mobileView !== 'menu' ? mobileView : tab
   const detailCurrent = visibleTabs.find((t) => t.id === detailTab) ?? current
@@ -361,69 +364,99 @@ export default function SettingsPage({
   return (
     <>
       {isGroundCrew && (
-        <div className="lg:hidden">
-          <div className="mb-7">
-            <nav
-              aria-label="Breadcrumb"
-              className="mb-4 flex flex-wrap items-center gap-2 text-[14px] text-muted-foreground"
-            >
-              <button
-                type="button"
-                aria-label="Back to Profile"
-                onClick={isMenu ? handleMobileBackFromMenu : () => go('module-profile')}
-                className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
-              >
-                <UserRound size={16} aria-hidden="true" />
-              </button>
-              <ChevronRight size={16} aria-hidden="true" />
-              {isMenu ? (
-                <span aria-current="page" className="font-semibold text-foreground">
-                  Settings
-                </span>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleMobileBackFromDetail}
-                    className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
-                  >
-                    Settings
-                  </button>
-                  <ChevronRight size={16} aria-hidden="true" />
-                  <span aria-current="page" className="font-semibold text-foreground">
-                    {detailCurrent.label}
-                  </span>
-                </>
-              )}
-            </nav>
-            <h1 className="sr-only">
-              {isMenu ? 'Settings' : detailCurrent.label}
-            </h1>
-            <p className="text-[15px] text-muted-foreground">
-              {isMenu ? 'Manage your account settings and preferences' : detailSubtitle[detailTab]}
-            </p>
-          </div>
+        <div
+          className="lg:hidden"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+        >
           {isMenu ? (
-            <Card className="divide-y divide-edge p-2">
-              {visibleTabs.map((t) => (
+            <>
+              <header className="mb-5 grid h-11 grid-cols-[44px_1fr_44px] items-center">
                 <button
-                  key={t.id}
                   type="button"
-                  onClick={() => openMobileChoice(t.id)}
-                  className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3.5 py-3 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-[#f5f5f5]/80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring dark:hover:bg-fg/[0.06]"
+                  aria-label="Back to Profile"
+                  onClick={() => go('module-profile')}
+                  className="-ml-2 grid size-11 place-items-center rounded-full text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
                 >
-                  <t.icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="flex-1">{t.label}</span>
-                  <ChevronRight size={17} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <ArrowLeft size={20} aria-hidden="true" />
                 </button>
-              ))}
-            </Card>
+                <h1 className="text-center text-[17px] font-semibold tracking-tight text-foreground">
+                  Settings
+                </h1>
+                <span className="size-11" aria-hidden="true" />
+              </header>
+              <Card className="overflow-hidden rounded-2xl p-0">
+                <div className="px-4 pb-1.5 pt-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    Account
+                  </p>
+                </div>
+                <div className="divide-y divide-edge/70">
+                  {visibleTabs
+                    .filter((t) => t.id === 'settings-profile' || t.id === 'settings-security')
+                    .map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => openMobileChoice(t.id)}
+                        className="flex min-h-[52px] w-full items-center gap-3.5 px-4 py-3 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-[#f5f5f5]/80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring dark:hover:bg-fg/[0.06]"
+                      >
+                        <t.icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="flex-1">{t.label}</span>
+                        <ChevronRight size={17} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                      </button>
+                    ))}
+                </div>
+                {visibleTabs.some((t) => t.id === 'settings-app') && (
+                  <>
+                    <div className="border-t border-edge px-4 pb-1.5 pt-4">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                        Preferences
+                      </p>
+                    </div>
+                    <div className="divide-y divide-edge/70">
+                      {visibleTabs
+                        .filter((t) => t.id === 'settings-app')
+                        .map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => openMobileChoice(t.id)}
+                            className="flex min-h-[52px] w-full items-center gap-3.5 px-4 py-3 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-[#f5f5f5]/80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring dark:hover:bg-fg/[0.06]"
+                          >
+                            <t.icon size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span className="flex-1">{t.label}</span>
+                            <ChevronRight size={17} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                          </button>
+                        ))}
+                    </div>
+                  </>
+                )}
+              </Card>
+            </>
           ) : (
-            <Card className="p-5 sm:p-6">
-              {detailTab === 'settings-profile' && <Profile key={account.id} account={account} />}
-              {detailTab === 'settings-security' && <Security />}
-              {detailTab === 'settings-app' && <AppSettings email={account.email} dark={dark} setDark={setDark} showHeader={false} />}
-            </Card>
+            <>
+              <div className="mb-6">
+                <button
+                  type="button"
+                  aria-label="Back to Settings"
+                  onClick={handleMobileBackFromDetail}
+                  className="-ml-2 mb-2 grid size-10 place-items-center rounded-full text-foreground transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+                >
+                  <ArrowLeft size={21} aria-hidden="true" />
+                </button>
+                <h1 className="text-[28px] font-bold leading-tight tracking-tight text-foreground">
+                  {detailCurrent.label}
+                </h1>
+                <p className="mt-1.5 text-[14px] text-muted-foreground">
+                  {detailSubtitle[detailTab]}
+                </p>
+              </div>
+              <Card className="p-5 sm:p-6">
+                {detailTab === 'settings-profile' && <Profile key={account.id} account={account} mobileCrew />}
+                {detailTab === 'settings-security' && <Security fullWidthMobileSubmit />}
+                {detailTab === 'settings-app' && <AppSettings email={account.email} dark={dark} setDark={setDark} showHeader={false} />}
+              </Card>
+            </>
           )}
         </div>
       )}

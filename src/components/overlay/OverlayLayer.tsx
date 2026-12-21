@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, type ReactNode, type RefO
 import { createPortal } from 'react-dom'
 
 const PortalContext = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined)
+export const OverlayContainerProvider = PortalContext.Provider
 export const useOverlayContainer = () => useContext(PortalContext)
 const layers: { root: HTMLElement; panel: HTMLElement; close: () => void }[] = []
 const originalInert = new Map<HTMLElement, boolean>()

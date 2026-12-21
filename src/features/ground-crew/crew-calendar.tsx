@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react"
 import DateField from "./date-field"
+import { OverlayContainerProvider } from "../../components/overlay/OverlayLayer"
 import { ProofUpload } from "./proof-upload"
 import { ReferencePhotoViewer, type ReferencePhoto } from "./reference-photos"
 import type { EventData } from "./events"
@@ -76,9 +77,7 @@ export default function CrewCalendar({
   requests: LeaveRequest[]
   setRequests: (value: LeaveRequest) => Promise<boolean>
 }) {
-  const [selectedDay, setSelectedDay] = useState(() =>
-    new Date(getManilaTodayKey() + "T12:00:00").getDate(),
-  )
+  const [selectedDay, setSelectedDay] = useState<number | null>(null)
   const [viewDate, setViewDate] = useState(() => {
     const current = new Date(getManilaTodayKey() + "T12:00:00")
     return new Date(current.getFullYear(), current.getMonth(), 1)
@@ -101,7 +100,7 @@ export default function CrewCalendar({
     setViewDate(
       new Date(viewDate.getFullYear(), viewDate.getMonth() + offset, 1),
     )
-    setSelectedDay(1)
+    setSelectedDay(null)
   }
   const [showForm, setShowForm] = useState(false)
   const [closingSheet, setClosingSheet] = useState(false)
@@ -116,9 +115,6 @@ export default function CrewCalendar({
   )
   const [dateValidationError, setDateValidationError] = useState("")
   const [toNeedsSelection, setToNeedsSelection] = useState(false)
-  const [dateFieldsNode, setDateFieldsNode] = useState<HTMLDivElement | null>(
-    null,
-  )
   const [attachmentFiles, setAttachmentFiles] = useState<File[]>([])
   const [attachmentError, setAttachmentError] = useState("")
   const [viewerPhotos, setViewerPhotos] = useState<ReferencePhoto[] | null>(
@@ -204,7 +200,7 @@ export default function CrewCalendar({
     const handleSheetKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (
-          sheetRef.current?.querySelector(".date-popover") ||
+          sheetRef.current?.querySelector('.date-field-trigger[aria-expanded="true"]') ||
           document.querySelector(".reference-viewer")
         )
           return
@@ -246,12 +242,19 @@ export default function CrewCalendar({
     const timer = setTimeout(() => setSentNotice(false), 2600)
     return () => clearTimeout(timer)
   }, [sentNotice])
-  const selectedKey = toDateKey(
-    new Date(viewDate.getFullYear(), viewDate.getMonth(), selectedDay),
-  )
-  const selectedEvents = events.filter(
-    (e) => e.days.includes(selectedKey) || e.dateKey === selectedKey,
-  )
+  const isViewingTodayMonth =
+    viewDate.getFullYear() === today.getFullYear() &&
+    viewDate.getMonth() === today.getMonth()
+  const detailDay = selectedDay ?? (isViewingTodayMonth ? today.getDate() : null)
+  const selectedKey =
+    detailDay !== null
+      ? toDateKey(new Date(viewDate.getFullYear(), viewDate.getMonth(), detailDay))
+      : ""
+  const selectedEvents = selectedKey
+    ? events.filter(
+        (e) => e.days.includes(selectedKey) || e.dateKey === selectedKey,
+      )
+    : []
   const reserved = new Set(events.flatMap((e) => e.days))
   const leaveDays = new Set<string>()
   requests
@@ -272,9 +275,9 @@ export default function CrewCalendar({
         leaveDays.add(toDateKey(date))
       }
     })
-  const selectedAssigned = reserved.has(selectedKey)
-  const selectedAttendance = attendanceMarks[selectedKey] ?? []
-  const selectedLeave = leaveDays.has(selectedKey)
+  const selectedAssigned = selectedKey ? reserved.has(selectedKey) : false
+  const selectedAttendance = selectedKey ? (attendanceMarks[selectedKey] ?? []) : []
+  const selectedLeave = selectedKey ? leaveDays.has(selectedKey) : false
   const closeViewer = () => {
     viewerUrls.current.forEach((url) => URL.revokeObjectURL(url))
     viewerUrls.current = []
@@ -587,62 +590,74 @@ export default function CrewCalendar({
           </div>
         </section>
         <aside className="panel-card calendar-selected">
-          <div className="eyebrow">SELECTED DAY</div>
-          <h2>
-            {selectedMonth} {selectedDay}, {viewDate.getFullYear()}
-          </h2>
-          <div className="calendar-day-status">
-            {selectedAssigned && (
-              <span className="task-state calendar-chip">
-                <i className="calendar-mark mark-assigned" />
-                Assigned
-              </span>
-            )}
-            {selectedAttendance.map((status) => (
-              <span className="task-state calendar-chip" key={status}>
-                <i className={`calendar-mark ${attendanceMarkClass[status]}`} />
-                {status}
-              </span>
-            ))}
-            {selectedLeave && (
-              <span className="task-state calendar-chip">
-                <i className="calendar-mark mark-leave" />
-                Leave
-              </span>
-            )}
-            {!selectedAssigned &&
-              selectedAttendance.length === 0 &&
-              !selectedLeave && (
-                <span className="task-state">No assignment</span>
-              )}
+          <div className="eyebrow">
+            {selectedDay !== null ? "SELECTED DAY" : detailDay !== null ? "TODAY" : "SELECTED DAY"}
           </div>
-          {selectedEvents.length ? (
-            <div className="calendar-event-list">
-              {selectedEvents.map((event) => (
-                <div className="calendar-event-line" key={event.id}>
-                  <span className="calendar-event-dot" aria-hidden="true" />
-                  <div>
-                    <b>{event.name}</b>
-                    <small>
-                      {[
-                        event.production && "Production",
-                        event.onsite && "Onsite",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                      {event.onsite && ` · ${event.time} · ${event.venue}`}
-                    </small>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="form-intro">No events assigned for this day.</p>
-          )}
-          {personalAttendance[selectedKey] && (
-            <p className="personal-attendance-note">
-              Your attendance: <b>{personalAttendance[selectedKey]}</b>
+          <h2>
+            {detailDay !== null
+              ? `${selectedMonth} ${detailDay}, ${viewDate.getFullYear()}`
+              : `${selectedMonth} ${viewDate.getFullYear()}`}
+          </h2>
+          {detailDay === null ? (
+            <p className="form-intro">
+              Select a date to view assignments, attendance, and leave.
             </p>
+          ) : (
+            <>
+              <div className="calendar-day-status">
+                {selectedAssigned && (
+                  <span className="task-state calendar-chip">
+                    <i className="calendar-mark mark-assigned" />
+                    Assigned
+                  </span>
+                )}
+                {selectedAttendance.map((status) => (
+                  <span className="task-state calendar-chip" key={status}>
+                    <i className={`calendar-mark ${attendanceMarkClass[status]}`} />
+                    {status}
+                  </span>
+                ))}
+                {selectedLeave && (
+                  <span className="task-state calendar-chip">
+                    <i className="calendar-mark mark-leave" />
+                    Leave
+                  </span>
+                )}
+                {!selectedAssigned &&
+                  selectedAttendance.length === 0 &&
+                  !selectedLeave && (
+                    <span className="task-state">No assignment</span>
+                  )}
+              </div>
+              {selectedEvents.length ? (
+                <div className="calendar-event-list">
+                  {selectedEvents.map((event) => (
+                    <div className="calendar-event-line" key={event.id}>
+                      <span className="calendar-event-dot" aria-hidden="true" />
+                      <div>
+                        <b>{event.name}</b>
+                        <small>
+                          {[
+                            event.production && "Production",
+                            event.onsite && "Onsite",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                          {event.onsite && ` · ${event.time} · ${event.venue}`}
+                        </small>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="form-intro">No events assigned for this day.</p>
+              )}
+              {personalAttendance[selectedKey] && (
+                <p className="personal-attendance-note">
+                  Your attendance: <b>{personalAttendance[selectedKey]}</b>
+                </p>
+              )}
+            </>
           )}
           <div className="calendar-note">
             <p>
@@ -717,6 +732,7 @@ export default function CrewCalendar({
                     <X size={16} />
                   </button>
                 </header>
+                <OverlayContainerProvider value={sheetRef}>
                 <div className="leave-form leave-sheet-body">
                   <div>
                     <label
@@ -738,14 +754,13 @@ export default function CrewCalendar({
                       placeholder="Share the reason for your request"
                     />
                   </div>
-                  <div className="leave-date-fields" ref={setDateFieldsNode}>
+                  <div className="leave-date-fields">
                     <DateField
                       id="leave-from"
                       label="From date"
                       value={from}
                       min={earliestLeaveDate}
                       onChange={handleFromChange}
-                      popoverTarget={dateFieldsNode}
                     />
                     <DateField
                       id="leave-to"
@@ -753,7 +768,6 @@ export default function CrewCalendar({
                       value={to}
                       min={from || earliestLeaveDate}
                       onChange={handleToChange}
-                      popoverTarget={dateFieldsNode}
                     />
                     {(!from ||
                       toNeedsSelection ||
@@ -811,6 +825,7 @@ export default function CrewCalendar({
                     )}
                   </div>
                 </div>
+                </OverlayContainerProvider>
                 <footer className="leave-sheet-footer">
                   <button
                     type="button"

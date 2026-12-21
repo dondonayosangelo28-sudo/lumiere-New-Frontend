@@ -348,6 +348,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   const opsState = useOperationsStore()
   const navCtx = useOperationsNavigationContext()
   const isGroundCrew = account.role === 'Ground Crew'
+  const isSettingsRoute = route.startsWith('settings')
   const [gcReadIds, setGcReadIds] = useState<Set<string>>(() =>
     isGroundCrew ? getNotificationReadSet(account.email) : new Set(),
   )
@@ -677,7 +678,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
           )}
         />
       )}
-      {isGroundCrew && (
+      {isGroundCrew && !route.startsWith('settings') && (
         <>
           <header
             ref={gcMobileHeaderRef}
@@ -908,6 +909,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
     return () => document.documentElement.classList.remove('em-theme')
   }, [studio])
   const isGroundCrew = account.role === 'Ground Crew'
+  const isSettingsRoute = route.startsWith('settings')
   useEffect(() => {
     if (!isGroundCrew) return
     document.documentElement.classList.add('gc-hide-mobile-scrollbar')
@@ -944,7 +946,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
           <div
             className={cx(
               'flex pt-[11px] transition-[filter] duration-150',
-              isGroundCrew && isIosMobile && 'gc-ios-shell-body',
+              isGroundCrew && isIosMobile && !isSettingsRoute && 'gc-ios-shell-body',
               palette && 'blur-md pointer-events-none select-none',
             )}
             style={{
@@ -978,9 +980,10 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
                   account.role === 'Ground Crew'
                     ? cx(
                         'pt-2 lg:pt-[14px]',
-                        isIosMobile
-                          ? 'gc-ios-main pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
-                          : 'pb-20 lg:pb-0',
+                        !isSettingsRoute &&
+                          (isIosMobile
+                            ? 'gc-ios-main pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+                            : 'pb-20 lg:pb-0'),
                       )
                     : 'pt-[14px]',
                 )}
@@ -1000,7 +1003,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
               </footer>
             </div>
           </div>
-          {account.role === 'Ground Crew' && <GroundCrewMobileNav route={route} go={go} />}
+          {account.role === 'Ground Crew' && !isSettingsRoute && <GroundCrewMobileNav route={route} go={go} />}
         </div>
       </NavigationContext.Provider>
     </ShellContext.Provider>
