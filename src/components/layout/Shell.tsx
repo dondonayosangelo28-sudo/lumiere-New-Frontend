@@ -974,7 +974,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
               <main
                 key={route}
                 className={cx(
-                  'shell-main-enter w-full flex-1',
+                  'shell-main-enter min-w-0 w-full flex-1',
                   account.role === 'Ground Crew'
                     ? cx(
                         'pt-2 lg:pt-[14px]',

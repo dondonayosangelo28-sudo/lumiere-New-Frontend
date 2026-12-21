@@ -74,7 +74,7 @@ export function AuthHeading({ title, subtitle, focus = true }: { title: string; 
 }
 
 export const authFieldCls =
-  'h-10 w-full rounded-md border border-transparent bg-field text-[14px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-muted focus-visible:ring-2 focus-visible:ring-fg/20 disabled:cursor-default disabled:opacity-70 dark:border-line aria-[invalid=true]:border-red-400'
+  'h-10 w-full rounded-md border border-transparent bg-field text-base sm:text-[14px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-muted focus-visible:ring-2 focus-visible:ring-fg/20 disabled:cursor-default disabled:opacity-70 dark:border-line aria-[invalid=true]:border-red-400'
 
 export function AuthField({ label, icon: Icon, error, hint, id: givenId, className, ...rest }: InputHTMLAttributes<HTMLInputElement> & { label: string; icon?: LucideIcon; error?: string; hint?: ReactNode }) {
   const auto = useId()

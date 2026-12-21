@@ -120,7 +120,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     <NotificationContext.Provider value={notify}>
       {children}
       {createPortal(
-        <div className="pointer-events-none fixed left-1/2 top-[calc(84px+env(safe-area-inset-top))] z-[100] flex w-[320px] max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col gap-2">
+        <div className="pointer-events-none fixed left-[max(16px,env(safe-area-inset-left))] right-[max(16px,env(safe-area-inset-right))] top-[calc(84px+env(safe-area-inset-top))] z-[100] mx-auto flex max-w-[320px] flex-col gap-2">
           {toasts.map((toast) => (
             <AdminToast key={toast.id} toast={toast} dismiss={dismiss} />
           ))}

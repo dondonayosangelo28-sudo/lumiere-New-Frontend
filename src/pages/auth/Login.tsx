@@ -87,7 +87,7 @@ export default function Login({ onLogin, onForgot, dark, setDark, notice }: { on
     setPw('')
     setError(result.message)
   }
-  const field = 'h-10 w-full rounded-md border border-transparent bg-field text-[14px] dark:border-line text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-muted focus-visible:ring-2 focus-visible:ring-fg/20 aria-[invalid=true]:border-red-400 disabled:opacity-70'
+  const field = 'h-10 w-full rounded-md border border-transparent bg-field text-base sm:text-[14px] dark:border-line text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-muted focus-visible:ring-2 focus-visible:ring-fg/20 aria-[invalid=true]:border-red-400 disabled:opacity-70'
   const isFilled = email.trim().length > 0 && pw.length > 0
   const isSubmittable = isFilled && !busy
 
