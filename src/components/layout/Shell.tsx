@@ -942,7 +942,11 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
             onMenu={() => (window.innerWidth >= 1024 ? setCollapsed((c) => !c) : setMobileOpen((o) => !o))}
           />
           <div
-            className={cx('flex pt-[11px] transition-[filter] duration-150', palette && 'blur-md pointer-events-none select-none')}
+            className={cx(
+              'flex pt-[11px] transition-[filter] duration-150',
+              isGroundCrew && isIosMobile && 'gc-ios-shell-body',
+              palette && 'blur-md pointer-events-none select-none',
+            )}
             style={{
               paddingBottom: 'calc(15px + env(safe-area-inset-bottom))',
               paddingLeft: 'calc(14px + env(safe-area-inset-left))',
@@ -975,7 +979,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
                     ? cx(
                         'pt-2 lg:pt-[14px]',
                         isIosMobile
-                          ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+                          ? 'gc-ios-main pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
                           : 'pb-20 lg:pb-0',
                       )
                     : 'pt-[14px]',
