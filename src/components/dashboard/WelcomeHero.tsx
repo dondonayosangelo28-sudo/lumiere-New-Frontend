@@ -66,27 +66,27 @@ export function Hero({
     return (
       <Card className="dashboard-welcome relative overflow-hidden px-4 py-4">
         <div className="min-w-0">
-          <h2 className="text-[1.6625rem] font-bold leading-9 tracking-tight text-foreground">
+          <h2 className="text-[28px] font-bold leading-9 tracking-tight text-foreground">
             {getGreeting(h)}, {resolvedName}
           </h2>
-          <p className="mt-0.5 text-[0.83125rem] text-muted-foreground">{subtitle}</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">{subtitle}</p>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="flex items-baseline gap-1.5 text-[2.375rem] font-semibold leading-none tabular-nums text-foreground">
+          <p className="flex items-baseline gap-1.5 text-[40px] font-semibold leading-none tabular-nums text-foreground">
             {time}{' '}
-            <span className="text-[0.83125rem] font-medium text-muted-foreground">
+            <span className="text-[14px] font-medium text-muted-foreground">
               {h < 12 ? 'AM' : 'PM'}
             </span>
           </p>
           <div className="flex items-center gap-2.5">
             {weatherIcon}
             <div className="min-w-0 text-left">
-              <p className="text-[1.1875rem] font-semibold leading-tight text-foreground">26°C</p>
-              <p className="text-[0.83125rem] text-muted-foreground">Partly cloudy</p>
+              <p className="text-xl font-semibold leading-tight text-foreground">26°C</p>
+              <p className="text-sm text-muted-foreground">Partly cloudy</p>
             </div>
           </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-foreground/10 pt-2 text-[0.83125rem]">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-foreground/10 pt-2 text-sm">
           <span className="font-semibold text-foreground">Quezon City</span>
           <span className="text-muted-foreground">{shortDate}</span>
         </div>
