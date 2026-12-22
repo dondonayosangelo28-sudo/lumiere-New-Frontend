@@ -40,6 +40,8 @@ import {
 } from "../../../components/ui/ui"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
+  assessEventOperationalReadiness,
+  computeProductionDeadlineDateKey,
   confirmEventCrewPlan,
   flagEventCrewShortage,
   getAvailableGroundCrewAccounts,
@@ -278,7 +280,7 @@ export default function PersonnelDeploymentModule({
       (j) => j.eventId === order.eventId,
     )
     const evDate = extractManilaDateKey(order.startDateTime) || todayKey
-    const computedDeadline = shiftManilaDateKey(evDate, -2)
+    const computedDeadline = computeProductionDeadlineDateKey(evDate)
     const isConfirmed =
       jobs.length > 0 &&
       jobs.every((j) => Boolean(j.productionWindow?.confirmed))
@@ -394,6 +396,15 @@ export default function PersonnelDeploymentModule({
 
   const deadlinePassed =
     eventJobs.length > 0 && Boolean(deadlineDate) && deadlineDate < todayKey
+
+  const operationalReadiness = useMemo(() => {
+    if (!order || !eventDateKey) return null
+    return assessEventOperationalReadiness(
+      eventDateKey,
+      { eventId: order.eventId, approvedAt: order.approvedAt },
+      state,
+    )
+  }, [eventDateKey, order, state])
 
   const daysToDeadline = useMemo(() => {
     if (!deadlineDate || !/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)) return 0
@@ -1714,6 +1725,24 @@ export default function PersonnelDeploymentModule({
                               or has passed.
                             </div>
                           )}
+
+                          {operationalReadiness &&
+                            operationalReadiness.warnings.length > 0 && (
+                              <div
+                                role="status"
+                                className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+                              >
+                                <div className="flex items-center gap-2 font-semibold">
+                                  <AlertTriangle size={14} className="shrink-0" />
+                                  <span>Warehouse scheduling warnings (non-blocking)</span>
+                                </div>
+                                <ul className="list-disc space-y-0.5 pl-5">
+                                  {operationalReadiness.warnings.map((w) => (
+                                    <li key={w.kind}>{w.message}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
 
                           {assignmentReadOnly && (
                             <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">

@@ -52,8 +52,8 @@ export function CanvasContextToolbar({
 }: {
   pin: Pin | undefined
   readOnly: boolean
-  tool: "select" | "pan" | "draw"
-  setTool: (tool: "select" | "pan" | "draw") => void
+  tool: "select" | "pan" | "draw" | "erase"
+  setTool: (tool: "select" | "pan" | "draw" | "erase") => void
   patchPin: (changes: Partial<Pin>) => void
   palette: readonly string[]
   docColors: string[]
@@ -428,6 +428,13 @@ export function CanvasContextToolbar({
       <>
         <Badge tone="neutral">Drawing on page {page + 1}</Badge>
         {iconButton(Hand, "Stop drawing", () => setTool("select"), {
+          text: "Done",
+        })}
+      </>
+    ) : tool === "erase" ? (
+      <>
+        <Badge tone="neutral">Erasing on page {page + 1}</Badge>
+        {iconButton(Hand, "Stop erasing", () => setTool("select"), {
           text: "Done",
         })}
       </>

@@ -984,7 +984,7 @@ export default function OrderRequestsModule({
                                 <Badge tone="info">{spec.requestedQty} requested</Badge>
                                 {job && <Badge tone="neutral">{job.status}</Badge>}
                               </div>
-                              <p className="mt-1 text-xs text-muted-foreground">{[spec.dimensions, spec.materials, spec.colors, spec.finish].filter(Boolean).join(" · ")}</p>
+                              <p className="mt-1 text-xs text-muted-foreground">{[spec.dimensions || "Not specified", spec.materials, spec.colors, spec.finish].filter(Boolean).join(" · ")}</p>
                               <p className="mt-1 text-xs text-muted-foreground">{spec.buildInstructions}</p>
                             </div>
                           </li>

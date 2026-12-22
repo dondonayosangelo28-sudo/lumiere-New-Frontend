@@ -2001,7 +2001,7 @@ export function getEventManifestLines(
       returnCounted: Boolean(existingCustomLine?.returnCounted),
       legacyReturnUncertain: Boolean(existingCustomLine?.legacyReturnUncertain),
       shortfallQty: Math.max(0, planned - loaded),
-      loadingNotes: `Dimensions: ${job.spec.dimensions}`,
+      loadingNotes: `Dimensions: ${job.spec.dimensions || "Not specified"}`,
       ...(legacyApprovalFlag
         ? {
           blockedByLegacyReview: true,

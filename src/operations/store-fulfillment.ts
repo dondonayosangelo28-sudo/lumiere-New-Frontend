@@ -87,7 +87,7 @@ export function publishApprovedEventToWarehouse(
       id: ci.id,
       name: ci.name,
       requestedQty: Math.max(1, ci.quantity || 1),
-      dimensions: ci.dimensions || "Standard build dimensions",
+      dimensions: ci.dimensions || "Not specified",
       ...(ci.heightCm !== undefined ? { heightCm: ci.heightCm } : {}),
       ...(ci.widthCm !== undefined ? { widthCm: ci.widthCm } : {}),
       ...(ci.depthCm !== undefined ? { depthCm: ci.depthCm } : {}),

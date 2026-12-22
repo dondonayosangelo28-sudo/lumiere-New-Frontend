@@ -1,6 +1,7 @@
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   calculateJobEstimatedLaborHours,
+  computeProductionDeadlineDateKey,
   type AfterShiftPhoto,
   type FabricationJob,
   type OperationsStoreState,
@@ -81,7 +82,8 @@ export function getEventProductionBounds(
     today
   const explicitDeadline = jobs.find((j) => j.productionWindow?.deadlineDate)
     ?.productionWindow?.deadlineDate
-  const deadlineDate = explicitDeadline || shiftManilaDateKey(eventDate, -2)
+  const deadlineDate =
+    explicitDeadline || computeProductionDeadlineDateKey(eventDate)
 
   const confirmedStarts = jobs
     .filter((j) => j.productionWindow?.startDate)

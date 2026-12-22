@@ -1,5 +1,9 @@
 import { emailPattern } from "../../auth/store"
 import { validateBudget } from "./pitch-editor/budget"
+import {
+  computeEventSchedulingBuffer,
+  hasEventStartedInManila,
+} from "../../operations/scheduling"
 import { useState, type KeyboardEvent, type ReactNode } from "react"
 import { ImageIcon, type LucideIcon } from "lucide-react"
 import { cx } from "../../components/ui/ui"
@@ -220,7 +224,12 @@ function manilaNowParts(): { dateKey: string; totalMinutes: number } {
 export type Errors = Partial<Record<"title" | "client" | "clientEmail" | "start" | "end" | "venue" | "pax" | "theme" | "estimatedBudget", string>>
 
 /** Drafts need a title and client; presentation readiness needs a complete brief. */
-export function validateBrief(b: Brief, complete: boolean): Errors {
+export function validateBrief(
+  b: Brief,
+  complete: boolean,
+  eventId?: string,
+  savedStart?: string,
+): Errors {
   const e: Errors = {}
   if (!b.title.trim()) e.title = "Enter an event title."
   else if (b.title.trim().length > 120)
@@ -234,17 +243,25 @@ export function validateBrief(b: Brief, complete: boolean): Errors {
   const startTime = timePart(b.start)
   const endDate = datePart(b.end)
   const endTime = timePart(b.end)
-  const now = manilaNowParts()
+  const scheduling = computeEventSchedulingBuffer({
+    eventId,
+    requirements: b.requirements,
+    customItems: b.customItems,
+    replenishments: b.replenishments,
+    rentals: b.rentals,
+  })
+  const isUnchangedExistingStart = Boolean(savedStart && b.start === savedStart)
 
   if (complete && !startTime) {
     e.start = "Choose a start date and time."
-  } else if (startDate && startDate < now.dateKey) {
-    e.start = "Start date cannot be in the past."
-  } else if (complete && startDate === now.dateKey && startTime) {
-    const [sh, sm] = startTime.split(":").map(Number)
-    if (sh * 60 + sm <= now.totalMinutes) {
-      e.start = "Start time must be later today or on a future date."
-    }
+  } else if (startDate && hasEventStartedInManila(b.start)) {
+    e.start = "Start date and time cannot be in the past or already started."
+  } else if (
+    startDate &&
+    !isUnchangedExistingStart &&
+    startDate < scheduling.minStartDateKey
+  ) {
+    e.start = `Start date must be at least ${scheduling.bufferDays} days from today (${scheduling.minStartDateKey}).`
   }
 
   if (complete && !endTime) {

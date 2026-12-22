@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject } from "react"
+import { useState, type ReactNode, type RefObject } from "react"
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -12,6 +12,7 @@ import {
   ChevronsDown,
   ChevronsUp,
   CloudUpload,
+  Eraser,
   Eye,
   EyeOff,
   Link2,
@@ -78,6 +79,8 @@ export function CanvasSidebarPanels({
   setTool,
   penColor,
   setPenColor,
+  eraserSize,
+  setEraserSize,
   patchPin,
   reorder,
   stepLayer,
@@ -118,10 +121,12 @@ export function CanvasSidebarPanels({
   upload: (files: File[], x?: number, y?: number, page?: number) => Promise<void>
   inputRef: RefObject<HTMLInputElement | null>
   duplicate: (p: Pin, targetPage?: number) => void
-  tool: "select" | "pan" | "draw"
-  setTool: (t: "select" | "pan" | "draw") => void
+  tool: "select" | "pan" | "draw" | "erase"
+  setTool: (t: "select" | "pan" | "draw" | "erase") => void
   penColor: string
   setPenColor: (c: string) => void
+  eraserSize: number
+  setEraserSize: (s: number) => void
   patchPin: (changes: Partial<Pin>) => void
   reorder: (front: boolean) => void
   stepLayer: (dir: 1 | -1) => void
@@ -195,6 +200,8 @@ export function CanvasSidebarPanels({
       />
     </div>
   )
+
+  const [sizeDraft, setSizeDraft] = useState<string | null>(null)
 
   const swatch = (
     label: string,
@@ -847,34 +854,98 @@ export function CanvasSidebarPanels({
       return (
         <>
           <h3 className="mb-panel-title">Draw</h3>
-          <Button
-            type="button"
-            variant={tool === "draw" ? "solid" : "outline"}
-            className="w-full"
-            aria-pressed={tool === "draw"}
-            onClick={() => setTool(tool === "draw" ? "select" : "draw")}
-          >
-            <PenTool size={15} aria-hidden />{" "}
-            {tool === "draw" ? "Stop drawing" : "Start drawing"}
-          </Button>
-          <p className="mb-section">Pen color</p>
-          <div className="mb-pens" role="group" aria-label="Pen color">
-            {PEN_COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                aria-label={c}
-                aria-pressed={penColor === c}
-                style={{ background: c }}
-                onClick={() => setPenColor(c)}
-              />
-            ))}
-            {swatch("Custom pen color", penColor, setPenColor)}
+          <div className="flex flex-col gap-2">
+            <Button
+              type="button"
+              variant={tool === "draw" ? "solid" : "outline"}
+              className="w-full"
+              aria-pressed={tool === "draw"}
+              onClick={() => setTool(tool === "draw" ? "select" : "draw")}
+            >
+              <PenTool size={15} aria-hidden />{" "}
+              {tool === "draw" ? "Stop drawing" : "Start drawing"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="mb-eraser-btn w-full"
+              aria-pressed={tool === "erase"}
+              onClick={() => setTool(tool === "erase" ? "select" : "erase")}
+            >
+              <Eraser size={15} aria-hidden />{" "}
+              {tool === "erase" ? "Stop erasing" : "Eraser"}
+            </Button>
           </div>
-          <p className="mb-help">
-            Draw anywhere on a page and release to place the stroke. Each stroke becomes its own
-            element.
-          </p>
+          {tool === "erase" ? (
+            <>
+              <p className="mb-section">Eraser Size</p>
+              <div className="mb-eraser-size">
+                <input
+                  type="range"
+                  min={1}
+                  max={100}
+                  step={1}
+                  aria-label="Eraser Size"
+                  value={eraserSize}
+                  style={{
+                    background: `linear-gradient(to right, var(--fg) 0%, var(--fg) ${((eraserSize - 1) / 99) * 100}%, var(--line) ${((eraserSize - 1) / 99) * 100}%, var(--line) 100%)`,
+                  }}
+                  onChange={(e) => {
+                    setSizeDraft(null)
+                    setEraserSize(Number(e.target.value))
+                  }}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  aria-label="Eraser Size in pixels"
+                  className="mb-eraser-size-input"
+                  value={sizeDraft ?? String(eraserSize)}
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    setSizeDraft(raw)
+                    const parsed = Number.parseInt(raw, 10)
+                    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 100) {
+                      setEraserSize(parsed)
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = Number.parseInt(sizeDraft ?? "", 10)
+                    if (!Number.isNaN(parsed)) {
+                      setEraserSize(clamp(Math.round(parsed), 1, 100))
+                    }
+                    setSizeDraft(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur()
+                  }}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="mb-section">Pen color</p>
+              <div className="mb-pens" role="group" aria-label="Pen color">
+                {PEN_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={c}
+                    aria-pressed={penColor === c}
+                    style={{ background: c }}
+                    onClick={() => setPenColor(c)}
+                  />
+                ))}
+                {swatch("Custom pen color", penColor, setPenColor)}
+              </div>
+              <p className="mb-help">
+                Draw anywhere on a page and release to place the stroke. Each stroke becomes its own
+                element.
+              </p>
+            </>
+          )}
         </>
       )
 
@@ -921,11 +992,11 @@ export function CanvasSidebarPanels({
                   colorRow(
                     pin.kind === "sticky" || (!pin.kind && !pin.image) ? "Note colour" : "Fill",
                     pin.fill ??
-                      (pin.kind === "frame"
-                        ? "#e7e5e4"
-                        : pin.kind === "sticky" || !pin.kind
-                          ? "#fff1b8"
-                          : "#d6c7b3"),
+                    (pin.kind === "frame"
+                      ? "#e7e5e4"
+                      : pin.kind === "sticky" || !pin.kind
+                        ? "#fff1b8"
+                        : "#d6c7b3"),
                     (fill) => patchPin({ fill }),
                     !pin.kind || ["sticky", "rect", "circle", "frame"].includes(pin.kind),
                   )}

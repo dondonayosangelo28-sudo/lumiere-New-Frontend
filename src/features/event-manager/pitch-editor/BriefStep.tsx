@@ -21,7 +21,7 @@ import {
   type Errors,
   type StudioUser,
 } from "../shared"
-import { getManilaNow } from "../calendar/calendar-helpers"
+import { computeEventSchedulingBuffer } from "../../../operations/scheduling"
 import { parseBudget } from "./budget"
 import StepHead from "./StepHead"
 import VenueLocationPicker from "./VenueLocationPicker"
@@ -253,11 +253,13 @@ export function BriefStep({
     }
     const prevEnd = brief.end
     const prevDefault = addOneHour(datePart(brief.start), timePart(brief.start))
+    const prevEndDate = datePart(prevEnd)
     const isDefaultEnd =
       !prevEnd ||
       prevEnd === prevDefault ||
       prevEnd === datePart(brief.start) ||
-      prevEnd === d
+      prevEnd === d ||
+      (prevEndDate && prevEndDate < d)
     if (isDefaultEnd) {
       update({ start, end: addOneHour(d, t) })
       return
@@ -323,7 +325,17 @@ export function BriefStep({
             <FieldError id="em-err-title" text={errors.title} />
           </div>
           {(() => {
-            const todayKey = getManilaNow().dateKey
+            const scheduling = computeEventSchedulingBuffer({
+              eventId: saved?.id,
+              requirements: brief.requirements,
+              customItems: brief.customItems,
+              replenishments: brief.replenishments,
+              rentals: brief.rentals,
+            })
+            const todayKey = scheduling.todayKey
+            const minStartDate = scheduling.minStartDateKey
+            const startDate = datePart(brief.start)
+            const minEndDate = startDate || minStartDate
             return (
               <>
                 <DateTime
@@ -332,7 +344,7 @@ export function BriefStep({
                   onChange={setStart}
                   error={errors.start}
                   errKey="start"
-                  min={todayKey}
+                  min={minStartDate}
                   today={todayKey}
                   disabled={readOnly}
                 />
@@ -342,7 +354,7 @@ export function BriefStep({
                   onChange={(d, t) => update({ end: combine(d, t) })}
                   error={errors.end}
                   errKey="end"
-                  min={datePart(brief.start) || todayKey}
+                  min={minEndDate}
                   today={todayKey}
                   disabled={readOnly}
                 />

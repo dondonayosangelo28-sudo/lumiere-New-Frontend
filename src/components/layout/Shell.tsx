@@ -483,17 +483,17 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     setNotes([])
     setGcReadIds(isGroundCrew ? getNotificationReadSet(account.email) : new Set())
   }, [account.email, isGroundCrew])
-  useEffect(()=>{
-    if(!isGroundCrew)return
-    const open=()=>setMenu('bell')
-    const sync=()=>setGcReadIds(getNotificationReadSet(account.email))
-    window.addEventListener('crew:updates',open)
-    window.addEventListener('crew:read',sync)
-    return ()=>{
-      window.removeEventListener('crew:updates',open)
-      window.removeEventListener('crew:read',sync)
+  useEffect(() => {
+    if (!isGroundCrew) return
+    const open = () => setMenu('bell')
+    const sync = () => setGcReadIds(getNotificationReadSet(account.email))
+    window.addEventListener('crew:updates', open)
+    window.addEventListener('crew:read', sync)
+    return () => {
+      window.removeEventListener('crew:updates', open)
+      window.removeEventListener('crew:read', sync)
     }
-  },[account.email,isGroundCrew])
+  }, [account.email, isGroundCrew])
   const markAllGcRead = () => {
     const next = new Set(gcNotifications.map((n) => n.id))
     setGcReadIds(next)
@@ -979,12 +979,12 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
                   'shell-main-enter min-w-0 w-full flex-1',
                   account.role === 'Ground Crew'
                     ? cx(
-                        'pt-2 lg:pt-[14px]',
-                        !isSettingsRoute &&
-                          (isIosMobile
-                            ? 'gc-ios-main pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
-                            : 'pb-20 lg:pb-0'),
-                      )
+                      'pt-2 lg:pt-[14px]',
+                      !isSettingsRoute &&
+                      (isIosMobile
+                        ? 'gc-ios-main pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+                        : 'pb-20 lg:pb-0'),
+                    )
                     : 'pt-[14px]',
                 )}
               >

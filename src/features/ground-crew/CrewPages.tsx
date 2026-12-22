@@ -262,8 +262,8 @@ export function HomeView({
     if (update.notificationId) onMarkUpdateRead?.(update.notificationId)
     const matchIndex = update.eventId
       ? searchProps.searchEvents.findIndex(
-          (entry) => entry.event.id === update.eventId,
-        )
+        (entry) => entry.event.id === update.eventId,
+      )
       : -1
     if (matchIndex >= 0) searchProps.openEvent(matchIndex)
     else onOpenNotifications()

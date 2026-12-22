@@ -57,6 +57,7 @@ import {
   GENERAL_STOCKROOM_EVENT_TITLE,
   getPendingOrderedQtyForDeficit,
   getVendorSelectOptions,
+  parseVendorLeadTimeDays,
   receiveAcquisitionOrder,
   useOperationsStore,
   type AcquisitionOrder,
@@ -196,34 +197,6 @@ function shiftManilaDateKey(dateKey: string, deltaDays: number): string {
   const dt = new Date(`${dateKey}T12:00:00+08:00`)
   dt.setUTCDate(dt.getUTCDate() + deltaDays)
   return dt.toISOString().slice(0, 10)
-}
-
-function parseVendorLeadTimeDays(leadTime?: string): number | null {
-  if (!leadTime) return null
-  const normalized = leadTime.trim().toLowerCase()
-  if (!normalized) return null
-  const hoursMatch = normalized.match(
-    /(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/,
-  )
-  if (hoursMatch) {
-    const hrs = Number(hoursMatch[1])
-    if (Number.isFinite(hrs) && hrs > 0) {
-      return Math.max(1, Math.ceil(hrs / 24))
-    }
-  }
-  const dayMatch = normalized.match(
-    /(\d+)\s*(?:-\s*(\d+))?\s*(?:business\s+)?(?:d|day|days)\b/,
-  )
-  if (dayMatch) {
-    const upper = dayMatch[2] ? Number(dayMatch[2]) : Number(dayMatch[1])
-    if (Number.isFinite(upper) && upper > 0) return upper
-  }
-  const weekMatch = normalized.match(/(\d+)\s*(?:w|wk|wks|week|weeks)\b/)
-  if (weekMatch) {
-    const wks = Number(weekMatch[1])
-    if (Number.isFinite(wks) && wks > 0) return wks * 7
-  }
-  return null
 }
 
 function formatManilaDayTile(

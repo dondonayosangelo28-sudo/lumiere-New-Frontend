@@ -167,8 +167,10 @@ export function AssetStep({
       errors.quantity = "Enter a positive whole number."
     }
     const checkPositiveMeasure = (val: string, label: string) => {
-      const n = Number(val.trim())
-      if (!val.trim() || !Number.isFinite(n) || n <= 0) {
+      const trimmed = val.trim()
+      if (!trimmed) return ""
+      const n = Number(trimmed)
+      if (!Number.isFinite(n) || n <= 0) {
         return `Enter a positive ${label.toLowerCase()}.`
       }
       return ""
@@ -219,14 +221,21 @@ export function AssetStep({
 
   const openEditCustomModal = (ci: CustomItemRequirement) => {
     if (readOnly) return
-    const parsedDims = ci.dimensions.match(/\d+(?:\.\d+)?/g) ?? []
+    const hMatch = ci.dimensions.match(/(\d+(?:\.\d+)?)\s*cm\s*H\b/i)
+    const wMatch = ci.dimensions.match(/(\d+(?:\.\d+)?)\s*cm\s*W\b/i)
+    const dMatch = ci.dimensions.match(/(\d+(?:\.\d+)?)\s*cm\s*D\b/i)
+    const hasLabeled = Boolean(hMatch || wMatch || dMatch)
+    const parsedDims = hasLabeled ? [] : (ci.dimensions.match(/\d+(?:\.\d+)?/g) ?? [])
     setEditingCustomId(ci.id)
     setCustomDraft({
       name: ci.name,
       quantity: String(ci.quantity),
-      heightCm: ci.heightCm != null ? String(ci.heightCm) : (parsedDims[0] ?? ""),
-      widthCm: ci.widthCm != null ? String(ci.widthCm) : (parsedDims[1] ?? ""),
-      depthCm: ci.depthCm != null ? String(ci.depthCm) : (parsedDims[2] ?? ""),
+      heightCm:
+        ci.heightCm != null ? String(ci.heightCm) : (hMatch?.[1] ?? parsedDims[0] ?? ""),
+      widthCm:
+        ci.widthCm != null ? String(ci.widthCm) : (wMatch?.[1] ?? parsedDims[1] ?? ""),
+      depthCm:
+        ci.depthCm != null ? String(ci.depthCm) : (dMatch?.[1] ?? parsedDims[2] ?? ""),
       materials: ci.materials,
       colors: ci.colors,
       finish: ci.finish,
@@ -278,13 +287,24 @@ export function AssetStep({
     setCustomSubmitted(true)
     if (!isCustomDraftValid) return
 
-    const heightCm = Number(customDraft.heightCm.trim())
-    const widthCm = Number(customDraft.widthCm.trim())
-    const depthCm = Number(customDraft.depthCm.trim())
+    const parseOptionalMeasure = (val: string): number | undefined => {
+      const trimmed = val.trim()
+      if (!trimmed) return undefined
+      const n = Number(trimmed)
+      return Number.isFinite(n) && n > 0 ? n : undefined
+    }
+    const heightCm = parseOptionalMeasure(customDraft.heightCm)
+    const widthCm = parseOptionalMeasure(customDraft.widthCm)
+    const depthCm = parseOptionalMeasure(customDraft.depthCm)
+    const dimParts = [
+      heightCm !== undefined ? `${heightCm} cm H` : null,
+      widthCm !== undefined ? `${widthCm} cm W` : null,
+      depthCm !== undefined ? `${depthCm} cm D` : null,
+    ].filter((part): part is string => part !== null)
     const fields = {
       name: customDraft.name.trim(),
       quantity: Number(customDraft.quantity.trim()),
-      dimensions: `${heightCm} cm H × ${widthCm} cm W × ${depthCm} cm D`,
+      dimensions: dimParts.length > 0 ? dimParts.join(" × ") : "Not specified",
       heightCm,
       widthCm,
       depthCm,
@@ -681,7 +701,11 @@ export function AssetStep({
                 {/* Measurements (cm) */}
                 <div className="grid gap-x-3 gap-y-1.5 sm:grid-cols-2">
                   <div>
-                    <Field label="Height">
+                    <label className="block">
+                      <span className="mb-2 flex items-baseline justify-between gap-2 text-[14px] font-semibold text-foreground">
+                        <span>Height</span>
+                        <span className="text-xs font-normal text-muted-foreground">Optional</span>
+                      </span>
                       <div className="relative">
                         <Input
                           type="number"
@@ -708,13 +732,17 @@ export function AssetStep({
                         </span>
                       </div>
                       <span id="em-custom-h-desc" className="sr-only">
-                        Height in centimeters
+                        Height in centimeters (optional)
                       </span>
-                    </Field>
+                    </label>
                     <FieldError id="em-custom-h-err" text={showFieldErr("heightCm")} reserveSpace />
                   </div>
                   <div>
-                    <Field label="Width">
+                    <label className="block">
+                      <span className="mb-2 flex items-baseline justify-between gap-2 text-[14px] font-semibold text-foreground">
+                        <span>Width</span>
+                        <span className="text-xs font-normal text-muted-foreground">Optional</span>
+                      </span>
                       <div className="relative">
                         <Input
                           type="number"
@@ -741,13 +769,17 @@ export function AssetStep({
                         </span>
                       </div>
                       <span id="em-custom-w-desc" className="sr-only">
-                        Width in centimeters
+                        Width in centimeters (optional)
                       </span>
-                    </Field>
+                    </label>
                     <FieldError id="em-custom-w-err" text={showFieldErr("widthCm")} reserveSpace />
                   </div>
                   <div>
-                    <Field label="Depth">
+                    <label className="block">
+                      <span className="mb-2 flex items-baseline justify-between gap-2 text-[14px] font-semibold text-foreground">
+                        <span>Depth</span>
+                        <span className="text-xs font-normal text-muted-foreground">Optional</span>
+                      </span>
                       <div className="relative">
                         <Input
                           type="number"
@@ -774,9 +806,9 @@ export function AssetStep({
                         </span>
                       </div>
                       <span id="em-custom-d-desc" className="sr-only">
-                        Depth in centimeters
+                        Depth in centimeters (optional)
                       </span>
-                    </Field>
+                    </label>
                     <FieldError id="em-custom-d-err" text={showFieldErr("depthCm")} reserveSpace />
                   </div>
                   <div>
@@ -881,7 +913,7 @@ export function AssetStep({
                           </div>
                           <div className="mt-1.5 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
                             <span>
-                              <strong className="text-foreground">Dimensions:</strong> {ci.dimensions}
+                              <strong className="text-foreground">Dimensions:</strong> {ci.dimensions || "Not specified"}
                             </span>
                             <span>
                               <strong className="text-foreground">Materials:</strong> {ci.materials}

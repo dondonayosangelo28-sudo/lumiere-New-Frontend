@@ -149,13 +149,14 @@ export default function MoodBoardCanvas({
   const [zoom, setZoomState] = useState(0.8)
   const [zoomMode, setZoomMode] = useState<"fit" | "fill" | null>("fit")
   const zoomMenu = useRef<HTMLDetailsElement>(null)
-  const [tool, setTool] = useState<"select" | "pan" | "draw">("select")
+  const [tool, setTool] = useState<"select" | "pan" | "draw" | "erase">("select")
   const [tab, setTab] = useState<Tab | null>(null)
   const [showPages, setShowPages] = useState(false)
   const [pageGrid, setPageGrid] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const full = fullScreen
   const [penColor, setPenColor] = useState(PEN_COLORS[0])
+  const [eraserSize, setEraserSize] = useState(24)
   const themeTemplates = useMemo(() => themes.map(themeTemplate), [])
   const [selectedTheme, setSelectedTheme] = useState<string | null>(null)
   const themePreview = themeTemplates.find((t) => t.id === selectedTheme)
@@ -527,16 +528,16 @@ export default function MoodBoardCanvas({
           const nextUploads = existingUploads.some((u) => u.image === image)
             ? existingUploads
             : [
-                ...existingUploads,
-                {
-                  id: crypto.randomUUID(),
-                  title,
-                  image,
-                  source: file.name,
-                  width,
-                  height,
-                },
-              ]
+              ...existingUploads,
+              {
+                id: crypto.randomUUID(),
+                title,
+                image,
+                source: file.name,
+                width,
+                height,
+              },
+            ]
           // Load into Uploads sidebar first, then place once on the target canvas page.
           latest.current.update({ uploads: nextUploads })
 
@@ -927,7 +928,7 @@ export default function MoodBoardCanvas({
           if (draftPin) { e.preventDefault(); e.stopPropagation(); setDraftPin(null); return }
           if (activeNoteId) { e.preventDefault(); e.stopPropagation(); setActiveNoteId(null); return }
           if (pageGrid) { e.preventDefault(); e.stopPropagation(); setPageGrid(false); return }
-          if (tool === "draw") { e.preventDefault(); e.stopPropagation(); setTool("select") }
+          if (tool === "draw" || tool === "erase") { e.preventDefault(); e.stopPropagation(); setTool("select") }
           else if (selected) { e.preventDefault(); e.stopPropagation(); onSelect(null) }
           else if (full) { e.preventDefault(); e.stopPropagation(); onExitFullScreen?.() }
           return
@@ -964,6 +965,13 @@ export default function MoodBoardCanvas({
         } else if ((e.key === "Delete" || e.key === "Backspace") && pin) {
           e.preventDefault()
           remove()
+        } else if (!e.repeat && !mod && !e.altKey && !e.shiftKey && k === "e") {
+          e.preventDefault()
+          setTool((t) => {
+            const next = t === "erase" ? "select" : "erase"
+            if (next === "erase") setTab("draw")
+            return next
+          })
         }
       }}
     >
@@ -1207,6 +1215,8 @@ export default function MoodBoardCanvas({
                   setTool={setTool}
                   penColor={penColor}
                   setPenColor={setPenColor}
+                  eraserSize={eraserSize}
+                  setEraserSize={setEraserSize}
                   patchPin={patchPin}
                   reorder={reorder}
                   stepLayer={stepLayer}
@@ -1385,11 +1395,11 @@ export default function MoodBoardCanvas({
                       style={
                         !isEditing
                           ? {
-                              width: 800,
-                              height: PAGE_H,
-                              transform: `scale(${zoom})`,
-                              transformOrigin: "top left",
-                            }
+                            width: 800,
+                            height: PAGE_H,
+                            transform: `scale(${zoom})`,
+                            transformOrigin: "top left",
+                          }
                           : undefined
                       }
                     >
@@ -1406,6 +1416,8 @@ export default function MoodBoardCanvas({
                         className="mb-paper"
                         draw={tool === "draw" && isEditing}
                         drawColor={penColor}
+                        erase={tool === "erase" && isEditing}
+                        eraseDiameter={eraserSize}
                         onGesture={(active) => {
                           history.current.grouping = active
                           if (active) history.current.recorded = false
@@ -1578,7 +1590,7 @@ export default function MoodBoardCanvas({
                 try {
                   if (typeof el.requestFullscreen === "function") {
                     const res = el.requestFullscreen()
-                    if (res && typeof res.catch === "function") void res.catch(() => {})
+                    if (res && typeof res.catch === "function") void res.catch(() => { })
                   } else if (typeof el.webkitRequestFullscreen === "function") {
                     el.webkitRequestFullscreen()
                   }

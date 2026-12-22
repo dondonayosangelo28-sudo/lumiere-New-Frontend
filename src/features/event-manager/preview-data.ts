@@ -3,6 +3,11 @@ import { recordWorkflowAudit } from '../../auth/crossRoleAudit';
 import { hasEventEnded } from './shared';
 import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS, type VenueLocation } from '../../operations/venue-location';
 import { validateBudget } from './pitch-editor/budget';
+import {
+  computeEventSchedulingBuffer,
+  hasEventStartedInManila,
+} from '../../operations/scheduling';
+import { datePart } from './shared';
 import { assets, themes, type Availability, type Brief, type Project } from './model';
 import { unconfirmedStockWarnings, withStockState } from './stock-policy';
 
@@ -719,6 +724,27 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
   if (body.action === 'save') {
     const budgetError = validateBudget(body.brief.estimatedBudget);
     if (budgetError) throw new Error(budgetError);
+    const startDate = datePart(body.brief.start);
+    const endDate = datePart(body.brief.end);
+    const scheduling = computeEventSchedulingBuffer({
+      eventId: existing?.project.id,
+      requirements: body.brief.requirements,
+      customItems: body.brief.customItems,
+      replenishments: body.brief.replenishments,
+      rentals: body.brief.rentals,
+    });
+    if (
+      startDate &&
+      (!existing || body.brief.start !== existing.project.brief.start) &&
+      startDate < scheduling.minStartDateKey
+    ) {
+      throw new Error(
+        `Start date must be at least ${scheduling.bufferDays} days from today (${scheduling.minStartDateKey}).`,
+      );
+    }
+    if (startDate && endDate && endDate < startDate) {
+      throw new Error('End date cannot precede start date.');
+    }
     project = {
       id: existing?.project.id ?? body.eventId ?? crypto.randomUUID(),
       brief: body.brief,
@@ -735,6 +761,17 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
     const brief = existing.project.brief;
     const note = body.approvalNote.trim();
     if (!brief.pins.length || !note) throw new Error('Add a mood board and an approval note first.');
+    const startDate = datePart(brief.start);
+    const endDate = datePart(brief.end);
+    if (!startDate) {
+      throw new Error('Set an event start date before recording approval.');
+    }
+    if (hasEventStartedInManila(brief.start)) {
+      throw new Error('Cannot approve an event that has already started or is in the past.');
+    }
+    if (endDate && endDate < startDate) {
+      throw new Error('End date cannot precede start date.');
+    }
     const venue = brief.venue.trim().toLowerCase();
     if (bookings.some(booking => booking.brief.venue.trim().toLowerCase() === venue && overlaps(brief, booking.brief))) {
       throw new Error('That venue already has an approved event at this time.');

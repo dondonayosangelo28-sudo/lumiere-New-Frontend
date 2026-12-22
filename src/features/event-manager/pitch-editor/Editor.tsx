@@ -180,7 +180,7 @@ export default function Editor({
 
   const unconfirmedStock = unconfirmedStockWarnings(brief, avail)
   const validate = (complete: boolean): Errors => ({
-    ...validateBrief(brief, complete),
+    ...validateBrief(brief, complete, saved?.id, saved?.brief.start),
     ...(budgetError ? { estimatedBudget: budgetError } : {}),
   })
   const completeErrors = validate(true)

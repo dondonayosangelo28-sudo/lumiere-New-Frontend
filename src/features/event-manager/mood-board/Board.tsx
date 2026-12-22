@@ -5,6 +5,7 @@ import { themeByName } from "../shared"
 import { parseGradient, safePaint } from "../../../components/ui/colourValues"
 import { cx } from "../../../components/ui/ui"
 import { ensureBoardFontsLoaded, resolvePinFontWeight } from "./board-fonts"
+import { applyPartialEraser, type Pt } from "./eraser-utils"
 
 const clamp = (n: number, a: number, b: number) => Math.min(b, Math.max(a, n))
 export const pinWidthPct = (p: Pin) => clamp(p.width / 8, 3, 100)
@@ -28,6 +29,8 @@ export type BoardProps = {
   onDraw?: (points: number[]) => void
   draw?: boolean
   drawColor?: string
+  erase?: boolean
+  eraseDiameter?: number
   page?: number
   background?: string
   label: string
@@ -97,6 +100,8 @@ export default function Board({
   onDraw,
   draw,
   drawColor = "#292524",
+  erase = false,
+  eraseDiameter = 24,
   page,
   background,
   pages,
@@ -107,9 +112,23 @@ export default function Board({
   const ref = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
   const stroke = useRef<number[] | null>(null)
+  const erasing = useRef<{ lastPt: Pt; pins: Pin[] } | null>(null)
   const [preview, setPreview] = useState<number[]>([])
+  const [cursorPt, setCursorPt] = useState<Pt | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [guides, setGuides] = useState<{ x?: number; y?: number } | null>(null)
+
+  const makeSegmentId = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `pin-${crypto.randomUUID()}`
+      : `pin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+
+  useEffect(() => {
+    if (!erase) {
+      erasing.current = null
+      setCursorPt(null)
+    }
+  }, [erase])
 
   useEffect(() => {
     void ensureBoardFontsLoaded(pins)
@@ -147,7 +166,7 @@ export default function Board({
     hx = 1,
     hy = 1,
   ) => {
-    if (!editable || draw || e.button !== 0) return
+    if (!editable || draw || erase || e.button !== 0) return
     e.stopPropagation()
     onSelect?.(pin.id)
     if (pin.locked || (mode === "move" && editing === pin.id)) return
@@ -197,8 +216,8 @@ export default function Board({
       const width = clamp(p.width + d.hx * dx, 24, 800)
       const height =
         p.image || e.shiftKey || p.kind === "circle"
-        ? clamp((h0 * width) / p.width, 12, PAGE_H)
-        : clamp(h0 + d.hy * dy, 12, PAGE_H)
+          ? clamp((h0 * width) / p.width, 12, PAGE_H)
+          : clamp(h0 + d.hy * dy, 12, PAGE_H)
       patch(d.id, {
         width: Math.round(width),
         height: Math.round(height),
@@ -316,6 +335,7 @@ export default function Board({
         "relative aspect-video w-full overflow-hidden rounded-lg border border-line select-none",
         !compact && "em-moodboard",
         draw && "cursor-crosshair touch-none",
+        erase && (cursorPt ? "cursor-none touch-none" : "cursor-crosshair touch-none"),
         className,
       )}
       style={{
@@ -324,15 +344,36 @@ export default function Board({
         ...(paper
           ? { background: safePaint(paper, "#ebe8e1") }
           : {
-              backgroundColor: "#ebe8e1",
-              ...(palette.length
-                ? { backgroundImage: `radial-gradient(ellipse at 0% 0%, ${palette[1]}26, transparent 55%)` }
-                : {}),
-            }),
+            backgroundColor: "#ebe8e1",
+            ...(palette.length
+              ? { backgroundImage: `radial-gradient(ellipse at 0% 0%, ${palette[1]}26, transparent 55%)` }
+              : {}),
+          }),
       }}
       onPointerDown={(e) => {
         if (!editable || e.button !== 0) return
-        if (draw) {
+        if (erase) {
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
+          setEditing(null)
+          onSelect?.(null)
+          const [px, py] = point(e)
+          const pt = { x: px, y: py }
+          setCursorPt(pt)
+          onGesture?.(true)
+          const next = applyPartialEraser(
+            pins,
+            page ?? 0,
+            pt,
+            pt,
+            eraseDiameter,
+            makeSegmentId,
+          )
+          erasing.current = { lastPt: pt, pins: next }
+          if (next !== pins) {
+            onChange?.(next)
+          }
+        } else if (draw) {
           e.preventDefault()
           e.currentTarget.setPointerCapture(e.pointerId)
           stroke.current = point(e)
@@ -343,6 +384,28 @@ export default function Board({
         }
       }}
       onPointerMove={(e) => {
+        if (erase && editable) {
+          const [px, py] = point(e)
+          const pt = { x: px, y: py }
+          setCursorPt(pt)
+          if (erasing.current) {
+            const prevPins = erasing.current.pins
+            const next = applyPartialEraser(
+              prevPins,
+              page ?? 0,
+              erasing.current.lastPt,
+              pt,
+              eraseDiameter,
+              makeSegmentId,
+            )
+            erasing.current.lastPt = pt
+            if (next !== prevPins) {
+              erasing.current.pins = next
+              onChange?.(next)
+            }
+          }
+          return
+        }
         if (!stroke.current) return
         stroke.current.push(...point(e))
         if (stroke.current.length > 4000)
@@ -351,7 +414,14 @@ export default function Board({
           )
         setPreview([...stroke.current])
       }}
+      onPointerLeave={() => {
+        if (erase) setCursorPt(null)
+      }}
       onPointerUp={() => {
+        if (erasing.current) {
+          erasing.current = null
+          onGesture?.(false)
+        }
         if (stroke.current && stroke.current.length > 3)
           onDraw?.(stroke.current)
         stroke.current = null
@@ -359,6 +429,10 @@ export default function Board({
         end()
       }}
       onPointerCancel={() => {
+        if (erasing.current) {
+          erasing.current = null
+          onGesture?.(false)
+        }
         stroke.current = null
         setPreview([])
         end()
@@ -435,13 +509,12 @@ export default function Board({
           <div
             key={p.id}
             data-pin=""
-            tabIndex={editable ? 0 : undefined}
+            tabIndex={editable && !erase ? 0 : undefined}
             role={editable ? "group" : undefined}
             aria-label={
               editable
-                ? `${p.title}${p.locked ? ", locked" : ""}${
-                    active ? ", selected" : ""
-                  }`
+                ? `${p.title}${p.locked ? ", locked" : ""}${active ? ", selected" : ""
+                }`
                 : undefined
             }
             onPointerDown={(e) => down(e, p)}
@@ -449,12 +522,13 @@ export default function Board({
             onPointerUp={end}
             onLostPointerCapture={end}
             onDoubleClick={() => {
-              if (editable && !draw && isText(p) && !p.locked) setEditing(p.id)
+              if (editable && !draw && !erase && isText(p) && !p.locked) setEditing(p.id)
             }}
             onKeyDown={(e) => key(e, p)}
             className={cx(
               "mb-el absolute outline-none",
-              editable && !draw && "mb-el--editable touch-none",
+              editable && !draw && !erase && "mb-el--editable touch-none",
+              erase && "pointer-events-none",
               active && "is-selected",
             )}
             style={{
@@ -661,6 +735,29 @@ export default function Board({
             strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
+          />
+        </svg>
+      )}
+      {erase && cursorPt && (
+        <svg
+          viewBox={`0 0 800 ${PAGE_H}`}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        >
+          <circle
+            cx={cursorPt.x}
+            cy={cursorPt.y}
+            r={eraseDiameter / 2}
+            fill="rgba(255, 255, 255, 0.14)"
+            stroke="#1c1917"
+            strokeWidth={1.5}
+          />
+          <circle
+            cx={cursorPt.x}
+            cy={cursorPt.y}
+            r={Math.max(1, eraseDiameter / 2 - 1)}
+            fill="none"
+            stroke="rgba(255, 255, 255, 0.85)"
+            strokeWidth={1}
           />
         </svg>
       )}
