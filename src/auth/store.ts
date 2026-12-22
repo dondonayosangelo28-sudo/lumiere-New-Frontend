@@ -12,7 +12,7 @@ import { removeSampleUsers } from './removeSampleUsers'
 import type { SummarySnapshot } from '../dashboard/summarySnapshots'
 
 export const STORE_VERSION = 1
-export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 3
+export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 4
 const STORAGE_KEY = 'lumiere.demo.store'
 
 /* ---------- Roles ---------- */
@@ -321,12 +321,99 @@ const SEED: { email: string; role: Role; displayName: string; firstName: string;
   { email: 'crew7@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 7', firstName: 'Demo', lastName: 'Ground Crew 7' },
 ]
 
+const GMT8_OFFSET = 8 * 60 * 60_000
+
+function manilaTime(year: number, month: number, day: number, hour = 9, minute = 0) {
+  return Date.UTC(year, month, day, hour, minute) - GMT8_OFFSET
+}
+
+function recentCompletedManilaMonths(now: number) {
+  const d = new Date(now + GMT8_OFFSET)
+  const curYear = d.getUTCFullYear()
+  const curMonth = d.getUTCMonth()
+  const prev1 = curMonth === 0 ? { year: curYear - 1, month: 11 } : { year: curYear, month: curMonth - 1 }
+  const prev2 = prev1.month === 0 ? { year: prev1.year - 1, month: 11 } : { year: prev1.year, month: prev1.month - 1 }
+  const curMonthStart = Date.UTC(curYear, curMonth, 1) - GMT8_OFFSET
+  const prev1Start = Date.UTC(prev1.year, prev1.month, 1) - GMT8_OFFSET
+  const prev2Start = Date.UTC(prev2.year, prev2.month, 1) - GMT8_OFFSET
+  return { prev1, prev2, prev1Start, prev1End: curMonthStart - 1, prev2Start, prev2End: prev1Start - 1 }
+}
+
+function seedAccountTimestamps(now: number): number[] {
+  const { prev1, prev2 } = recentCompletedManilaMonths(now)
+  return [
+    manilaTime(prev2.year, prev2.month, 2, 9, 0),
+    manilaTime(prev2.year, prev2.month, 5, 10, 0),
+    manilaTime(prev2.year, prev2.month, 8, 10, 30),
+    manilaTime(prev2.year, prev2.month, 11, 11, 0),
+    manilaTime(prev2.year, prev2.month, 14, 9, 30),
+    manilaTime(prev2.year, prev2.month, 17, 13, 0),
+    manilaTime(prev2.year, prev2.month, 20, 14, 0),
+    manilaTime(prev2.year, prev2.month, 24, 15, 0),
+    manilaTime(prev1.year, prev1.month, 3, 9, 30),
+    manilaTime(prev1.year, prev1.month, 7, 10, 15),
+    manilaTime(prev1.year, prev1.month, 12, 11, 45),
+    manilaTime(prev1.year, prev1.month, 18, 14, 20),
+  ]
+}
+
+function buildSeedLoginAttempts(accounts: readonly Account[], now: number): LoginAttempt[] {
+  const { prev1, prev2 } = recentCompletedManilaMonths(now)
+  const byEmail = new Map(accounts.map((a) => [a.email.trim().toLowerCase(), a]))
+  const specs: { email: string; tag: string; at: number }[] = [
+    // Earlier completed month (8 unique users: SEED[0..7])
+    { email: 'admin@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 10, 9, 15) },
+    { email: 'executive@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 12, 10, 5) },
+    { email: 'eventmanager@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 15, 11, 0) },
+    { email: 'warehouseops@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 16, 13, 30) },
+    { email: 'crew@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 19, 8, 45) },
+    { email: 'crew1@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 21, 14, 10) },
+    { email: 'crew2@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 23, 15, 20) },
+    { email: 'crew3@demo.com', tag: 'p2', at: manilaTime(prev2.year, prev2.month, 26, 16, 0) },
+    // Latest completed month (6 returning from earlier cohort + 2 newly created users)
+    { email: 'admin@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 6, 9, 20) },
+    { email: 'executive@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 9, 10, 10) },
+    { email: 'eventmanager@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 11, 11, 5) },
+    { email: 'warehouseops@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 14, 13, 15) },
+    { email: 'crew@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 16, 8, 50) },
+    { email: 'crew1@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 20, 14, 0) },
+    { email: 'crew4@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 15, 9, 45) },
+    { email: 'crew5@demo.com', tag: 'p1', at: manilaTime(prev1.year, prev1.month, 22, 10, 30) },
+  ]
+  const attempts: LoginAttempt[] = []
+  for (const spec of specs) {
+    const acct = byEmail.get(spec.email)
+    if (!acct) continue
+    const at = Math.max(spec.at, acct.createdAt)
+    attempts.push({
+      id: `seed_att_${acct.id}_${spec.tag}`,
+      at,
+      email: acct.email,
+      accountId: acct.id,
+      role: acct.role,
+      result: 'Success',
+    })
+  }
+  return attempts.sort((a, b) => b.at - a.at)
+}
+
 function seedState(): DemoState {
   const now = Date.now()
-  const accounts: Account[] = SEED.map((s, i) => ({ id: ACCOUNT_ID_BASE + i + 1, ...s, status: 'Active', createdAt: now, lastLoginAt: null, activatedAt: now }))
+  const seedTimes = seedAccountTimestamps(now)
+  const accounts: Account[] = SEED.map((s, i) => {
+    const createdAt = seedTimes[i] ?? now
+    return { id: ACCOUNT_ID_BASE + i + 1, ...s, status: 'Active', createdAt, lastLoginAt: null, activatedAt: createdAt }
+  })
+  const loginAttempts = buildSeedLoginAttempts(accounts, now)
+  for (const att of loginAttempts) {
+    const acct = accounts.find((a) => a.id === att.accountId)
+    if (acct && (acct.lastLoginAt === null || att.at > acct.lastLoginAt)) {
+      acct.lastLoginAt = att.at
+    }
+  }
   const credentials: Credential[] = accounts.map((a) => {
     const salt = randomToken().slice(0, 16)
-    return { accountId: a.id, salt, digest: demoDigest(DEMO_PASSWORD, salt), seededDefault: true, updatedAt: now }
+    return { accountId: a.id, salt, digest: demoDigest(DEMO_PASSWORD, salt), seededDefault: true, updatedAt: a.createdAt }
   })
   return {
     version: STORE_VERSION,
@@ -336,7 +423,7 @@ function seedState(): DemoState {
     credentials,
     locks: [],
     sessions: [],
-    loginAttempts: [],
+    loginAttempts,
     invitations: [],
     inviteCooldowns: {},
     challenges: [],
@@ -363,16 +450,24 @@ function migrateDemoState(parsed: DemoState): DemoState {
   const cleaned = removeSampleUsers(emailOnlyState(parsed))
   if ((cleaned.demoAccountsMigrationVersion ?? 0) < CURRENT_DEMO_ACCOUNTS_MIGRATION) {
     const now = Date.now()
+    const seedTimes = seedAccountTimestamps(now)
+    const { prev1End, prev2Start } = recentCompletedManilaMonths(now)
     const usedIds = new Set(cleaned.accounts.map((a) => a.id))
     let nextId = Math.max(cleaned.nextAccountId || 1, ACCOUNT_ID_BASE + SEED.length + 1, ...cleaned.accounts.map((a) => a.id + 1))
 
     SEED.forEach((seed, index) => {
+      const seedCreatedAt = seedTimes[index] ?? now
       const existing = cleaned.accounts.find((a) => a.email.trim().toLowerCase() === seed.email)
       if (existing) {
         existing.role = seed.role
         existing.status = 'Active'
         existing.deletedAt = undefined
-        existing.activatedAt = existing.activatedAt ?? now
+        if (existing.createdAt > prev1End) {
+          existing.createdAt = seedCreatedAt
+          existing.activatedAt = seedCreatedAt
+        } else {
+          existing.activatedAt = existing.activatedAt ?? existing.createdAt
+        }
         existing.displayName = existing.displayName ?? seed.displayName
         setPassword(cleaned, existing.id, DEMO_PASSWORD, true)
       } else {
@@ -384,14 +479,31 @@ function migrateDemoState(parsed: DemoState): DemoState {
           id: allocatedId,
           ...seed,
           status: 'Active',
-          createdAt: now,
+          createdAt: seedCreatedAt,
           lastLoginAt: null,
-          activatedAt: now,
+          activatedAt: seedCreatedAt,
         }
         cleaned.accounts.push(account)
         setPassword(cleaned, account.id, DEMO_PASSWORD, true)
       }
     })
+
+    const hasHistoricalDemoAttempts = cleaned.loginAttempts.some(
+      (att) => att.result === 'Success' && att.at >= prev2Start && att.at <= prev1End,
+    )
+    if (!hasHistoricalDemoAttempts) {
+      const existingIds = new Set(cleaned.loginAttempts.map((a) => a.id))
+      const seededAttempts = buildSeedLoginAttempts(cleaned.accounts, now).filter((a) => !existingIds.has(a.id))
+      cleaned.loginAttempts = [...cleaned.loginAttempts, ...seededAttempts]
+        .sort((a, b) => b.at - a.at)
+        .slice(0, prototypeStorageLimits.loginAttempts)
+      for (const att of seededAttempts) {
+        const acct = cleaned.accounts.find((a) => a.id === att.accountId)
+        if (acct && (acct.lastLoginAt === null || att.at > acct.lastLoginAt)) {
+          acct.lastLoginAt = att.at
+        }
+      }
+    }
 
     cleaned.nextAccountId = Math.max(nextId, ...cleaned.accounts.map((a) => a.id + 1))
     cleaned.demoAccountsMigrationVersion = CURRENT_DEMO_ACCOUNTS_MIGRATION
@@ -484,6 +596,8 @@ function clearDemoFeatureStorage() {
       const k = localStorage.key(i)
       if (!k) continue
       if (
+        k === 'lumiere.demo.presence' ||
+        k === 'lumiere.demo.engagement' ||
         k === 'lumiere.operations.store.v51' ||
         k.startsWith('lumiere-event-manager-preview-v1:') ||
         k.startsWith('lumiere.ground-crew.') ||

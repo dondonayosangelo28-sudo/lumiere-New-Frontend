@@ -31,6 +31,7 @@ import DatePicker from "../../../components/ui/DatePicker"
 import Dropdown from "../../../components/ui/Dropdown"
 import SearchableDropdown from "../../../components/ui/SearchableDropdown"
 import Tooltip from "../../../components/ui/Tooltip"
+import BoneRegion from "../../../components/ui/BoneRegion"
 import {
   Badge,
   Button,
@@ -78,7 +79,7 @@ type AlertLevel = "Overdue" | "Due soon"
 type ExportScope = "Events" | "General" | "All"
 type ExportPreset = "Today" | "Last 7 days" | "This month" | "Custom"
 
-type ReplenishmentLine = {
+export type ReplenishmentLine = {
   id: string
   kind: "event" | "replacement"
   deficit?: DeficitQueueEntry
@@ -2840,7 +2841,7 @@ function EventRowCard({
   )
 }
 
-function StockLinesTable({
+export function StockLinesTable({
   lines,
   onLog,
   onOpenReport,
@@ -2850,7 +2851,7 @@ function StockLinesTable({
   onOpenReport?: (report: FieldIncidentReport) => void
 }) {
   return (
-    <>
+    <BoneRegion name="warehouse-replenishment-list" loading={false} hasData={lines.length > 0} statusLabel="Loading replenishment items…">
       {/* Desktop Table */}
       <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-[780px] border-collapse text-left text-sm">
@@ -3096,7 +3097,7 @@ function StockLinesTable({
           </div>
         ))}
       </div>
-    </>
+    </BoneRegion>
   )
 }
 

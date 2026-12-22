@@ -73,7 +73,7 @@ export function Hero({
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="flex items-baseline gap-1.5 text-[40px] font-semibold leading-none tabular-nums text-foreground">
-            {time}{' '}
+            <span>{time}</span>
             <span className="text-[14px] font-medium text-muted-foreground">
               {h < 12 ? 'AM' : 'PM'}
             </span>
@@ -102,7 +102,7 @@ export function Hero({
           </h2>
           <p className="text-[14px] text-muted-foreground">{subtitle}</p>
           <p className="mt-5 flex items-baseline gap-2 text-[48px] font-bold leading-none tabular-nums text-foreground">
-            {time}{' '}
+            <span>{time}</span>
             <span className="text-[20px] font-medium text-muted-foreground">
               {h < 12 ? 'AM' : 'PM'}
             </span>

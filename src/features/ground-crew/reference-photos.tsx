@@ -173,6 +173,7 @@ export function ReferencePhotoViewer({
           className="reference-viewer-image"
           role="img"
           aria-label={photo.label}
+          onClick={closeOnBackdrop}
         >
           {photo.src ? (
             <img src={photo.src} alt={photo.label} />

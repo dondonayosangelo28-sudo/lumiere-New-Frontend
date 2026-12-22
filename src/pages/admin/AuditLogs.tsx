@@ -3,13 +3,13 @@ import { useCloseOnOverlay, useOverlayContainer } from '../../components/overlay
 import { downloadCsv } from '../../features/warehouse/modules/ReplenishmentDeficitsModule'
 import { toManilaYmd } from '../../dashboard/dashboardMetrics'
 import DatePicker from '../../components/ui/DatePicker'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, FileSpreadsheet, MoreVertical, Search } from 'lucide-react'
 import { Badge, Button, Card, Field, Input, PageHeader, cx } from '../../components/ui/ui'
 import Drawer from '../../components/overlay/Drawer'
 import { AccessDenied } from '../dashboard/RoleViews'
 import type { Route } from '../../navigation'
-import { EmptyRow, Pager, ResetFiltersButton, SkeletonRows, TIMEZONE, fmtFull, ghostBtn, resultTone } from '../../components/admin/AdminKit'
+import { AdminTableRegion, EmptyRow, Pager, ResetFiltersButton, SkeletonRows, TIMEZONE, fmtFull, ghostBtn, resultTone } from '../../components/admin/AdminKit'
 import { accountsVersion, subscribeAccounts } from '../../auth/mockAuthService'
 import { getState, type Account, type AuditEvent, type AuditTargetType } from '../../auth/store'
 import { auditDateError, emptyAuditFilters, filterAuditEvents } from '../../auth/auditFilters'
@@ -78,16 +78,11 @@ function AuditBody({ go }: { go: (r: Route) => void }) {
   const [applied, setApplied] = useState({ ...emptyAuditFilters })
   const [dateError, setDateError] = useState('')
   const [page, setPage] = useState(1)
-  const [loading, setLoading] = useState(true)
+  const loading = false
   const [viewingId, setViewingId] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const portalContainer = useOverlayContainer()
   useCloseOnOverlay(() => setMenuOpen(false))
-
-  useEffect(() => {
-    const t = setTimeout(() => setLoading(false), 400)
-    return () => clearTimeout(t)
-  }, [])
 
   const accounts = getState().accounts
   const rows = useMemo(() => filterAuditEvents(events, accounts, { ...applied, role: '', action: '' }), [events, accounts, applied])
@@ -145,63 +140,73 @@ function AuditBody({ go }: { go: (r: Route) => void }) {
       </Card>
 
       <Card className="mt-4 overflow-hidden bg-none">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1040px] text-[14px]">
-            <caption className="sr-only">Audit log, newest first</caption>
-            <thead className="bg-fg/[0.08] text-left">
-              <tr>
-                {[`Date and Time (${TIMEZONE || 'local'})`, 'Performed By', 'Actor Role', 'Action', 'Affected Record', 'Result'].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-4 py-3.5 font-semibold">{h}</th>)}
-                <th scope="col" className="min-w-[184px] whitespace-nowrap px-4 py-2 font-semibold">
-                  <div className="grid grid-cols-[2rem_1fr_2rem] items-center gap-2">
-                    <span aria-hidden className="size-8" />
-                    <span className="text-center">View Details</span>
-                    <Menu.Root
-                      modal={false}
-                      open={menuOpen}
-                      onOpenChange={(next) => {
-                        if (!loading && rows.length > 0) setMenuOpen(next)
-                        else if (!next) setMenuOpen(false)
-                      }}
-                    >
-                      <Menu.Trigger
-                        type="button"
-                        aria-label="Audit logs actions"
-                        disabled={loading || rows.length === 0}
-                        className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-fg/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:cursor-default disabled:opacity-40"
+        <AdminTableRegion
+          name="admin-audit-logs-table"
+          loading={loading}
+          hasData={shown.length > 0}
+          statusLabel="Loading audit logs…"
+          fallback={
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1040px] text-[14px]">
+                <tbody><SkeletonRows cols={7} /></tbody>
+              </table>
+            </div>
+          }
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1040px] text-[14px]">
+              <caption className="sr-only">Audit log, newest first</caption>
+              <thead className="bg-fg/[0.08] text-left">
+                <tr>
+                  {[`Date and Time (${TIMEZONE || 'local'})`, 'Performed By', 'Actor Role', 'Action', 'Affected Record', 'Result'].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-4 py-3.5 font-semibold">{h}</th>)}
+                  <th scope="col" className="min-w-[184px] whitespace-nowrap px-4 py-2 font-semibold">
+                    <div className="grid grid-cols-[2rem_1fr_2rem] items-center gap-2">
+                      <span aria-hidden className="size-8" />
+                      <span className="text-center">View Details</span>
+                      <Menu.Root
+                        modal={false}
+                        open={menuOpen}
+                        onOpenChange={(next) => {
+                          if (!loading && rows.length > 0) setMenuOpen(next)
+                          else if (!next) setMenuOpen(false)
+                        }}
                       >
-                        <MoreVertical size={16} aria-hidden />
-                      </Menu.Trigger>
-                      <Menu.Portal container={portalContainer}>
-                        <Menu.Positioner
-                          sideOffset={8}
-                          align="end"
-                          collisionPadding={8}
-                          className="pointer-events-auto z-[100] max-w-[calc(100vw-16px)]"
+                        <Menu.Trigger
+                          type="button"
+                          aria-label="Audit logs actions"
+                          disabled={loading || rows.length === 0}
+                          className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-fg/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:cursor-default disabled:opacity-40"
                         >
-                          <Menu.Popup className="w-52 overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl outline-none animate-pop">
-                            <Menu.Item
-                              onClick={exportCsv}
-                              className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
-                            >
-                              <FileSpreadsheet size={18} className="shrink-0 text-blue-400" aria-hidden />
-                              <span>
-                                <span className="block text-[14px] font-semibold">Export as CSV</span>
-                                <span className="block text-[12px] text-muted-foreground">Download CSV</span>
-                              </span>
-                            </Menu.Item>
-                          </Menu.Popup>
-                        </Menu.Positioner>
-                      </Menu.Portal>
-                    </Menu.Root>
-                  </div>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <SkeletonRows cols={7} />
-              ) : (
-                shown.map((e) => {
+                          <MoreVertical size={16} aria-hidden />
+                        </Menu.Trigger>
+                        <Menu.Portal container={portalContainer}>
+                          <Menu.Positioner
+                            sideOffset={8}
+                            align="end"
+                            collisionPadding={8}
+                            className="pointer-events-auto z-[100] max-w-[calc(100vw-16px)]"
+                          >
+                            <Menu.Popup className="w-52 overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl outline-none animate-pop">
+                              <Menu.Item
+                                onClick={exportCsv}
+                                className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
+                              >
+                                <FileSpreadsheet size={18} className="shrink-0 text-blue-400" aria-hidden />
+                                <span>
+                                  <span className="block text-[14px] font-semibold">Export as CSV</span>
+                                  <span className="block text-[12px] text-muted-foreground">Download CSV</span>
+                                </span>
+                              </Menu.Item>
+                            </Menu.Popup>
+                          </Menu.Positioner>
+                        </Menu.Portal>
+                      </Menu.Root>
+                    </div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((e) => {
                   const by = performedBy(e)
                   const rec = affected(e)
                   return (
@@ -219,17 +224,17 @@ function AuditBody({ go }: { go: (r: Route) => void }) {
                       </td>
                     </tr>
                   )
-                })
-              )}
-              {!loading && rows.length === 0 && (
-                <EmptyRow cols={7}>
-                  <p>{filtered ? 'No audit events match your search or filters.' : 'No audit events have been recorded yet.'}</p>
-                  {filtered && <button type="button" onClick={reset} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
-                </EmptyRow>
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+                {rows.length === 0 && (
+                  <EmptyRow cols={7}>
+                    <p>{filtered ? 'No audit events match your search or filters.' : 'No audit events have been recorded yet.'}</p>
+                    {filtered && <button type="button" onClick={reset} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
+                  </EmptyRow>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </AdminTableRegion>
         {!loading && <Pager page={safePage} pages={pages} total={rows.length} per={PER} noun="events" onPage={setPage} />}
       </Card>
 

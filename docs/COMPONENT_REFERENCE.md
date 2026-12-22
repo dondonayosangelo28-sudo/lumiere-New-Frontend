@@ -500,6 +500,9 @@ Do not export every private helper or reorganize the project during a feature.
 4. Data list → semantic table + Card + AdminKit helpers, matching its page family.
 5. Read-only or short form → Modal or existing domain wrapper; long details/
    account editing → Drawer; never bypass OverlayLayer accessibility by default.
+6. Loading skeletons → `BoneRegion` (`src/components/ui/BoneRegion.tsx`) or
+   `AdminTableRegion` (`src/components/admin/AdminKit.tsx`), backed by Boneyard
+   captures in `src/bones/*.bones.json` (see [BONEYARD_SKELETONS.md](./BONEYARD_SKELETONS.md)).
 6. Account lifecycle action → ConfirmAction; unrelated action → compose Modal.
 7. Status → Badge with meaningful text and verified tone mapping.
 8. Summary ordering → StatCards, not decorative draggable styling alone.

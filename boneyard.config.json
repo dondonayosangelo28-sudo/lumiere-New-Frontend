@@ -1,0 +1,31 @@
+{
+  "breakpoints": [393, 768, 1280],
+  "out": "./src/bones",
+  "wait": 500,
+  "color": "#e5e7eb",
+  "darkColor": "#262626",
+  "animate": "pulse",
+  "shimmerColor": "#f3f4f6",
+  "darkShimmerColor": "#303030",
+  "routes": [
+    "/__boneyard/admin-overview",
+    "/__boneyard/admin-accounts",
+    "/__boneyard/admin-security-activity",
+    "/__boneyard/admin-security-locked",
+    "/__boneyard/admin-security-sessions",
+    "/__boneyard/admin-audit-logs",
+    "/__boneyard/settings",
+    "/__boneyard/event-manager-dashboard",
+    "/__boneyard/event-manager-pitches",
+    "/__boneyard/event-manager-concepts",
+    "/__boneyard/event-manager-calendar",
+    "/__boneyard/event-manager-assets",
+    "/__boneyard/executive",
+    "/__boneyard/warehouse-dashboard",
+    "/__boneyard/warehouse-replenishment",
+    "/__boneyard/warehouse-vendors",
+    "/__boneyard/ground-crew-home",
+    "/__boneyard/ground-crew-events",
+    "/__boneyard/auth-set-password"
+  ]
+}

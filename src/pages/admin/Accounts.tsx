@@ -11,7 +11,7 @@ import Drawer from '../../components/overlay/Drawer'
 import RowMenu from '../../components/ui/RowMenu'
 import { initials } from '../../components/layout/Shell'
 import { ASSIGNABLE_ROLES, accountsVersion, authService, deactivationBlock, getInvitationExpiry, getResendAvailableAt, subscribeAccounts } from '../../auth/mockAuthService'
-import { fieldCls } from '../../components/admin/AdminKit'
+import { AdminTableRegion, SkeletonRows, fieldCls } from '../../components/admin/AdminKit'
 import { authMessage } from '../../auth/messages'
 import { isAuthError } from '../../auth/types'
 import { accountName, getState, invitationCondition, lockInfo, type Account, type LifecycleStatus } from '../../auth/store'
@@ -62,20 +62,6 @@ function StatusBadges({ a, now }: { a: Account; now: number }) {
   )
 }
 
-function SkeletonRows({ cols }: { cols: number }) {
-  return (
-    <>
-      {Array.from({ length: 6 }, (_, i) => (
-        <tr key={i}>
-          {Array.from({ length: cols }, (_, c) => (
-            <td key={c} className="px-4 py-[18px]"><span className={cx('inline-block h-3.5 animate-pulse rounded-full bg-fg/[0.12]', c === 0 ? 'w-[130px]' : 'w-[80px]')} /></td>
-          ))}
-        </tr>
-      ))}
-    </>
-  )
-}
-
 export default function AccountsPage({ actor, onHome, openAccountId, onOpened, deleted = false, initialRole = '', initialStatus = '' }: { actor: Account; onHome: () => void; openAccountId?: number | null; onOpened?: () => void; deleted?: boolean; initialRole?: string; initialStatus?: string }) {
   useSyncExternalStore(subscribeAccounts, accountsVersion)
   const allAccounts = getState().accounts
@@ -85,7 +71,7 @@ export default function AccountsPage({ actor, onHome, openAccountId, onOpened, d
   const [role, setRole] = useState(initialRole)
   const [status, setStatus] = useState(initialStatus)
   const [page, setPage] = useState(1)
-  const [loading, setLoading] = useState(true)
+  const loading = false
   const [now, setNow] = useState(Date.now())
   const setFlash = useNotify()
   const [viewingId, setViewingId] = useState<number | null>(null)
@@ -117,11 +103,6 @@ export default function AccountsPage({ actor, onHome, openAccountId, onOpened, d
     const t = setTimeout(() => (setApplied(query.trim().toLowerCase()), setPage(1)), 250)
     return () => clearTimeout(t)
   }, [query])
-  useEffect(() => {
-    setLoading(true)
-    const t = setTimeout(() => setLoading(false), 400)
-    return () => clearTimeout(t)
-  }, [applied, role, status, page])
 
   const counts = useMemo(() => {
     const users = allAccounts.filter((a) => !a.deletedAt)
@@ -216,19 +197,35 @@ export default function AccountsPage({ actor, onHome, openAccountId, onOpened, d
       </Card>
 
       <Card className="mt-4 overflow-hidden bg-none">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-[14px]">
-            <thead className="bg-fg/[0.08] text-left">
-              <tr>
-                {['Name', 'Email', 'Role', 'Status', 'Created', 'Last Login'].map((h) => <th key={h} className="px-4 py-3.5 font-semibold">{h}</th>)}
-                <th className="px-4 py-3.5 text-right font-semibold">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <SkeletonRows cols={7} />
-              ) : (
-                shown.map((a) => {
+        <AdminTableRegion
+          name="admin-accounts-table"
+          loading={loading}
+          hasData={shown.length > 0}
+          statusLabel="Loading accounts…"
+          fallback={
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[980px] text-[14px]">
+                <thead className="bg-fg/[0.08] text-left">
+                  <tr>
+                    {['Name', 'Email', 'Role', 'Status', 'Created', 'Last Login'].map((h) => <th key={h} className="px-4 py-3.5 font-semibold">{h}</th>)}
+                    <th className="px-4 py-3.5 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody><SkeletonRows cols={7} rows={6} /></tbody>
+              </table>
+            </div>
+          }
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[980px] text-[14px]">
+              <thead className="bg-fg/[0.08] text-left">
+                <tr>
+                  {['Name', 'Email', 'Role', 'Status', 'Created', 'Last Login'].map((h) => <th key={h} className="px-4 py-3.5 font-semibold">{h}</th>)}
+                  <th className="px-4 py-3.5 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((a) => {
                   const acts = actionsFor(a, actor.id)
                   return (
                     <tr key={a.id} className="animate-fade-up transition-colors duration-150 hover:bg-fg/[0.04]">
@@ -253,19 +250,19 @@ export default function AccountsPage({ actor, onHome, openAccountId, onOpened, d
                       </td>
                     </tr>
                   )
-                })
-              )}
-              {!loading && rows.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="px-4 py-14 text-center text-muted-foreground">
-                    <p>{filtered ? 'No accounts match your search or filters.' : 'No accounts yet.'}</p>
-                    {filtered && <button type="button" onClick={resetFilters} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-14 text-center text-muted-foreground">
+                      <p>{filtered ? 'No accounts match your search or filters.' : 'No accounts yet.'}</p>
+                      {filtered && <button type="button" onClick={resetFilters} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </AdminTableRegion>
       </Card>
       {!loading && rows.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-edge px-4 py-4 text-[14px]">

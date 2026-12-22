@@ -17,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react"
 import Modal from "../../components/overlay/Modal"
+import BoneRegion from "../../components/ui/BoneRegion"
 import { Badge } from "../../components/ui/ui"
 import {
   evaluateApprovedEventCancellation,
@@ -641,9 +642,7 @@ export default function EventManager({
             restored={editor.restored}
             backLabel={label}
           />
-        ) : loading ? (
-          <LoadingState view={view} />
-        ) : loadError ? (
+        ) : loadError && !loading ? (
           <StateCard
             icon={CircleAlert}
             title="We couldn't open your pitches."
@@ -661,51 +660,69 @@ export default function EventManager({
               </button>
             }
           />
-        ) : view === "studio" ? (
-          <PitchesView
-            projects={projects}
-            open={open}
-            duplicate={duplicate}
-            remove={setDel}
-            onCancelApproved={openCancelModal}
-            canCancelApproved={(p) =>
-              Boolean(getPendingCancellationHandoff(user, p.id)) ||
-              !hasEventStarted(p.brief.start)
-            }
-            startNew={() => open(null, undefined, 0)}
-          />
-        ) : view === "concepts" ? (
-          <ConceptsView
-            projects={projects}
-            themeBoards={themeBoards}
-            startRegisteredTheme={(board) => open(null, themePitchBrief(board), 1)}
-            editTheme={openTheme}
-            removeTheme={setDeleteTheme}
-            open={open}
-            startNew={() => open(null, undefined, 1)}
-          />
-        ) : view === "creation" ? (
-          <CalendarView
-            projects={projects}
-            open={open}
-            viewPitches={viewPitches}
-            today={todayKey}
-            day={calDay}
-            setDay={setCalDay}
-            month={calMonth}
-            setMonth={setCalMonth}
-            activePopoverKey={calPopoverKey}
-            setActivePopoverKey={setCalPopoverKey}
-            selectedBlock={calSelectedBlock}
-            setSelectedBlock={setCalSelectedBlock}
-            activities={activities}
-            onCreateActivity={createActivity}
-            onUpdateActivity={updateActivity}
-            onUpdateActivityNote={updateActivityNote}
-            onDeleteActivity={deleteActivity}
-          />
         ) : (
-          <AssetsView projects={projects} />
+          <BoneRegion
+            name={
+              view === "studio"
+                ? "em-pitches-grid"
+                : view === "concepts"
+                  ? "em-concepts-grid"
+                  : view === "creation"
+                    ? "em-calendar-view"
+                    : "em-assets-grid"
+            }
+            loading={loading}
+            hasData={projects.length > 0 && !loadError}
+            statusLabel="Loading your studio…"
+            fallback={<LoadingState view={view} />}
+          >
+            {view === "studio" ? (
+              <PitchesView
+                projects={projects}
+                open={open}
+                duplicate={duplicate}
+                remove={setDel}
+                onCancelApproved={openCancelModal}
+                canCancelApproved={(p) =>
+                  Boolean(getPendingCancellationHandoff(user, p.id)) ||
+                  !hasEventStarted(p.brief.start)
+                }
+                startNew={() => open(null, undefined, 0)}
+              />
+            ) : view === "concepts" ? (
+              <ConceptsView
+                projects={projects}
+                themeBoards={themeBoards}
+                startRegisteredTheme={(board) => open(null, themePitchBrief(board), 1)}
+                editTheme={openTheme}
+                removeTheme={setDeleteTheme}
+                open={open}
+                startNew={() => open(null, undefined, 1)}
+              />
+            ) : view === "creation" ? (
+              <CalendarView
+                projects={projects}
+                open={open}
+                viewPitches={viewPitches}
+                today={todayKey}
+                day={calDay}
+                setDay={setCalDay}
+                month={calMonth}
+                setMonth={setCalMonth}
+                activePopoverKey={calPopoverKey}
+                setActivePopoverKey={setCalPopoverKey}
+                selectedBlock={calSelectedBlock}
+                setSelectedBlock={setCalSelectedBlock}
+                activities={activities}
+                onCreateActivity={createActivity}
+                onUpdateActivity={updateActivity}
+                onUpdateActivityNote={updateActivityNote}
+                onDeleteActivity={deleteActivity}
+              />
+            ) : (
+              <AssetsView projects={projects} />
+            )}
+          </BoneRegion>
         )}
       </div>
 

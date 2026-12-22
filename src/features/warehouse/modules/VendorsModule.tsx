@@ -4,6 +4,7 @@ import { fieldCls } from "../../../components/admin/AdminKit"
 import Modal from "../../../components/overlay/Modal"
 import Dropdown from "../../../components/ui/Dropdown"
 import RowMenu from "../../../components/ui/RowMenu"
+import BoneRegion from "../../../components/ui/BoneRegion"
 import {
   Badge,
   Button,
@@ -431,7 +432,7 @@ export default function VendorsModule({
           </div>
         </Card>
       ) : (
-        <>
+        <BoneRegion name="warehouse-vendors-list" loading={false} hasData={filtered.length > 0} statusLabel="Loading vendors…">
           {/* Desktop Table */}
           <Card className="hidden overflow-hidden bg-none md:block">
             <div className="overflow-x-auto">
@@ -557,7 +558,7 @@ export default function VendorsModule({
               </div>
             ))}
           </div>
-        </>
+        </BoneRegion>
       )}
 
       {/* Vendor Details Modal (Read-Only) */}

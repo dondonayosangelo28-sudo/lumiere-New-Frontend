@@ -183,7 +183,7 @@ export function DateRangePicker({
             setOpen(true)
           }
         }}
-        className="flex h-10 items-center gap-2 rounded-full border border-border px-4 text-[14px] font-medium text-foreground transition-colors hover:bg-elev"
+        className="flex h-10 items-center gap-2 rounded-full px-4 text-[14px] font-medium text-foreground transition-colors hover:bg-elev"
       >
         <CalIcon size={16} className="text-muted-foreground" /> {value.label} {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>

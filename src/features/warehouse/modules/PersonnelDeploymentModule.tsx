@@ -2333,7 +2333,15 @@ export default function PersonnelDeploymentModule({
                                     className="space-y-3 rounded-xl border border-line bg-elev/30 p-4"
                                   >
                                     <div className="flex flex-wrap items-start justify-between gap-2">
-                                      <div>
+                                      <div className="flex min-w-0 items-center gap-3">
+                                        {job.spec.referenceImages[0] && (
+                                          <img
+                                            src={job.spec.referenceImages[0]}
+                                            alt=""
+                                            className="size-9 shrink-0 rounded-lg border border-line object-cover"
+                                          />
+                                        )}
+                                        <div className="min-w-0">
                                         <p className="text-sm font-semibold text-foreground">
                                           {job.spec.name}
                                         </p>
@@ -2345,6 +2353,7 @@ export default function PersonnelDeploymentModule({
                                           , {draft.estHours || "0"}h per item,{" "}
                                           {calc?.totalHours ?? 0}h total
                                         </p>
+                                        </div>
                                       </div>
                                       <Badge tone="neutral">
                                         {isGroup
@@ -3101,12 +3110,12 @@ export default function PersonnelDeploymentModule({
                   {refJob.spec.referenceImages.map((imgUrl, idx) => (
                     <div
                       key={`${refJob.id}-ref-${idx}`}
-                      className="overflow-hidden rounded-xl border border-line bg-elev"
+                      className="overflow-hidden rounded-xl border border-line bg-elev only:col-span-full"
                     >
                       <img
                         src={imgUrl}
                         alt={`${refJob.spec.name} reference ${idx + 1}`}
-                        className="h-52 w-full object-cover"
+                        className={refJob.spec.referenceImages.length === 1 ? "max-h-[60dvh] w-full object-contain" : "h-52 w-full object-cover"}
                       />
                     </div>
                   ))}

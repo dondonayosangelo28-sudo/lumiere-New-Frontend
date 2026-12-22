@@ -3,7 +3,10 @@
  * They read the existing browser-storage prototype store and never create records.
  */
 import { liveSessions } from '../auth/session'
-import { ROLES, lockInfo, type Account, type AttemptResult, type AuditEvent, type DemoState, type LifecycleStatus, type LoginAttempt, type LoginLock, type Role } from '../auth/store'
+import { activePresenceRecords } from '../auth/presence'
+import { getEngagementAccountsForDay, getEngagementAccountsForMonth, hasEngagementMonthData } from '../auth/engagement'
+import { prototypeStorageLimits } from '../auth/prototypeStorageLimits'
+import { ROLES, lockInfo, securityPolicy, type Account, type AttemptResult, type AuditEvent, type DemoState, type LifecycleStatus, type LoginAttempt, type LoginLock, type Role, type Session } from '../auth/store'
 import { dayStart, dayEnd } from '../auth/manilaTime'
 
 const HOUR = 60 * 60_000
@@ -206,44 +209,98 @@ function manilaYearMonth(t: number) {
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() }
 }
 
+const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
+
+/**
+ * Computes Insights metrics for the Accounts and Trends tabs.
+ * Prototype limitation: Accounts presence and Trends engagement/retention history reflect
+ * activity recorded in the current browser only.
+ */
 export function insightsMetrics(state: Readonly<DemoState>, now: number) {
   const totalCreated = state.accounts.length
   const nonDeleted = nonDeletedAccounts(state.accounts)
+  const totalNonDeleted = nonDeleted.length
   const activeAccounts = nonDeleted.filter((a) => a.status === 'Active')
   const pendingAccounts = nonDeleted.filter((a) => a.status === 'Pending Activation')
-  const inactiveAccounts = nonDeleted.filter((a) => a.status === 'Inactive')
 
   const cur = manilaYearMonth(now)
-  const prev = cur.month === 0 ? { year: cur.year - 1, month: 11 } : { year: cur.year, month: cur.month - 1 }
-  const createdThisMonth = state.accounts.filter((a) => {
-    const p = manilaYearMonth(a.createdAt)
-    return p.year === cur.year && p.month === cur.month && a.createdAt <= now
-  }).length
-  const createdLastMonth = state.accounts.filter((a) => {
-    const p = manilaYearMonth(a.createdAt)
-    return p.year === prev.year && p.month === prev.month
-  }).length
+  const curMonthStart = Date.UTC(cur.year, cur.month, 1) - GMT8_OFFSET
+  const prev1 = cur.month === 0 ? { year: cur.year - 1, month: 11 } : { year: cur.year, month: cur.month - 1 }
+  const prev1Start = Date.UTC(prev1.year, prev1.month, 1) - GMT8_OFFSET
+  const prev1End = curMonthStart - 1
+  const prev2 = prev1.month === 0 ? { year: prev1.year - 1, month: 11 } : { year: prev1.year, month: prev1.month - 1 }
+  const prev2Start = Date.UTC(prev2.year, prev2.month, 1) - GMT8_OFFSET
+  const prev2End = prev1Start - 1
 
-  const userGrowth = createdLastMonth === 0 ? null : Math.round(((createdThisMonth - createdLastMonth) / createdLastMonth) * 100)
+  const countAccountsAt = (cutoff: number) =>
+    state.accounts.filter((a) => a.createdAt <= cutoff && (a.deletedAt === undefined || a.deletedAt > cutoff)).length
 
+  const prev2Total = countAccountsAt(prev2End)
+  const prev1Total = countAccountsAt(prev1End)
+  const userGrowthHasBaseline = prev2Total > 0
+  const userGrowth = userGrowthHasBaseline ? Math.round(((prev1Total - prev2Total) / prev2Total) * 100) : 0
+
+  const todayYmd = toManilaYmd(now)
   const todayStart = Math.floor((now + GMT8_OFFSET) / DAY) * DAY - GMT8_OFFSET
   const activeIds = new Set(activeAccounts.map((a) => a.id))
-  const signedInTodayIds = new Set<number>()
+  const engagedTodayIds = new Set<number>()
+  for (const id of getEngagementAccountsForDay(todayYmd)) {
+    if (activeIds.has(id)) engagedTodayIds.add(id)
+  }
+
+  const prev1Ym = `${prev1.year}-${String(prev1.month + 1).padStart(2, '0')}`
+  const prev2Ym = `${prev2.year}-${String(prev2.month + 1).padStart(2, '0')}`
+  const prev2Cohort = new Set<number>(getEngagementAccountsForMonth(prev2Ym))
+  const prev1Cohort = new Set<number>(getEngagementAccountsForMonth(prev1Ym))
+
   for (const att of state.loginAttempts) {
-    if (att.result === 'Success' && att.at >= todayStart && att.at <= now && att.accountId !== null && activeIds.has(att.accountId)) {
-      signedInTodayIds.add(att.accountId)
+    if (att.result !== 'Success' || att.accountId === null) continue
+    if (att.at >= todayStart && att.at <= now && activeIds.has(att.accountId)) {
+      engagedTodayIds.add(att.accountId)
+    }
+    if (att.at >= prev2Start && att.at <= prev2End) {
+      prev2Cohort.add(att.accountId)
+    } else if (att.at >= prev1Start && att.at <= prev1End) {
+      prev1Cohort.add(att.accountId)
     }
   }
-  const engagementRate = activeAccounts.length === 0 ? null : Math.round((signedInTodayIds.size / activeAccounts.length) * 100)
+  const engagementRate = activeAccounts.length === 0 ? 0 : clampPct((engagedTodayIds.size / activeAccounts.length) * 100)
 
-  const retention = totalCreated === 0 ? null : Math.round(((activeAccounts.length + pendingAccounts.length) / totalCreated) * 100)
-  const activeUsersPct = totalCreated === 0 ? null : Math.round((activeAccounts.length / totalCreated) * 100)
-  const pendingUsersPct = totalCreated === 0 ? null : Math.round((pendingAccounts.length / totalCreated) * 100)
-  const inactiveUsersPct = totalCreated === 0 ? null : Math.round((inactiveAccounts.length / totalCreated) * 100)
+  const loginCoverage = historyCoverage(state.loginAttempts, prototypeStorageLimits.loginAttempts, prev2Start)
+  const retentionHasBaseline = prev2Cohort.size > 0 && (!loginCoverage.incomplete || hasEngagementMonthData(prev2Ym))
+  let retainedCount = 0
+  if (retentionHasBaseline) {
+    for (const id of prev2Cohort) {
+      if (prev1Cohort.has(id)) retainedCount += 1
+    }
+  }
+  const retention = retentionHasBaseline ? clampPct((retainedCount / prev2Cohort.size) * 100) : 0
+
+  const liveSessionById = new Map<string, Session>()
+  for (const s of state.sessions) {
+    if (s.status === 'active' && now - s.lastActivityAt <= securityPolicy.sessionIdleTimeoutMs && activeIds.has(s.accountId)) {
+      liveSessionById.set(s.id, s)
+    }
+  }
+  const onlineIds = new Set<number>()
+  for (const rec of activePresenceRecords(now)) {
+    const session = liveSessionById.get(rec.sessionId)
+    if (session && session.accountId === rec.accountId) {
+      onlineIds.add(rec.accountId)
+    }
+  }
+
+  const activeCount = onlineIds.size
+  const pendingCount = pendingAccounts.length
+  const inactiveCount = totalNonDeleted - activeCount - pendingCount
+  const activeUsersPct = totalNonDeleted === 0 ? 0 : clampPct((activeCount / totalNonDeleted) * 100)
+  const pendingUsersPct = totalNonDeleted === 0 ? 0 : clampPct((pendingCount / totalNonDeleted) * 100)
+  const inactiveUsersPct = totalNonDeleted === 0 ? 0 : clampPct((inactiveCount / totalNonDeleted) * 100)
 
   return {
     totalCreated,
-    trends: { userGrowth, engagementRate, retention },
+    totalNonDeleted,
+    trends: { userGrowth, userGrowthHasBaseline, engagementRate, retention, retentionHasBaseline },
     account: { activeUsersPct, pendingUsersPct, inactiveUsersPct },
   }
 }

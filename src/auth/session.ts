@@ -6,6 +6,13 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { prototypeStorageLimits } from './prototypeStorageLimits'
 import {
+  PRESENCE_HEARTBEAT_MS,
+  recordTabPresence,
+  removeSessionPresence,
+  removeTabPresence,
+} from './presence'
+import { recordQualifyingEngagement } from './engagement'
+import {
   SYSTEM_ACTOR,
   UNAUTHENTICATED_ACTOR,
   accountName,
@@ -68,7 +75,7 @@ function readPointer(): string | null {
 function writePointer(id: string, persistence: Session['persistence']) {
   if (memoryPointer) clearPointer(memoryPointer)
   try {
-    ;(persistence === 'local' ? localStorage : sessionStorage).setItem(POINTER_KEY, id)
+    ; (persistence === 'local' ? localStorage : sessionStorage).setItem(POINTER_KEY, id)
   } catch {
     /* storage unavailable: session lasts for this page only */
   }
@@ -172,6 +179,7 @@ export async function signIn(input: { email: string; password: string; remember:
       recordLoginAttempt(d, { correlationId: operationId, email, accountId: account.id, role: account.role, result: 'Success' })
       recordAudit(d, { operationId, correlationId: operationId, actor: { account, role: account.role }, action: 'Login succeeded', target: accountTarget(account), description: `${accountName(account)} signed in${input.remember ? ' with Remember me' : ''}.` })
       writePointer(session.id, session.persistence)
+      recordQualifyingEngagement(account.id, now)
       return { ok: true, account: { ...account, lastLoginAt: now } }
     })
   } finally {
@@ -225,6 +233,8 @@ export function signOut() {
       if (ended.length && a) recordAudit(d, { actor: { account: a, role: s.role }, action: 'Logout', target: accountTarget(a), description: `${accountName(a)} signed out.` })
     })
   }
+  if (s) removeSessionPresence(s.id)
+  else removeTabPresence()
   const held = s?.id ?? pointer()
   if (held) clearPointer(held)
 }
@@ -299,14 +309,76 @@ export function useSession(onForcedSignOut: (message: string) => void) {
     }
   }, [held, onForcedSignOut])
 
+  const session = account ? currentSession() : null
+  const activeSessionId = account && session && isSessionLive(session) ? session.id : null
+
+  useEffect(() => {
+    if (!account || !activeSessionId) {
+      removeTabPresence()
+      return
+    }
+    const beat = () => {
+      const now = Date.now()
+      const s = currentSession()
+      if (!s || s.id !== activeSessionId || !isSessionLive(s, now)) {
+        removeTabPresence()
+        return
+      }
+      recordTabPresence(account.id, activeSessionId, now)
+    }
+    beat()
+    const heartbeat = window.setInterval(beat, PRESENCE_HEARTBEAT_MS)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') beat()
+    }
+    const onPageHide = () => removeTabPresence()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('beforeunload', onPageHide)
+    return () => {
+      window.clearInterval(heartbeat)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('beforeunload', onPageHide)
+      removeTabPresence()
+    }
+  }, [account?.id, activeSessionId])
+
+  useEffect(() => {
+    if (!account || !activeSessionId) return
+    const recordUse = () => {
+      const now = Date.now()
+      const s = currentSession()
+      if (!s || s.id !== activeSessionId || !isSessionLive(s, now)) return
+      recordQualifyingEngagement(account.id, now)
+    }
+    recordUse()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') recordUse()
+    }
+    const actionEvents = ['pointerdown', 'keydown'] as const
+    actionEvents.forEach((e) => window.addEventListener(e, recordUse, { passive: true }))
+    window.addEventListener('focus', recordUse)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      actionEvents.forEach((e) => window.removeEventListener(e, recordUse))
+      window.removeEventListener('focus', recordUse)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [account?.id, activeSessionId])
+
   return account
 }
 
 /** Drops the browser's session reference without touching shared account data (used by demo reset). */
-export const forgetBrowserSession = clearPointer
+export const forgetBrowserSession = (onlyId?: string) => {
+  removeTabPresence()
+  clearPointer(onlyId)
+}
 
 /** Ends this browser's session reference for a demo reset and returns the login-screen explanation. */
 export function signOutForDemoReset(): string {
+  removeTabPresence()
   clearPointer()
   return endNotices.demo_reset
 }

@@ -1,20 +1,28 @@
+import { Suspense, lazy } from 'react'
 import StatCards from '../../components/dashboard/StatCards'
 import { Home, LockKeyhole, Wrench } from 'lucide-react'
 import { Card, PageHeader, cx } from '../../components/ui/ui'
+import BoneRegion from '../../components/ui/BoneRegion'
 import type { Route } from '../../navigation'
 import { moduleForRoute, roleModules, type RoleModule } from '../../auth/roleConfig'
 import { accountName, type Account } from '../../auth/store'
 import type { RecentProjectsData } from './OverviewExtras'
 import { Hero } from './Overview'
-import { StudioDashboard } from '../../features/event-manager/EventManager'
-import WarehouseDashboard from '../../features/warehouse/WarehouseDashboard'
-import WarehouseModulePage from '../../features/warehouse/WarehouseModules'
-import GroundCrewModulePage, { GroundCrewDashboardSummary } from '../../features/ground-crew/GroundCrewModules'
 import {
   setOperationsNavigationContext,
   setWarehouseSelectedEventId,
   type OperationsNavigationContext,
 } from '../../operations/store'
+
+const StudioDashboard = lazy(() =>
+  import('../../features/event-manager/EventManager').then((m) => ({ default: m.StudioDashboard })),
+)
+const WarehouseDashboard = lazy(() => import('../../features/warehouse/WarehouseDashboard'))
+const WarehouseModulePage = lazy(() => import('../../features/warehouse/WarehouseModules'))
+const GroundCrewDashboardSummary = lazy(() =>
+  import('../../features/ground-crew/GroundCrewModules').then((m) => ({ default: m.GroundCrewDashboardSummary })),
+)
+const GroundCrewModulePage = lazy(() => import('../../features/ground-crew/GroundCrewModules'))
 
 const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening')
 
@@ -46,28 +54,38 @@ function handleOperationsNavigate(
 export function RoleDashboard({ account, go, onLogout }: { account: Account; go: (r: Route) => void; projectData: RecentProjectsData; onLogout?: () => void }) {
   const modules = roleModules[account.role]
   // The Event Manager dashboard is the studio's own landing page.
-  if (account.role === 'Event Manager') return <StudioDashboard user={{ name: accountName(account), email: account.email }} go={go} />
+  if (account.role === 'Event Manager') {
+    return (
+      <Suspense fallback={<BoneRegion name="route-event-manager-dashboard" loading statusLabel="Loading studio dashboard…" />}>
+        <StudioDashboard user={{ name: accountName(account), email: account.email }} go={go} />
+      </Suspense>
+    )
+  }
 
   // Dedicated Warehouse Operations Manager dashboard branch
   if (account.role === 'Warehouse Operations Manager') {
     return (
-      <WarehouseDashboard
-        onNavigate={(route, contextOrEventId) =>
-          handleOperationsNavigate(go, route, contextOrEventId)
-        }
-      />
+      <Suspense fallback={<BoneRegion name="route-warehouse-dashboard" loading statusLabel="Loading warehouse dashboard…" />}>
+        <WarehouseDashboard
+          onNavigate={(route, contextOrEventId) =>
+            handleOperationsNavigate(go, route, contextOrEventId)
+          }
+        />
+      </Suspense>
     )
   }
 
   const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
   if (account.role === 'Ground Crew') {
     return (
-      <GroundCrewDashboardSummary
-        account={account}
-        actor={actor}
-        onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
-        onLogout={onLogout}
-      />
+      <Suspense fallback={<BoneRegion name="route-ground-crew-home" loading statusLabel="Loading ground crew home…" />}>
+        <GroundCrewDashboardSummary
+          account={account}
+          actor={actor}
+          onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
+          onLogout={onLogout}
+        />
+      </Suspense>
     )
   }
   return (
@@ -119,24 +137,28 @@ export function RoleModulePage({ account, route, go, onLogout }: { account: Acco
   const actor = { accountId: String(account.id), name: accountName(account), email: account.email, role: account.role }
   if (account.role === 'Warehouse Operations Manager') {
     return (
-      <WarehouseModulePage
-        moduleKey={m.key}
-        rawRoute={route}
-        actor={actor}
-        onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
-      />
+      <Suspense fallback={<BoneRegion name="route-warehouse-module" loading statusLabel={`Loading ${m.label}…`} />}>
+        <WarehouseModulePage
+          moduleKey={m.key}
+          rawRoute={route}
+          actor={actor}
+          onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
+        />
+      </Suspense>
     )
   }
   if (account.role === 'Ground Crew') {
     return (
-      <GroundCrewModulePage
-        moduleKey={m.key}
-        rawRoute={route}
-        account={account}
-        actor={actor}
-        onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
-        onLogout={onLogout}
-      />
+      <Suspense fallback={<BoneRegion name="route-ground-crew-module" loading statusLabel={`Loading ${m.label}…`} />}>
+        <GroundCrewModulePage
+          moduleKey={m.key}
+          rawRoute={route}
+          account={account}
+          actor={actor}
+          onNavigate={(r, ctx) => handleOperationsNavigate(go, r, ctx)}
+          onLogout={onLogout}
+        />
+      </Suspense>
     )
   }
   return <ModulePlaceholder module={m} go={go} />

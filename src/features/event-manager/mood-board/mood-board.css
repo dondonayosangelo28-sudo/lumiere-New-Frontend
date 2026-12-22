@@ -813,6 +813,10 @@
 }
 
 .mb-page[data-current] .mb-paper.em-moodboard {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--fg) 12%, transparent);
+}
+
+.dark .mb-page[data-current] .mb-paper.em-moodboard {
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--fg) 35%, transparent);
 }
 

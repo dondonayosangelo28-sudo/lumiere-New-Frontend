@@ -6,6 +6,7 @@ import {
   Presentation,
 } from "lucide-react"
 import PageHead, { StateCard } from "./PageHead"
+import BoneRegion from "../../components/ui/BoneRegion"
 import { CreatePitchFromThemeModal, ThemeCard } from "./ConceptsView"
 import HeroSlideshow from "./HeroSlideshow"
 import type { Route } from "../../navigation"
@@ -204,67 +205,74 @@ export function StudioDashboard({
               Saved pitches in this browser could not be read.
             </p>
           )}
-          {!projects ? (
-            <div role="status" className="space-y-3">
-              <span className="sr-only">Loading pitches…</span>
-              {[0, 1, 2].map((i) => (
-                <span key={i} className="em-skeleton block h-14" aria-hidden />
-              ))}
-            </div>
-          ) : recent.length === 0 ? (
-            <StateCard
-              compact
-              icon={Presentation}
-              title="Your next chapter is waiting."
-              copy="Capture a client's brief and shape it into a pitch worth presenting."
-              action={
-                <button
-                  type="button"
-                  className="em-btn em-btn--primary"
-                  onClick={newPitch}
-                >
-                  <Plus size={15} strokeWidth={1.75} aria-hidden /> Create your
-                  first pitch
-                </button>
-              }
-            />
-          ) : (
-            <ul className="em-rows" aria-labelledby="em-drawing-board">
-              {recent.map((p) => (
-                <li key={p.id}>
+          <BoneRegion
+            name="em-dashboard-recent"
+            loading={!projects}
+            hasData={projects !== null}
+            statusLabel="Loading pitches…"
+            fallback={
+              <div className="space-y-3" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <span key={i} className="em-skeleton block h-14" />
+                ))}
+              </div>
+            }
+          >
+            {recent.length === 0 ? (
+              <StateCard
+                compact
+                icon={Presentation}
+                title="Your next chapter is waiting."
+                copy="Capture a client's brief and shape it into a pitch worth presenting."
+                action={
                   <button
                     type="button"
-                    className="em-row"
-                    data-pitch-id={p.id}
-                    onClick={() => toPitches({ kind: "open", id: p.id })}
+                    className="em-btn em-btn--primary"
+                    onClick={newPitch}
                   >
-                    <Visual
-                      src={pitchCover(p.brief)}
-                      fallbackSrc={FALLBACK_COVER}
-                      label={coverAlt(p.brief)}
-                      className="em-row-thumb"
-                    />
-                    <span className="min-w-0">
-                      <span className="em-row-title">
-                        {p.brief.title || "Untitled pitch"}
-                      </span>
-                      <span className="em-row-meta">
-                        {p.brief.client || "No client yet"} ·{" "}
-                        {displayDate(p.brief.start)}
-                      </span>
-                    </span>
-                    <StatusBadge status={p.status} />
-                    <ArrowRight
-                      size={16}
-                      strokeWidth={1.5}
-                      className="em-row-arrow"
-                      aria-hidden
-                    />
+                    <Plus size={15} strokeWidth={1.75} aria-hidden /> Create your
+                    first pitch
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
+                }
+              />
+            ) : (
+              <ul className="em-rows" aria-labelledby="em-drawing-board">
+                {recent.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      className="em-row"
+                      data-pitch-id={p.id}
+                      onClick={() => toPitches({ kind: "open", id: p.id })}
+                    >
+                      <Visual
+                        src={pitchCover(p.brief)}
+                        fallbackSrc={FALLBACK_COVER}
+                        label={coverAlt(p.brief)}
+                        className="em-row-thumb"
+                      />
+                      <span className="min-w-0">
+                        <span className="em-row-title">
+                          {p.brief.title || "Untitled pitch"}
+                        </span>
+                        <span className="em-row-meta">
+                          {p.brief.client || "No client yet"} ·{" "}
+                          {displayDate(p.brief.start)}
+                        </span>
+                      </span>
+                      <StatusBadge status={p.status} />
+                      <ArrowRight
+                        size={16}
+                        strokeWidth={1.5}
+                        className="em-row-arrow"
+                        aria-hidden
+                      />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </BoneRegion>
         </section>
 
         <section
@@ -279,50 +287,56 @@ export function StudioDashboard({
               </h2>
             </div>
           </div>
-          {!projects ? (
-            <span className="em-skeleton block h-14" aria-hidden />
-          ) : presenting.length === 0 ? (
-            <StateCard
-              compact
-              icon={Presentation}
-              title="Nothing is ready to present."
-              copy="Mark a pitch as For presentation once the board and asset plan are set."
-            />
-          ) : (
-            <ul className="em-rows" aria-labelledby="em-for-presentation">
-              {presenting.map((p) => (
-                <li key={p.id}>
-                  <button
-                    type="button"
-                    className="em-row"
-                    onClick={() => toPitches({ kind: "open", id: p.id })}
-                  >
-                    <Visual
-                      src={pitchCover(p.brief)}
-                      fallbackSrc={FALLBACK_COVER}
-                      label={coverAlt(p.brief)}
-                      className="em-row-thumb"
-                    />
-                    <span className="min-w-0">
-                      <span className="em-row-title">
-                        {p.brief.title || "Untitled pitch"}
+          <BoneRegion
+            name="em-dashboard-presenting"
+            loading={!projects}
+            hasData={projects !== null}
+            statusLabel="Loading presentation-ready pitches…"
+            fallback={<span className="em-skeleton block h-14" aria-hidden="true" />}
+          >
+            {presenting.length === 0 ? (
+              <StateCard
+                compact
+                icon={Presentation}
+                title="Nothing is ready to present."
+                copy="Mark a pitch as For presentation once the board and asset plan are set."
+              />
+            ) : (
+              <ul className="em-rows" aria-labelledby="em-for-presentation">
+                {presenting.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      className="em-row"
+                      onClick={() => toPitches({ kind: "open", id: p.id })}
+                    >
+                      <Visual
+                        src={pitchCover(p.brief)}
+                        fallbackSrc={FALLBACK_COVER}
+                        label={coverAlt(p.brief)}
+                        className="em-row-thumb"
+                      />
+                      <span className="min-w-0">
+                        <span className="em-row-title">
+                          {p.brief.title || "Untitled pitch"}
+                        </span>
+                        <span className="em-row-meta">
+                          {p.brief.client || "No client yet"} ·{" "}
+                          {displayDate(p.brief.start)}
+                        </span>
                       </span>
-                      <span className="em-row-meta">
-                        {p.brief.client || "No client yet"} ·{" "}
-                        {displayDate(p.brief.start)}
-                      </span>
-                    </span>
-                    <ArrowRight
-                      size={16}
-                      strokeWidth={1.5}
-                      className="em-row-arrow"
-                      aria-hidden
-                    />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+                      <ArrowRight
+                        size={16}
+                        strokeWidth={1.5}
+                        className="em-row-arrow"
+                        aria-hidden
+                      />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </BoneRegion>
         </section>
       </div>
       <CreatePitchFromThemeModal

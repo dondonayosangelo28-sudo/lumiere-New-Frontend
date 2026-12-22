@@ -14,6 +14,7 @@ import ConfirmAction from '../../components/admin/AccountConfirm'
 import { AccessDenied } from '../dashboard/RoleViews'
 import type { Route } from '../../navigation'
 import {
+  AdminTableRegion,
   DateField, EmptyRow, Pager, ResetFiltersButton, SearchField, SelectField, SkeletonRows, TIMEZONE, dayEnd, dayStart, fmtFull, fmtTime, ghostBtn, resultTone, useDebounced, useNow, type Flash,
 } from '../../components/admin/AdminKit'
 import { accountsVersion, authService, subscribeAccounts } from '../../auth/mockAuthService'
@@ -67,13 +68,8 @@ function SecurityBody({ account, go, onLogout, initialTab = 'activity', initialF
   }, [initialTab])
   const setFlash = useNotify()
   const [viewingId, setViewingId] = useState<number | null>(null)
-  const [loading, setLoading] = useState(true)
+  const loading = false
   const st = getState()
-
-  useEffect(() => {
-    const t = setTimeout(() => setLoading(false), 400)
-    return () => clearTimeout(t)
-  }, [])
   // Sessions that went idle are ended through the shared session logic, not just hidden.
   useEffect(() => {
     expireStaleSessions()
@@ -130,13 +126,13 @@ function SecurityBody({ account, go, onLogout, initialTab = 'activity', initialF
 
       <div>
         <section id="sec-panel-activity" role="tabpanel" aria-labelledby="sec-tab-activity" hidden={tab !== 'activity'}>
-          <LoginActivity attempts={st.loginAttempts} loading={loading} now={now} initialFailedLast24h={initialFailedLast24h} />
+          {tab === 'activity' && <LoginActivity attempts={st.loginAttempts} loading={loading} now={now} initialFailedLast24h={initialFailedLast24h} />}
         </section>
         <section id="sec-panel-locked" role="tabpanel" aria-labelledby="sec-tab-locked" hidden={tab !== 'locked'}>
-          <LockedAccounts rows={locked} now={now} loading={loading} onView={setViewingId} onDone={(text) => setFlash({ tone: 'success', text })} />
+          {tab === 'locked' && <LockedAccounts rows={locked} now={now} loading={loading} onView={setViewingId} onDone={(text) => setFlash({ tone: 'success', text })} />}
         </section>
         <section id="sec-panel-sessions" role="tabpanel" aria-labelledby="sec-tab-sessions" hidden={tab !== 'sessions'}>
-          <ActiveSessions sessions={sessions} loading={loading} onLogout={onLogout} setFlash={setFlash} />
+          {tab === 'sessions' && <ActiveSessions sessions={sessions} loading={loading} onLogout={onLogout} setFlash={setFlash} />}
         </section>
       </div>
       <DetailsDrawer
@@ -240,63 +236,73 @@ function LoginActivity({ attempts, loading, now, initialFailedLast24h }: { attem
         )}
       </Card>
       <Card className="mt-4 overflow-hidden bg-none">
-        <div className={scrollWrap}>
-          <table className="w-full min-w-[820px] text-[14px]">
-            <caption className="sr-only">Login activity, newest first</caption>
-            <thead className="bg-fg/[0.08] text-left">
-              <tr>
-                <th scope="col" className={th}>Date and Time ({TIMEZONE || 'local'})</th>
-                <th scope="col" className={th}>Account / Email</th>
-                <th scope="col" className={th}>Role</th>
-                <th scope="col" className={th}>Result</th>
-                <th scope="col" className={th}>Reason</th>
-                <th scope="col" className="w-12 px-4 py-2 text-right font-semibold">
-                  <Menu.Root
-                    modal={false}
-                    open={menuOpen}
-                    onOpenChange={(next) => {
-                      if (!loading && rows.length > 0) setMenuOpen(next)
-                      else if (!next) setMenuOpen(false)
-                    }}
-                  >
-                    <Menu.Trigger
-                      type="button"
-                      aria-label="Login activity actions"
-                      disabled={loading || rows.length === 0}
-                      className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-fg/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:cursor-default disabled:opacity-40"
+        <AdminTableRegion
+          name="admin-security-login-table"
+          loading={loading}
+          hasData={shown.length > 0}
+          statusLabel="Loading login activity…"
+          fallback={
+            <div className={scrollWrap}>
+              <table className="w-full min-w-[820px] text-[14px]">
+                <tbody><SkeletonRows cols={6} /></tbody>
+              </table>
+            </div>
+          }
+        >
+          <div className={scrollWrap}>
+            <table className="w-full min-w-[820px] text-[14px]">
+              <caption className="sr-only">Login activity, newest first</caption>
+              <thead className="bg-fg/[0.08] text-left">
+                <tr>
+                  <th scope="col" className={th}>Date and Time ({TIMEZONE || 'local'})</th>
+                  <th scope="col" className={th}>Account / Email</th>
+                  <th scope="col" className={th}>Role</th>
+                  <th scope="col" className={th}>Result</th>
+                  <th scope="col" className={th}>Reason</th>
+                  <th scope="col" className="w-12 px-4 py-2 text-right font-semibold">
+                    <Menu.Root
+                      modal={false}
+                      open={menuOpen}
+                      onOpenChange={(next) => {
+                        if (!loading && rows.length > 0) setMenuOpen(next)
+                        else if (!next) setMenuOpen(false)
+                      }}
                     >
-                      <MoreVertical size={16} aria-hidden />
-                    </Menu.Trigger>
-                    <Menu.Portal container={portalContainer}>
-                      <Menu.Positioner
-                        sideOffset={8}
-                        align="end"
-                        collisionPadding={8}
-                        className="pointer-events-auto z-[100] max-w-[calc(100vw-16px)]"
+                      <Menu.Trigger
+                        type="button"
+                        aria-label="Login activity actions"
+                        disabled={loading || rows.length === 0}
+                        className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-fg/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:cursor-default disabled:opacity-40"
                       >
-                        <Menu.Popup className="w-52 overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl outline-none animate-pop">
-                          <Menu.Item
-                            onClick={exportCsv}
-                            className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
-                          >
-                            <FileSpreadsheet size={18} className="shrink-0 text-blue-400" aria-hidden />
-                            <span>
-                              <span className="block text-[14px] font-semibold">Export as CSV</span>
-                              <span className="block text-[12px] text-muted-foreground">Download CSV</span>
-                            </span>
-                          </Menu.Item>
-                        </Menu.Popup>
-                      </Menu.Positioner>
-                    </Menu.Portal>
-                  </Menu.Root>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <SkeletonRows cols={6} />
-              ) : (
-                shown.map((a) => {
+                        <MoreVertical size={16} aria-hidden />
+                      </Menu.Trigger>
+                      <Menu.Portal container={portalContainer}>
+                        <Menu.Positioner
+                          sideOffset={8}
+                          align="end"
+                          collisionPadding={8}
+                          className="pointer-events-auto z-[100] max-w-[calc(100vw-16px)]"
+                        >
+                          <Menu.Popup className="w-52 overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl outline-none animate-pop">
+                            <Menu.Item
+                              onClick={exportCsv}
+                              className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none transition-colors hover:bg-elev data-highlighted:bg-elev focus-visible:bg-elev"
+                            >
+                              <FileSpreadsheet size={18} className="shrink-0 text-blue-400" aria-hidden />
+                              <span>
+                                <span className="block text-[14px] font-semibold">Export as CSV</span>
+                                <span className="block text-[12px] text-muted-foreground">Download CSV</span>
+                              </span>
+                            </Menu.Item>
+                          </Menu.Popup>
+                        </Menu.Positioner>
+                      </Menu.Portal>
+                    </Menu.Root>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((a) => {
                   const acct = a.accountId !== null ? accounts.find((x) => x.id === a.accountId) : undefined
                   return (
                     <tr key={a.id} className="transition-colors duration-150 hover:bg-fg/[0.04]">
@@ -311,17 +317,17 @@ function LoginActivity({ attempts, loading, now, initialFailedLast24h }: { attem
                       <td className="w-12 px-4 py-3.5" />
                     </tr>
                   )
-                })
-              )}
-              {!loading && rows.length === 0 && (
-                <EmptyRow cols={6}>
-                  <p>{filtered ? 'No login activity matches your search or filters.' : 'No login activity has been recorded yet.'}</p>
-                  {filtered && <button type="button" onClick={reset} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
-                </EmptyRow>
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+                {rows.length === 0 && (
+                  <EmptyRow cols={6}>
+                    <p>{filtered ? 'No login activity matches your search or filters.' : 'No login activity has been recorded yet.'}</p>
+                    {filtered && <button type="button" onClick={reset} className="mt-3 rounded-full border border-edge px-3 py-1.5 text-[13px] font-semibold text-foreground hover:bg-fg/[0.08]">Reset Filters</button>}
+                  </EmptyRow>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </AdminTableRegion>
         {!loading && <Pager page={safePage} pages={pages} total={rows.length} per={PER} noun="attempts" onPage={setPage} />}
       </Card>
     </>
@@ -337,23 +343,33 @@ function LockedAccounts({ rows, now, loading, onView, onDone }: { rows: { lock: 
     <>
       <p className="mb-3 text-[13px] text-muted-foreground">An account locks for {P.lockDurationMs / 60_000} minutes after {P.loginAttemptLimit} consecutive incorrect passwords. Locks that expire on their own disappear from this list.</p>
       <Card className="overflow-hidden bg-none">
-        <div className={scrollWrap}>
-          <table className="w-full min-w-[820px] text-[14px]">
-            <caption className="sr-only">Temporarily locked accounts</caption>
-            <thead className="bg-fg/[0.08] text-left">
-              <tr>
-                <th scope="col" className={th}>Account</th>
-                <th scope="col" className={th}>Role</th>
-                <th scope="col" className={th}>Failed Attempts</th>
-                <th scope="col" className={th}>Locked Until ({TIMEZONE || 'local'})</th>
-                <th scope="col" className={cx(th, 'text-right')}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <SkeletonRows cols={5} />
-              ) : (
-                rows.map(({ lock, acct }) => {
+        <AdminTableRegion
+          name="admin-security-locked-table"
+          loading={loading}
+          hasData={rows.length > 0}
+          statusLabel="Loading locked accounts…"
+          fallback={
+            <div className={scrollWrap}>
+              <table className="w-full min-w-[820px] text-[14px]">
+                <tbody><SkeletonRows cols={5} /></tbody>
+              </table>
+            </div>
+          }
+        >
+          <div className={scrollWrap}>
+            <table className="w-full min-w-[820px] text-[14px]">
+              <caption className="sr-only">Temporarily locked accounts</caption>
+              <thead className="bg-fg/[0.08] text-left">
+                <tr>
+                  <th scope="col" className={th}>Account</th>
+                  <th scope="col" className={th}>Role</th>
+                  <th scope="col" className={th}>Failed Attempts</th>
+                  <th scope="col" className={th}>Locked Until ({TIMEZONE || 'local'})</th>
+                  <th scope="col" className={cx(th, 'text-right')}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ lock, acct }) => {
                   const mins = Math.max(1, Math.ceil((lock.lockedUntil! - now) / 60_000))
                   return (
                     <tr key={acct.id} className="animate-fade-up transition-colors hover:bg-fg/[0.04]">
@@ -369,12 +385,12 @@ function LockedAccounts({ rows, now, loading, onView, onDone }: { rows: { lock: 
                       </td>
                     </tr>
                   )
-                })
-              )}
-              {!loading && rows.length === 0 && <EmptyRow cols={5}>No accounts are temporarily locked.</EmptyRow>}
-            </tbody>
-          </table>
-        </div>
+                })}
+                {rows.length === 0 && <EmptyRow cols={5}>No accounts are temporarily locked.</EmptyRow>}
+              </tbody>
+            </table>
+          </div>
+        </AdminTableRegion>
       </Card>
       <ConfirmAction
         key={unlockId ?? 'none'}
@@ -400,24 +416,34 @@ function ActiveSessions({ sessions, loading, onLogout, setFlash }: { sessions: S
     <>
       <p className="mb-3 text-[13px] text-muted-foreground">Sessions end after {P.sessionIdleTimeoutMs / 60_000} minutes without activity. Device labels come from the browser's own description; no IP addresses or locations are recorded.</p>
       <Card className="overflow-hidden bg-none">
-        <div className={scrollWrap}>
-          <table className="w-full min-w-[960px] text-[14px]">
-            <caption className="sr-only">Active sessions</caption>
-            <thead className="bg-fg/[0.08] text-left">
-              <tr>
-                <th scope="col" className={th}>Account</th>
-                <th scope="col" className={th}>Role</th>
-                <th scope="col" className={th}>Device / Browser</th>
-                <th scope="col" className={th}>Session Start ({TIMEZONE || 'local'})</th>
-                <th scope="col" className={th}>Last Activity</th>
-                <th scope="col" className={cx(th, 'text-right')}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <SkeletonRows cols={6} />
-              ) : (
-                sessions.map((s) => {
+        <AdminTableRegion
+          name="admin-security-sessions-table"
+          loading={loading}
+          hasData={sessions.length > 0}
+          statusLabel="Loading active sessions…"
+          fallback={
+            <div className={scrollWrap}>
+              <table className="w-full min-w-[960px] text-[14px]">
+                <tbody><SkeletonRows cols={6} /></tbody>
+              </table>
+            </div>
+          }
+        >
+          <div className={scrollWrap}>
+            <table className="w-full min-w-[960px] text-[14px]">
+              <caption className="sr-only">Active sessions</caption>
+              <thead className="bg-fg/[0.08] text-left">
+                <tr>
+                  <th scope="col" className={th}>Account</th>
+                  <th scope="col" className={th}>Role</th>
+                  <th scope="col" className={th}>Device / Browser</th>
+                  <th scope="col" className={th}>Session Start ({TIMEZONE || 'local'})</th>
+                  <th scope="col" className={th}>Last Activity</th>
+                  <th scope="col" className={cx(th, 'text-right')}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessions.map((s) => {
                   const a = accounts.find((x) => x.id === s.accountId)!
                   const isCurrent = s.id === currentId
                   return (
@@ -441,12 +467,12 @@ function ActiveSessions({ sessions, loading, onLogout, setFlash }: { sessions: S
                       </td>
                     </tr>
                   )
-                })
-              )}
-              {!loading && sessions.length === 0 && <EmptyRow cols={6}>No active sessions.</EmptyRow>}
-            </tbody>
-          </table>
-        </div>
+                })}
+                {sessions.length === 0 && <EmptyRow cols={6}>No active sessions.</EmptyRow>}
+              </tbody>
+            </table>
+          </div>
+        </AdminTableRegion>
       </Card>
       <EndSessionDialog
         key={endingId ?? 'none'}

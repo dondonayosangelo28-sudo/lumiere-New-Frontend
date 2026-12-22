@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { currentAccount } from '../../auth/session'
 import { getState, subscribe as subscribeAuth } from '../../auth/store'
 import { accountsVersion, subscribeAccounts } from '../../auth/mockAuthService'
+import { presenceRevision, subscribePresence } from '../../auth/presence'
+import { engagementRevision, subscribeEngagement } from '../../auth/engagement'
 import { useNow } from '../../components/admin/AdminKit'
 import { insightsMetrics } from '../../dashboard/dashboardMetrics'
 import { useNotify } from '../../components/ui/Notifications'
@@ -21,9 +23,9 @@ import {
   X,
   Cloud,
   Sun,
-  Loader2,
 } from 'lucide-react'
 import { Card, PageHeader, Segmented, cx } from '../../components/ui/ui'
+import BoneRegion from '../../components/ui/BoneRegion'
 import { initialTasks } from '../../data'
 import { DateRangePicker, ExportMenu, defaultThisMonthRange, type DashboardDateRange } from './OverviewExtras'
 import { AdminSummaryCards, AuditActivity, SignInActivity, UsersByRole } from './AdminDashboardCards'
@@ -44,25 +46,49 @@ const GRAY = '#9ca3af'
 type InsightMetric = {
   label: string
   sub: string
-  value: number | null
+  value: number
+  available?: boolean
   color: string
   icon: typeof Target
 }
 
-const clampScore = (value: number) => Math.max(0, Math.min(100, value))
-const metricScore = (metric: InsightMetric) =>
-  metric.value === null || !Number.isFinite(metric.value) ? 0 : clampScore(metric.value)
+function formatInsightMetric(metric: Pick<InsightMetric, 'value' | 'available'>): { text: string; ringPct: number } {
+  if (metric.available === false || !Number.isFinite(metric.value) || metric.value === 0) {
+    return { text: '0%', ringPct: 0 }
+  }
+  if (metric.value < 0) {
+    const magnitude = Math.abs(metric.value)
+    return { text: `Down ${magnitude}%`, ringPct: Math.min(100, magnitude) }
+  }
+  return { text: `${metric.value}%`, ringPct: Math.min(100, metric.value) }
+}
 
 function Insights() {
   useSyncExternalStore(subscribeAccounts, accountsVersion)
-  const now = useNow(30_000)
+  useSyncExternalStore(subscribePresence, presenceRevision)
+  useSyncExternalStore(subscribeEngagement, engagementRevision)
+  const now = useNow(5_000)
   const [tab, setTab] = useState<'account' | 'trends'>('account')
   const metrics = insightsMetrics(getState(), now)
 
   const trendsSet: InsightMetric[] = [
-    { label: 'User Growth', sub: 'Month-over-month increase', value: metrics.trends.userGrowth, color: GREEN, icon: TrendingUp },
+    {
+      label: 'User Growth',
+      sub: 'Month-over-month change',
+      value: metrics.trends.userGrowth,
+      available: metrics.trends.userGrowthHasBaseline,
+      color: GREEN,
+      icon: TrendingUp,
+    },
     { label: 'Engagement Rate', sub: 'Daily active users', value: metrics.trends.engagementRate, color: BLUE, icon: Users },
-    { label: 'Retention', sub: 'Active or pending share', value: metrics.trends.retention, color: GRAY, icon: Target },
+    {
+      label: 'Retention',
+      sub: 'User retention rate',
+      value: metrics.trends.retention,
+      available: metrics.trends.retentionHasBaseline,
+      color: GRAY,
+      icon: Target,
+    },
   ]
   const accountSet: InsightMetric[] = [
     { label: 'Active Users', sub: 'Active accounts share', value: metrics.account.activeUsersPct, color: GREEN, icon: Users },
@@ -70,8 +96,7 @@ function Insights() {
     { label: 'Inactive Users', sub: 'Inactive accounts share', value: metrics.account.inactiveUsersPct, color: GRAY, icon: Activity },
   ]
   const set = tab === 'account' ? accountSet : trendsSet
-  const centerValue = tab === 'account' ? metrics.account.activeUsersPct : metrics.trends.userGrowth
-  const centerText = centerValue === null ? 'N/A' : `${centerValue}%`
+  const { text: centerText } = formatInsightMetric(set[0])
   return (
     <Card className="p-5">
       <h3 className="text-[16px] font-semibold text-foreground">Insights</h3>
@@ -92,8 +117,8 @@ function Insights() {
               {set.map((r, i) => {
                 const rad = 52 - i * 11
                 const c = 2 * Math.PI * rad
-                const fill = metricScore(r)
-                const length = c * (fill / 100)
+                const { ringPct } = formatInsightMetric(r)
+                const length = c * (ringPct / 100)
                 const offset = c - length
                 return (
                   <g key={r.label}>
@@ -153,10 +178,10 @@ function Insights() {
                   </span>
                 </span>
                 <span
-                  className="w-16 shrink-0 self-center whitespace-nowrap text-right text-[14px] font-bold tabular-nums text-foreground"
+                  className="min-w-[4.75rem] shrink-0 self-center whitespace-nowrap text-right text-[14px] font-bold tabular-nums text-foreground"
                   style={{ color: r.color }}
                 >
-                  {r.value === null ? 'N/A' : `${r.value}%`}
+                  {formatInsightMetric(r).text}
                 </span>
               </li>
             ))}
@@ -173,11 +198,7 @@ function QuickTasks() {
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null)
   const notifyToast = useNotify()
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    const t = setTimeout(() => setLoading(false), 700)
-    return () => clearTimeout(t)
-  }, [])
+  const loading = false
   const active = tasks.filter((t) => !t.done)
   const done = tasks.filter((t) => t.done)
   const list = tab === 'active' ? active : done
@@ -223,55 +244,56 @@ function QuickTasks() {
             <Plus size={16} />
           </button>
         </form>
-        <ul className="mt-5 max-h-[232px] space-y-2 overflow-y-auto pr-1">
-          {loading && <li className="grid place-items-center py-10"><Loader2 size={20} className="animate-spin text-muted-foreground" /></li>}
-          {!loading && list.map((t) => (
-            <li key={t.id} className={cx('group flex items-center gap-3 rounded-md border border-line bg-card px-3 py-3 transition-colors duration-150 animate-fade-up dark:border-fg/[0.04] dark:bg-transparent', t.done ? 'bg-[#f5f5f5] hover:bg-[#eeeeee] dark:bg-fg/[0.08] dark:hover:bg-fg/[0.12]' : 'hover:bg-[#f7f9fb] dark:hover:bg-fg/[0.05]')}>
-              <input
-                type="checkbox"
-                checked={t.done}
-                aria-label={`${t.done ? 'Mark active' : 'Mark complete'}: ${t.title}`}
-                onChange={(event) => {
-                  const checked = event.currentTarget.checked
-                  setTasks((ts) => ts.map((x) => (x.id === t.id && x.done !== checked ? { ...x, done: checked } : x)))
-                  notify(checked ? 'Task completed' : 'Task moved to Active')
-                }}
-                className="size-4 shrink-0 cursor-pointer accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
-              />
-              {editing?.id === t.id ? (
+        <BoneRegion name="dashboard-quick-tasks" loading={loading} hasData={list.length > 0} statusLabel="Loading quick tasks…" className="mt-5">
+          <ul className="max-h-[232px] space-y-2 overflow-y-auto pr-1">
+            {list.map((t) => (
+              <li key={t.id} className={cx('group flex items-center gap-3 rounded-md border border-line bg-card px-3 py-3 transition-colors duration-150 animate-fade-up dark:border-fg/[0.04] dark:bg-transparent', t.done ? 'bg-[#f5f5f5] hover:bg-[#eeeeee] dark:bg-fg/[0.08] dark:hover:bg-fg/[0.12]' : 'hover:bg-[#f7f9fb] dark:hover:bg-fg/[0.05]')}>
                 <input
-                  autoFocus
-                  value={editing.text}
-                  onChange={(e) => setEditing({ id: t.id, text: e.target.value })}
-                  onBlur={saveEdit}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') saveEdit()
-                    if (e.key === 'Escape') setEditing(null)
+                  type="checkbox"
+                  checked={t.done}
+                  aria-label={`${t.done ? 'Mark active' : 'Mark complete'}: ${t.title}`}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked
+                    setTasks((ts) => ts.map((x) => (x.id === t.id && x.done !== checked ? { ...x, done: checked } : x)))
+                    notify(checked ? 'Task completed' : 'Task moved to Active')
                   }}
-                  className="h-7 flex-1 rounded-md border border-muted bg-elev px-2 text-[13px] outline-none"
+                  className="size-4 shrink-0 cursor-pointer accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
                 />
-              ) : (
-                <span className={cx('flex-1 text-[14px] font-medium transition-colors', t.done && 'text-muted-foreground line-through')}>{t.title}</span>
-              )}
-              <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                <button aria-label="Edit task" onClick={() => setEditing({ id: t.id, text: t.title })} className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-foreground">
-                  <Pencil size={13} />
-                </button>
-                <button
-                  aria-label="Delete task"
-                  onClick={() => {
-                    setTasks((ts) => ts.filter((x) => x.id !== t.id))
-                    notify('Task deleted')
-                  }}
-                  className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-danger"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </li>
-          ))}
-          {!loading && list.length === 0 && <li className="py-8 text-center text-xs text-muted-foreground">Nothing here yet</li>}
-        </ul>
+                {editing?.id === t.id ? (
+                  <input
+                    autoFocus
+                    value={editing.text}
+                    onChange={(e) => setEditing({ id: t.id, text: e.target.value })}
+                    onBlur={saveEdit}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') saveEdit()
+                      if (e.key === 'Escape') setEditing(null)
+                    }}
+                    className="h-7 flex-1 rounded-md border border-muted bg-elev px-2 text-[13px] outline-none"
+                  />
+                ) : (
+                  <span className={cx('flex-1 text-[14px] font-medium transition-colors', t.done && 'text-muted-foreground line-through')}>{t.title}</span>
+                )}
+                <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                  <button aria-label="Edit task" onClick={() => setEditing({ id: t.id, text: t.title })} className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-foreground">
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    aria-label="Delete task"
+                    onClick={() => {
+                      setTasks((ts) => ts.filter((x) => x.id !== t.id))
+                      notify('Task deleted')
+                    }}
+                    className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-danger"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </li>
+            ))}
+            {!loading && list.length === 0 && <li className="py-8 text-center text-xs text-muted-foreground">Nothing here yet</li>}
+          </ul>
+        </BoneRegion>
       </div>
     </Card>
   )

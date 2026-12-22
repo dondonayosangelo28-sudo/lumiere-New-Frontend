@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, Mail, CircleCheck, CircleAlert, Loader2, RotateCw } from 'lucide-react'
 import AuthShell, { AuthButton, AuthField, AuthHeading, AuthIcon, Notice, PasswordInput, PasswordRequirements } from '../../components/auth/AuthShell'
+import BoneRegion from '../../components/ui/BoneRegion'
 import { authService } from '../../auth/mockAuthService'
 import { authMessage } from '../../auth/messages'
 import { passwordError } from '../../auth/passwordPolicy'
@@ -63,14 +64,6 @@ export default function SetPassword({ token, dark, setDark, onLogin }: { token: 
 
   const shell = (icon: typeof KeyRound, body: React.ReactNode) => <AuthShell dark={dark} setDark={setDark} icon={<AuthIcon icon={icon} />}>{body}</AuthShell>
 
-  if (phase === 'loading')
-    return shell(KeyRound, (
-      <div role="status" className="flex flex-col items-center gap-3 py-6 text-[14px] text-muted-foreground">
-        <Loader2 size={22} className="animate-spin" aria-hidden />
-        Checking your invitation…
-      </div>
-    ))
-
   if (phase === 'success')
     return shell(CircleCheck, (
       <>
@@ -79,7 +72,7 @@ export default function SetPassword({ token, dark, setDark, onLogin }: { token: 
       </>
     ))
 
-  if (phase !== 'ready') {
+  if (phase !== 'ready' && phase !== 'loading') {
     const copy = {
       INVITE_INVALID: { title: 'Invitation not valid', body: 'This link is invalid or was replaced by a newer invitation. Contact your System Admin to request a new invitation.' },
       INVITE_EXPIRED: { title: 'Invitation expired', body: 'Invitations are valid for 24 hours. Contact your System Admin to request a new invitation.' },
@@ -98,7 +91,17 @@ export default function SetPassword({ token, dark, setDark, onLogin }: { token: 
   }
 
   return shell(KeyRound, (
-    <>
+    <BoneRegion
+      name="auth-set-password"
+      loading={phase === 'loading'}
+      statusLabel="Checking your invitation…"
+      fallback={
+        <div className="flex flex-col items-center gap-3 py-6 text-[14px] text-muted-foreground">
+          <Loader2 size={22} className="animate-spin motion-reduce:animate-none" aria-hidden />
+          Checking your invitation…
+        </div>
+      }
+    >
       <AuthHeading title="Set up your password" subtitle="Create a password to activate your account." />
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         {invite && (
@@ -114,6 +117,6 @@ export default function SetPassword({ token, dark, setDark, onLogin }: { token: 
         <AuthButton type="submit" busy={busy} busyLabel="Activating account…">Set Password & Activate Account</AuthButton>
         <AuthButton variant="link" onClick={goLogin}>Back to Login</AuthButton>
       </form>
-    </>
+    </BoneRegion>
   ))
 }

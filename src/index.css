@@ -602,6 +602,7 @@ body {
 }
 
 .dark .stat-card,
+.dark [data-boneyard-bone="surface"],
 .dark :is(#dashboard-image-export, .dashboard-surfaces) .dashboard-card {
   background-color: #0e0e0e;
   background-image: radial-gradient(ellipse 340px 240px at 0% 0%,
@@ -4029,4 +4030,37 @@ html.dark .em-product {
   display: none;
   width: 0;
   height: 0;
+}
+
+[data-boneyard-overlay] {
+  --bone-fill: color-mix(in srgb, var(--fg) 12%, var(--panel));
+}
+
+[data-boneyard-bone] {
+  position: absolute;
+  pointer-events: none;
+}
+
+[data-boneyard-bone="surface"] {
+  background-color: var(--card);
+  border: 1px solid var(--edge);
+}
+
+[data-boneyard-bone="detail"] {
+  z-index: 1;
+  background: var(--bone-fill);
+}
+
+[data-boneyard-overlay] .em-skeleton {
+  background: var(--bone-fill);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-boneyard-overlay] {
+    animation: bone-region-pulse 1.8s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes bone-region-pulse {
+  to { opacity: 0.76; }
 }

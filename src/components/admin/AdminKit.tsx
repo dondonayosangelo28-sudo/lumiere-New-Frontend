@@ -3,6 +3,7 @@ import Dropdown from '../ui/Dropdown'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronDown, RefreshCw, Search } from 'lucide-react'
 import { cx } from '../ui/ui'
+import BoneRegion from '../ui/BoneRegion'
 
 export const fieldCls = 'h-10 w-full rounded-md border border-line bg-field px-3 text-[14px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 focus:border-fg/25 focus:ring-2 focus:ring-fg/10 disabled:cursor-default disabled:text-muted-foreground aria-[invalid=true]:border-red-400 dark:border-fg/[0.06] dark:bg-fg/[0.05]'
 export const ghostBtn = 'flex h-8 whitespace-nowrap items-center gap-2 rounded-full px-3 text-[13px] font-semibold transition-colors hover:bg-fg/[0.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:pointer-events-none disabled:text-muted-foreground'
@@ -74,13 +75,47 @@ export function SkeletonRows({ cols, rows = 5 }: { cols: number; rows?: number }
   return (
     <>
       {Array.from({ length: rows }, (_, i) => (
-        <tr key={i} aria-hidden>
+        <tr key={i} aria-hidden="true">
           {Array.from({ length: cols }, (_, c) => (
-            <td key={c} className="px-4 py-[18px]"><span className={cx('inline-block h-3.5 animate-pulse rounded-full bg-fg/[0.12]', c === 0 ? 'w-[130px]' : 'w-[80px]')} /></td>
+            <td key={c} className="px-4 py-[18px]">
+              <span className={cx('inline-block h-3.5 animate-pulse motion-reduce:animate-none rounded-full bg-fg/[0.12]', c === 0 ? 'w-[130px]' : 'w-[80px]')} />
+            </td>
           ))}
         </tr>
       ))}
     </>
+  )
+}
+
+export function AdminTableRegion({
+  name,
+  loading,
+  hasData = false,
+  statusLabel = 'Loading table…',
+  fixture,
+  fallback,
+  children,
+}: {
+  name: string
+  loading: boolean
+  hasData?: boolean
+  statusLabel?: string
+  fixture?: ReactNode
+  fallback?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <BoneRegion
+      name={name}
+      loading={loading}
+      hasData={hasData}
+      statusLabel={statusLabel}
+      fixture={fixture}
+      fallback={fallback}
+      className="overflow-hidden"
+    >
+      {children}
+    </BoneRegion>
   )
 }
 

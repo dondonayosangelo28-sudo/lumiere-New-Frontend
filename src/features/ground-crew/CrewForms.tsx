@@ -206,8 +206,8 @@ export function ProductionPage({
           </p>
         )}
         {asset.canUpdate && !startsLabel && asset.count === asset.total ? (
-          <section className="panel-card space-y-3">
-            <h2>Warehouse verification</h2>
+          <section className="panel-card flex flex-col">
+            <h2 className="mb-3">Warehouse verification</h2>
             <ProofUpload
               id="finished-proof"
               title="Finished work"
@@ -216,18 +216,28 @@ export function ProductionPage({
               compact
               disabled={busy}
             />
-            <textarea
-              aria-label="Work summary"
-              placeholder="Describe the completed work"
-              className="w-full min-h-[104px] rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-            />
+            <div className="mt-3 space-y-1.5">
+              <label
+                htmlFor="finished-work-description"
+                className="block text-[13px] font-semibold text-foreground"
+              >
+                Description
+              </label>
+              <textarea
+                id="finished-work-description"
+                placeholder="Describe the completed work"
+                className="w-full min-h-[96px]! rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                value={summary}
+                onChange={(e) => setSummary(e.target.value)}
+              />
+            </div>
             <Button
+              type="button"
               disabled={busy || !photos.length || !summary.trim()}
               onClick={submit}
+              className="mt-4 w-full"
             >
-              Submit for verification
+              {busy ? "Submitting…" : "Submit for verification"}
             </Button>
           </section>
         ) : (

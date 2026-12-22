@@ -1,17 +1,10 @@
 import { Suspense, lazy, useCallback, useState } from 'react'
 import Shell from './components/layout/Shell'
-import { useAppNavigation } from './navigation'
+import BoneRegion from './components/ui/BoneRegion'
+import { useAppNavigation, type Route } from './navigation'
 import { useTheme } from './theme'
-import { accountName } from './auth/store'
-import EventManager from './features/event-manager/EventManager'
+import { accountName, type Role } from './auth/store'
 import { isEventManagerRoute } from './features/event-manager/routes'
-import Overview from './pages/dashboard/Overview'
-import AccountsPage from './pages/admin/Accounts'
-import SecurityPage from './pages/admin/Security'
-import AuditLogsPage from './pages/admin/AuditLogs'
-import ProjectsPage from './pages/projects/Projects'
-import SettingsPage from './pages/settings/Settings'
-import { AccessDenied, RoleDashboard, RoleModulePage } from './pages/dashboard/RoleViews'
 import { canAccess } from './auth/roleConfig'
 import Login from './pages/auth/Login'
 import ForgotPassword from './pages/auth/ForgotPassword'
@@ -20,6 +13,41 @@ import IosThemeDiagnostic from './components/prototype/IosThemeDiagnostic'
 import { prototypeToolsEnabled } from './auth/prototypeAuth'
 import { signOut, signOutForDemoReset, takeSignOutNotice, useSession } from './auth/session'
 import { projects as seedProjects, deletedProjects as seedDeletedProjects } from './data'
+
+const Overview = lazy(() => import('./pages/dashboard/Overview'))
+const AccountsPage = lazy(() => import('./pages/admin/Accounts'))
+const SecurityPage = lazy(() => import('./pages/admin/Security'))
+const AuditLogsPage = lazy(() => import('./pages/admin/AuditLogs'))
+const ProjectsPage = lazy(() => import('./pages/projects/Projects'))
+const SettingsPage = lazy(() => import('./pages/settings/Settings'))
+const EventManager = lazy(() => import('./features/event-manager/EventManager'))
+const AccessDenied = lazy(() => import('./pages/dashboard/RoleViews').then((m) => ({ default: m.AccessDenied })))
+const RoleDashboard = lazy(() => import('./pages/dashboard/RoleViews').then((m) => ({ default: m.RoleDashboard })))
+const RoleModulePage = lazy(() => import('./pages/dashboard/RoleViews').then((m) => ({ default: m.RoleModulePage })))
+
+const isBoneyardCaptureMode = () => typeof window !== 'undefined' && (window as unknown as { __BONEYARD_BUILD?: boolean }).__BONEYARD_BUILD === true
+const BoneyardCaptureHarness = isBoneyardCaptureMode()
+  ? lazy(() => import('./components/boneyard/BoneyardCaptureHarness'))
+  : null
+
+function routeBoneName(role: Role, route: Route): string {
+  if (route === 'overview') {
+    if (role === 'System Admin') return 'route-admin-overview'
+    if (role === 'Executive') return 'route-executive-dashboard'
+    if (role === 'Event Manager') return 'route-event-manager-dashboard'
+    if (role === 'Warehouse Operations Manager') return 'route-warehouse-dashboard'
+    if (role === 'Ground Crew') return 'route-ground-crew-home'
+    return 'route-role-module'
+  }
+  if (route === 'accounts' || route === 'accounts-deleted') return 'route-accounts'
+  if (route === 'security') return 'route-security'
+  if (route === 'audit-logs') return 'route-audit-logs'
+  if (route.startsWith('settings')) return 'route-settings'
+  if (isEventManagerRoute(route)) return 'route-event-manager'
+  if (role === 'Warehouse Operations Manager') return 'route-warehouse-module'
+  if (role === 'Ground Crew') return 'route-ground-crew-module'
+  return 'route-role-module'
+}
 
 // Excluded from production builds unless VITE_ENABLE_PROTOTYPE_TOOLS=true is set.
 const PrototypeTools = prototypeToolsEnabled ? lazy(() => import('./components/prototype/PrototypeTools')) : null
@@ -73,6 +101,14 @@ export default function App() {
     </Suspense>
   )
 
+  if (BoneyardCaptureHarness && path.startsWith('/__boneyard')) {
+    return (
+      <Suspense fallback={null}>
+        <BoneyardCaptureHarness path={path} dark={dark} setDark={setDark} />
+      </Suspense>
+    )
+  }
+
   if (path === '/set-password') return <>{<SetPassword key={inviteToken ?? 'none'} token={inviteToken} dark={dark} setDark={setDark} onLogin={toLogin} />}{tools}<IosThemeDiagnostic dark={dark} setDark={setDark} /></>
   if (path === '/forgot-password') return <><ForgotPassword dark={dark} setDark={setDark} onLogin={toLogin} />{tools}<IosThemeDiagnostic dark={dark} setDark={setDark} /></>
   if (!account) return <><Login key={notice} notice={notice} dark={dark} setDark={setDark} onForgot={() => navigate('/forgot-password')} onLogin={() => (setNotice(''), resetRoute())} />{tools}<IosThemeDiagnostic dark={dark} setDark={setDark} /></>
@@ -96,7 +132,13 @@ export default function App() {
   return (
     <>
       <Shell account={account} route={route} go={go} dark={dark} setDark={setDark} onLogout={logout}>
-        {!canAccess(account.role, route) ? <AccessDenied go={go} /> : page}
+        <Suspense
+          fallback={
+            <BoneRegion name={routeBoneName(account.role, route)} loading statusLabel="Loading view…" />
+          }
+        >
+          {!canAccess(account.role, route) ? <AccessDenied go={go} /> : page}
+        </Suspense>
       </Shell>
       {tools}
       <IosThemeDiagnostic dark={dark} setDark={setDark} />
