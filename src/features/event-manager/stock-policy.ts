@@ -100,7 +100,7 @@ export function evaluateStockRequestStatus(
   available: number,
 ): StockRequestReviewState {
   const warning = stockWarning(row.assetId, row.quantity, available)
-  if (!warning) return { state: "ok" }
+  if (!warning || warning.reason !== "shortage") return { state: "ok" }
   const snapshot = parseStockConfirmation(row.stockConfirmation)
   if (!snapshot || snapshot.assetId !== row.assetId) {
     return {
@@ -158,7 +158,8 @@ export function withStockState(
     )?.available
     if (available === undefined) return row
     const warning = stockWarning(row.assetId, row.quantity, available)
-    if (warning && !seen.has(row.assetId)) {
+    const isShortage = warning?.reason === "shortage"
+    if (isShortage && !seen.has(row.assetId)) {
       seen.add(row.assetId)
       replenishments.push({
         id: `${eventId}:${row.assetId}`,
@@ -174,7 +175,7 @@ export function withStockState(
         status: "pending",
       })
     }
-    if (warning && parseStockConfirmation(row.stockConfirmation)?.assetId === row.assetId) {
+    if (isShortage && parseStockConfirmation(row.stockConfirmation)?.assetId === row.assetId) {
       return row
     }
     const { stockConfirmation: _old, ...rest } = row

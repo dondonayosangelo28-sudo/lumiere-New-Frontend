@@ -119,13 +119,13 @@ export function AssetStep({
     update({
       requirements: exists
         ? brief.requirements.map((r) =>
-            r.assetId === id ? { ...r, quantity, manualQuantity: quantity, stockConfirmation } : r,
-          )
+          r.assetId === id ? { ...r, quantity, manualQuantity: quantity, stockConfirmation } : r,
+        )
         : [...brief.requirements, { assetId: id, quantity, manualQuantity: quantity, stockConfirmation }].sort(
-            (a, b) =>
-              assets.findIndex((x) => x.id === a.assetId) -
-              assets.findIndex((x) => x.id === b.assetId),
-          ),
+          (a, b) =>
+            assets.findIndex((x) => x.id === a.assetId) -
+            assets.findIndex((x) => x.id === b.assetId),
+        ),
     })
   }
   const removeReq = (id: string) =>
@@ -521,7 +521,7 @@ export function AssetStep({
                   return null
                 }
                 return (
-                  <div className={cx("em-req-row", warning && "bg-amber-500/5 ring-1 ring-inset ring-amber-500/25")} role="row" key={a.id}>
+                  <div className={cx("em-req-row", warning?.reason === "shortage" && "bg-amber-500/5 ring-1 ring-inset ring-amber-500/25")} role="row" key={a.id}>
                     <span role="cell" className="em-req-asset pl-1">
                       <Visual
                         src={a.image}
@@ -576,10 +576,7 @@ export function AssetStep({
                           {renderRequestAction()}
                         </>
                       ) : warning?.reason === "low_stock" ? (
-                        <>
-                          <Badge tone="warning">Low stock</Badge>
-                          {renderRequestAction()}
-                        </>
+                        <Badge tone="warning">Low stock</Badge>
                       ) : r.quantity > 0 ? (
                         <span className="em-req-ok">
                           <Check size={13} strokeWidth={2} aria-hidden /> None
@@ -966,76 +963,76 @@ export function AssetStep({
           {customItems.length > 0 ? (
             <ul className="mt-4 divide-y divide-line">
               {customItems.map((ci) => (
-                  <li key={ci.id} className="py-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <Visual
-                          src={ci.referenceImages?.[0] || undefined}
-                          label={ci.name}
-                          icon={ImagePlus}
-                          iconSize={20}
-                          className="size-12 shrink-0 rounded-md"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold">{ci.name}</span>
-                            <Badge tone="info">
-                              {readOnly ? `Approved qty: ${ci.quantity}` : `Qty: ${ci.quantity}`}
-                            </Badge>
-                            {fabricationStatus.has(ci.id) && (
-                              <Badge tone="neutral">{fabricationStatus.get(ci.id)}</Badge>
-                            )}
-                          </div>
-                          <div className="mt-1.5 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                            <span>
-                              <strong className="text-foreground">Dimensions:</strong> {ci.dimensions || "Not specified"}
-                            </span>
-                            <span>
-                              <strong className="text-foreground">Materials:</strong> {ci.materials}
-                            </span>
-                            <span>
-                              <strong className="text-foreground">Colors:</strong> {ci.colors}
-                            </span>
-                            <span>
-                              <strong className="text-foreground">Finish:</strong> {ci.finish}
-                            </span>
-                          </div>
-                          <p className="mt-1.5 text-xs text-muted-foreground">
-                            <strong className="text-foreground">Build instructions:</strong>{" "}
-                            {ci.instructions}
-                          </p>
+                <li key={ci.id} className="py-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <Visual
+                        src={ci.referenceImages?.[0] || undefined}
+                        label={ci.name}
+                        icon={ImagePlus}
+                        iconSize={20}
+                        className="size-12 shrink-0 rounded-md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">{ci.name}</span>
+                          <Badge tone="info">
+                            {readOnly ? `Approved qty: ${ci.quantity}` : `Qty: ${ci.quantity}`}
+                          </Badge>
+                          {fabricationStatus.has(ci.id) && (
+                            <Badge tone="neutral">{fabricationStatus.get(ci.id)}</Badge>
+                          )}
                         </div>
+                        <div className="mt-1.5 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                          <span>
+                            <strong className="text-foreground">Dimensions:</strong> {ci.dimensions || "Not specified"}
+                          </span>
+                          <span>
+                            <strong className="text-foreground">Materials:</strong> {ci.materials}
+                          </span>
+                          <span>
+                            <strong className="text-foreground">Colors:</strong> {ci.colors}
+                          </span>
+                          <span>
+                            <strong className="text-foreground">Finish:</strong> {ci.finish}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-xs text-muted-foreground">
+                          <strong className="text-foreground">Build instructions:</strong>{" "}
+                          {ci.instructions}
+                        </p>
                       </div>
-                      {!readOnly && (
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            icon={Pencil}
-                            onClick={() => openEditCustomModal(ci)}
-                          >
-                            Edit
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            icon={X}
-                            className={cx(
-                              "hover:bg-red-500/10! hover:text-destructive! focus-visible:bg-red-500/10! focus-visible:text-destructive! focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/60 active:bg-red-500/10! active:text-destructive!",
-                              pendingRemoval?.kind === "custom" &&
-                                pendingRemoval.id === ci.id &&
-                                "text-destructive!",
-                            )}
-                            onClick={() =>
-                              setPendingRemoval({ kind: "custom", id: ci.id, name: ci.name })
-                            }
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                      )}
                     </div>
-                  </li>
+                    {!readOnly && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          icon={Pencil}
+                          onClick={() => openEditCustomModal(ci)}
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          icon={X}
+                          className={cx(
+                            "hover:bg-red-500/10! hover:text-destructive! focus-visible:bg-red-500/10! focus-visible:text-destructive! focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/60 active:bg-red-500/10! active:text-destructive!",
+                            pendingRemoval?.kind === "custom" &&
+                            pendingRemoval.id === ci.id &&
+                            "text-destructive!",
+                          )}
+                          onClick={() =>
+                            setPendingRemoval({ kind: "custom", id: ci.id, name: ci.name })
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </li>
               ))}
             </ul>
           ) : (
