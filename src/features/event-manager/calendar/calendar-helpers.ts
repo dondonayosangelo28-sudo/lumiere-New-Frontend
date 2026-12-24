@@ -15,6 +15,8 @@ export interface CalendarActivity {
   note?: string
   type?: string
   venue?: string
+  completed?: boolean
+  createdByEmail?: string
   createdAt: string
   updatedAt: string
 }
@@ -197,6 +199,26 @@ export function getManilaNow(): {
 
 export function manilaTodayKey(): string {
   return getManilaNow().dateKey
+}
+
+/**
+ * Returns true once an event's scheduled end date and time has passed in Asia/Manila.
+ */
+export function hasEventEndedInManila(
+  start: string,
+  end: string,
+  now = getManilaNow(),
+): boolean {
+  const endRaw = (end || start || "").trim()
+  if (!endRaw) return false
+  const endDate = datePart(endRaw)
+  if (!endDate) return false
+  if (endDate < now.dateKey) return true
+  if (endDate > now.dateKey) return false
+  const timeMatch = endRaw.match(/T(\d{2}):(\d{2})/)
+  if (!timeMatch) return false
+  const endMinutes = Number(timeMatch[1]) * 60 + Number(timeMatch[2])
+  return now.totalMinutes >= endMinutes
 }
 
 export function getManilaCurrentMonth(): {

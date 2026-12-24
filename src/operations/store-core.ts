@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { accountName, DEMO_STATE_RESET_EVENT, getState, subscribe } from "../auth/store"
 import {
   assets as catalogAssets,
@@ -79,39 +79,6 @@ export type OpsActor = {
   role: string
 }
 
-const ZONES = [
-  "Zone A — Seating & Tables",
-  "Zone B — Structures & Backdrop",
-  "Zone C — Lighting & Rigging",
-  "Zone D — Tabletop & Decor",
-]
-
-export function zoneForInventoryCategory(category: string): string {
-  const normalized = category.trim().toLowerCase()
-  if (
-    normalized === "furniture" ||
-    normalized === "seating" ||
-    normalized === "tables"
-  ) {
-    return ZONES[0]
-  }
-  if (
-    normalized === "structure" ||
-    normalized === "structures" ||
-    normalized === "backdrop"
-  ) {
-    return ZONES[1]
-  }
-  if (
-    normalized === "lighting" ||
-    normalized === "rigging" ||
-    normalized === "audio / visual"
-  ) {
-    return ZONES[2]
-  }
-  return ZONES[3]
-}
-
 function buildSeedInventory(): WarehouseInventoryItem[] {
   const seedAllocatedByAsset: Record<string, number> = {
     "evtast-0016": 12,
@@ -132,7 +99,6 @@ function buildSeedInventory(): WarehouseInventoryItem[] {
       assetCode: `AST-${String(index + 1).padStart(4, "0")}`,
       name: item.name,
       category: item.category,
-      zone: ZONES[index % ZONES.length],
       unit: item.unit,
       image: item.image,
       totalStock,
@@ -1518,9 +1484,10 @@ export function readOperationsStore(): OperationsStoreState {
     syncCatalogAssetsFromInventory(migrated.inventory)
     return migrated
   } catch {
+    if (cachedStoreState) return cachedStoreState
     const fallback = buildInitialOperationsStore()
     cachedStoreRaw = null
-    cachedStoreState = null
+    cachedStoreState = fallback
     syncCatalogAssetsFromInventory(fallback.inventory)
     return fallback
   }
@@ -1540,6 +1507,15 @@ export function writeOperationsStore(
       syncCatalogAssetsFromInventory(next.inventory)
       setPersistenceWarningState(null)
       window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("lumiere.operations.sync")
+          ch.postMessage({ key: OPERATIONS_STORAGE_KEY })
+          ch.close()
+        } catch {
+          // Ignore BroadcastChannel errors
+        }
+      }
       return next
     } catch (err) {
       if (options?.rollbackOnStorageFailure) {
@@ -1599,42 +1575,68 @@ export function mutateOperationsStore<T>(
   return result
 }
 
-export function useOperationsStore(): OperationsStoreState {
-  const [state, setState] = useState<OperationsStoreState>(() =>
-    readOperationsStore(),
-  )
-
-  useEffect(() => {
-    const sync = () => setState(readOperationsStore())
-    const onStorage = (e: StorageEvent) => {
-      if (
-        !e.key ||
-        e.key === OPERATIONS_STORAGE_KEY ||
-        e.key === "lumiere.demo.store"
-      ) {
-        sync()
+export function subscribeOperationsStore(
+  onStoreChange: () => void,
+): () => void {
+  if (typeof window === "undefined") {
+    return () => {}
+  }
+  const onStorage = (e: StorageEvent) => {
+    if (
+      !e.key ||
+      e.key === OPERATIONS_STORAGE_KEY ||
+      e.key === "lumiere.demo.store"
+    ) {
+      if (e.key === OPERATIONS_STORAGE_KEY) {
+        pendingMemoryState = null
       }
+      onStoreChange()
     }
-    const onDemoReset = () => {
-      cachedStoreRaw = null
-      cachedStoreState = null
-      pendingMemoryState = null
-      persistenceWarning = null
-      sync()
+  }
+  const onDemoReset = () => {
+    cachedStoreRaw = null
+    cachedStoreState = null
+    pendingMemoryState = null
+    persistenceWarning = null
+    onStoreChange()
+  }
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") {
+      onStoreChange()
     }
-    window.addEventListener(OPERATIONS_EVENT, sync)
-    window.addEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
-    window.addEventListener("storage", onStorage)
-    const unsubAuth = subscribe(sync)
-    return () => {
-      window.removeEventListener(OPERATIONS_EVENT, sync)
-      window.removeEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
-      window.removeEventListener("storage", onStorage)
-      unsubAuth()
+  }
+  let channel: BroadcastChannel | null = null
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel("lumiere.operations.sync")
+      channel.onmessage = () => onStoreChange()
+    } catch {
+      channel = null
     }
-  }, [])
+  }
+  window.addEventListener(OPERATIONS_EVENT, onStoreChange)
+  window.addEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
+  window.addEventListener("storage", onStorage)
+  window.addEventListener("focus", onStoreChange)
+  document.addEventListener("visibilitychange", onVisibility)
+  const unsubAuth = subscribe(onStoreChange)
+  return () => {
+    window.removeEventListener(OPERATIONS_EVENT, onStoreChange)
+    window.removeEventListener(DEMO_STATE_RESET_EVENT, onDemoReset)
+    window.removeEventListener("storage", onStorage)
+    window.removeEventListener("focus", onStoreChange)
+    document.removeEventListener("visibilitychange", onVisibility)
+    channel?.close()
+    unsubAuth()
+  }
+}
 
-  return state
+export function useOperationsStore(): OperationsStoreState {
+  return useSyncExternalStore(
+    subscribeOperationsStore,
+    readOperationsStore,
+    readOperationsStore,
+  )
 }
 
 /**

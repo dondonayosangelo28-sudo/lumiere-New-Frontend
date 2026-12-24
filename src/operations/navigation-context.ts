@@ -31,6 +31,7 @@ export type WarehouseTabKey =
 export type WarehouseSubView =
   | "orders"
   | "deficits"
+  | "general"
   | "consolidated"
   | "inventory"
   | "acquisitions"
@@ -55,6 +56,7 @@ export type GroundCrewOperationView =
 
 export type OperationsNavigationContext = {
   eventId?: string
+  requestId?: string
   jobId?: string
   reportId?: string
   subView?: WarehouseSubView
@@ -845,19 +847,19 @@ export function computeWarehouseOverviewData(
       const rosterSummary: EventStaffingAndReadinessSummary["rosterSummary"] =
         activeRoster.length > 0
           ? {
-              status: "configured",
-              activeRosterCount: activeRoster.length,
-              displayLabel: `${activeRoster.length} ${activeRoster.length === 1 ? "member" : "members"} on roster`,
-              hasLegacyUnconfirmedCrew,
-            }
+            status: "configured",
+            activeRosterCount: activeRoster.length,
+            displayLabel: `${activeRoster.length} ${activeRoster.length === 1 ? "member" : "members"} on roster`,
+            hasLegacyUnconfirmedCrew,
+          }
           : {
-              status: "not-configured",
-              activeRosterCount: 0,
-              displayLabel: hasLegacyUnconfirmedCrew
-                ? "Not configured (assignment needs roster confirmation)"
-                : "Not configured",
-              hasLegacyUnconfirmedCrew,
-            }
+            status: "not-configured",
+            activeRosterCount: 0,
+            displayLabel: hasLegacyUnconfirmedCrew
+              ? "Not configured (assignment needs roster confirmation)"
+              : "Not configured",
+            hasLegacyUnconfirmedCrew,
+          }
 
       // 4. Explicit Event Team Lead
       const allEventSchedules = [

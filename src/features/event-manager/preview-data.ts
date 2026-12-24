@@ -8,7 +8,7 @@ import {
   hasEventStartedInManila,
 } from '../../operations/scheduling';
 import { datePart } from './shared';
-import { assets, themes, type Availability, type Brief, type Project } from './model';
+import { assets, themes, type ApprovalCheckRecord, type Availability, type Brief, type Project } from './model';
 import { unconfirmedStockWarnings, withStockState } from './stock-policy';
 
 type StudioUser = { name: string; email: string };
@@ -18,7 +18,7 @@ type Record = { project: Project; audit: Audit[] };
 type Action =
   | { action: 'availability'; brief: Brief; id?: string }
   | { action: 'save'; brief: Brief; id?: string; revision: number; status?: Project['status']; eventId?: string }
-  | { action: 'approve'; id: string; revision: number; approvalNote: string }
+  | { action: 'approve'; id: string; revision: number; approvalNote: string; approvalChecks?: ApprovalCheckRecord[] }
   | { action: 'delete'; id: string; revision: number };
 
 const namespace = 'lumiere-event-manager-preview-v1';
@@ -779,7 +779,22 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
     if (unconfirmedStockWarnings(brief, availability(brief, bookings)).length > 0) {
       throw new Error('Confirm replenishment requests for affected assets before recording approval.');
     }
-    project = { ...existing.project, status: 'approved', revision: existing.project.revision + 1, updatedAt: now, approvedAt: now, approvalNote: note };
+    const approvalChecks: ApprovalCheckRecord[] =
+      body.approvalChecks && body.approvalChecks.length > 0
+        ? body.approvalChecks.map((check) => ({ ...check }))
+        : [
+            { label: 'Client brief is complete', ok: true, step: 0 },
+            { label: 'Mood board has at least one pin', ok: brief.pins.length > 0, step: 1 },
+            { label: 'Asset plan lists at least one item', ok: brief.requirements.length > 0, step: 2 },
+            {
+              label: 'Stock covers every item or replenishment is requested',
+              ok:
+                brief.requirements.length > 0 &&
+                unconfirmedStockWarnings(brief, availability(brief, bookings)).length === 0,
+              step: 2,
+            },
+          ];
+    project = { ...existing.project, status: 'approved', revision: existing.project.revision + 1, updatedAt: now, approvedAt: now, approvalNote: note, approvalChecks };
     action = 'Client approval recorded';
     const entry = { actor: user.name, action, at: now, revision: project.revision };
     const approved = await executeApprovalHandoff(user, {

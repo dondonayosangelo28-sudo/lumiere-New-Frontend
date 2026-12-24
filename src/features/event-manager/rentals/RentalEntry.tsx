@@ -8,20 +8,26 @@ import { textareaCls } from "../shared"
 
 export default function RentalEntry({
   entry,
+  savedNote = "",
   readOnly,
   warehouseRental,
   isPendingRemoval = false,
   onChange,
+  onSaveNote,
   onRemove,
 }: {
   entry: Rental
+  savedNote?: string
   readOnly: boolean
   warehouseRental?: EventRentalRecord
   isPendingRemoval?: boolean
   onChange: (patch: Partial<Rental>) => void
+  onSaveNote?: () => Promise<boolean>
   onRemove: () => void
 }) {
   const [noteOpen, setNoteOpen] = useState(false)
+  const [savingNote, setSavingNote] = useState(false)
+  const [saveError, setSaveError] = useState("")
   const noteId = useId()
   const details = rentalDisplay(entry)
   const company = details.vendorCompany || details.itemName
@@ -29,6 +35,21 @@ export default function RentalEntry({
     warehouseRental?.confirmationStatus ?? entry.confirmationStatus ?? "Pending Confirmation"
   const bookingReference = warehouseRental?.bookingReference || entry.bookingReference
   const contact = entry.contact?.trim()
+  const hasUnsavedNote = (entry.note ?? "") !== savedNote
+
+  const handleSaveNote = async () => {
+    if (!onSaveNote || savingNote || !hasUnsavedNote) return
+    setSavingNote(true)
+    setSaveError("")
+    try {
+      const ok = await onSaveNote()
+      if (!ok) setSaveError("Could not save note. Please try again.")
+    } catch {
+      setSaveError("Could not save note. Please try again.")
+    } finally {
+      setSavingNote(false)
+    }
+  }
 
   return (
     <li className="border-b border-line py-4 last:border-b-0">
@@ -89,19 +110,43 @@ export default function RentalEntry({
               rows={3}
               value={entry.note ?? ""}
               placeholder="Discussion notes, delivery arrangements, or instructions…"
-              onChange={(event) => onChange({ note: event.target.value })}
+              onChange={(event) => {
+                setSaveError("")
+                onChange({ note: event.target.value })
+              }}
             />
-            {!!entry.note && (
-              <div className="mt-1 flex justify-end">
+            {saveError && (
+              <p role="alert" className="mt-1.5 text-xs font-medium text-danger">
+                {saveError}
+              </p>
+            )}
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <div>
+                {!!entry.note && (
+                  <button
+                    type="button"
+                    disabled={savingNote}
+                    onClick={() => {
+                      setSaveError("")
+                      onChange({ note: "" })
+                    }}
+                    className="cursor-pointer rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50"
+                  >
+                    Clear note
+                  </button>
+                )}
+              </div>
+              {onSaveNote && (
                 <Button
                   type="button"
-                  variant="ghost"
-                  onClick={() => onChange({ note: "" })}
+                  variant="outline"
+                  disabled={savingNote || !hasUnsavedNote}
+                  onClick={handleSaveNote}
                 >
-                  Clear note
+                  {savingNote ? "Saving…" : "Save note"}
                 </Button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )
       )}

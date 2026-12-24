@@ -31,6 +31,105 @@ export const stockConfirmationKey = (
   available: number,
 ) => JSON.stringify([assetId, brief.start, brief.end, requested, available])
 
+export interface StockConfirmationSnapshot {
+  assetId: string
+  start: string
+  end: string
+  requested: number
+  available: number
+  shortage: number
+  neededByDate: string
+}
+
+export type StockRequestReviewState =
+  | { state: "ok" }
+  | { state: "unrequested"; shortage: number; reason: "shortage" | "low_stock" }
+  | { state: "requested"; snapshot: StockConfirmationSnapshot }
+  | {
+      state: "needs_review"
+      snapshot: StockConfirmationSnapshot
+      uncoveredShortage: number
+      timingConflict: boolean
+      oldNeededBy: string
+      newNeededBy: string
+      recalculatedShortage: number
+    }
+
+const dateOnly = (iso: string) => (iso ? iso.slice(0, 10) : "")
+
+export function parseStockConfirmation(
+  raw?: string,
+): StockConfirmationSnapshot | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length >= 5) {
+      const [assetId, start, end, requested, available] = parsed
+      if (
+        typeof assetId === "string" &&
+        typeof start === "string" &&
+        typeof end === "string" &&
+        typeof requested === "number" &&
+        typeof available === "number"
+      ) {
+        return {
+          assetId,
+          start,
+          end,
+          requested,
+          available,
+          shortage: Math.max(0, requested - available),
+          neededByDate: dateOnly(start),
+        }
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
+ * Rechecks availability, quantity, and needed-by date against an existing
+ * replenishment confirmation so Client Brief edits keep valid requests marked
+ * Requested and flag uncovered shortages or earlier-date timing conflicts.
+ */
+export function evaluateStockRequestStatus(
+  brief: Brief,
+  row: { assetId: string; quantity: number; stockConfirmation?: string },
+  available: number,
+): StockRequestReviewState {
+  const warning = stockWarning(row.assetId, row.quantity, available)
+  if (!warning) return { state: "ok" }
+  const snapshot = parseStockConfirmation(row.stockConfirmation)
+  if (!snapshot || snapshot.assetId !== row.assetId) {
+    return {
+      state: "unrequested",
+      shortage: warning.shortage,
+      reason: warning.reason,
+    }
+  }
+  const recalculatedShortage = warning.shortage
+  const uncoveredShortage = Math.max(0, recalculatedShortage - snapshot.shortage)
+  const newNeededBy = dateOnly(brief.start)
+  const oldNeededBy = snapshot.neededByDate
+  const timingConflict = Boolean(
+    newNeededBy && oldNeededBy && newNeededBy < oldNeededBy,
+  )
+  if (uncoveredShortage > 0 || timingConflict) {
+    return {
+      state: "needs_review",
+      snapshot,
+      uncoveredShortage,
+      timingConflict,
+      oldNeededBy,
+      newNeededBy,
+      recalculatedShortage,
+    }
+  }
+  return { state: "requested", snapshot }
+}
+
 export function unconfirmedStockWarnings(
   brief: Brief,
   availability: Availability[],
@@ -40,11 +139,8 @@ export function unconfirmedStockWarnings(
       (entry) => entry.assetId === row.assetId,
     )?.available
     if (available === undefined) return false
-    if (!stockWarning(row.assetId, row.quantity, available)) return false
-    return (
-      row.stockConfirmation !==
-      stockConfirmationKey(brief, row.assetId, row.quantity, available)
-    )
+    const status = evaluateStockRequestStatus(brief, row, available)
+    return status.state === "unrequested" || status.state === "needs_review"
   })
 }
 
@@ -78,13 +174,9 @@ export function withStockState(
         status: "pending",
       })
     }
-    const key = stockConfirmationKey(
-      brief,
-      row.assetId,
-      row.quantity,
-      available,
-    )
-    if (warning && row.stockConfirmation === key) return row
+    if (warning && parseStockConfirmation(row.stockConfirmation)?.assetId === row.assetId) {
+      return row
+    }
     const { stockConfirmation: _old, ...rest } = row
     return rest
   })

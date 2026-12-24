@@ -1,10 +1,12 @@
 import { rentalVendors } from "../features/event-manager/rentals/rental-catalog"
 import { normalizeThumbnailFraming } from "../features/warehouse/background-removal/thumbnail-framing"
+import { getManilaNowParts } from "./scheduling"
 import type {
   AcquisitionOrder,
   DeficitQueueEntry,
   EstimateBasis,
   OperationsStoreState,
+  StockAdjustmentRecord,
   ThumbnailFraming,
   WarehouseInventoryItem,
 } from "./types"
@@ -12,7 +14,6 @@ import {
   canUpdateManifestBeforeDeparture,
   mutateOperationsStore,
   readOperationsStore,
-  zoneForInventoryCategory,
   type OpsActor,
 } from "./store-core"
 
@@ -312,7 +313,6 @@ export function createWarehouseInventoryItem(
         assetCode,
         name: parsed.name,
         category: parsed.category,
-        zone: zoneForInventoryCategory(parsed.category),
         unit: "pieces",
         image: parsed.image,
         ...(parsed.thumbnailFraming
@@ -436,7 +436,6 @@ export function updateWarehouseInventoryItem(
         ...existing,
         name: parsed.name,
         category: parsed.category,
-        zone: zoneForInventoryCategory(parsed.category),
         image: parsed.image,
         thumbnailFraming: parsed.image ? parsed.thumbnailFraming : undefined,
         totalStock: parsed.stock,
@@ -625,8 +624,10 @@ export function createReplenishmentRequest(
     assetId: string
     quantity: number
     unitCost?: number
+    preferredVendorId?: string
     urgency?: "Standard" | "High" | "Critical"
     triggerSource?: "Manual Request" | "Auto-Threshold"
+    neededByDate?: string
     notes?: string
   },
 ): { ok: true; deficit: DeficitQueueEntry } | { ok: false; error: string } {
@@ -639,6 +640,26 @@ export function createReplenishmentRequest(
   const qty = Math.floor(Number(payload.quantity))
   if (!Number.isFinite(qty) || qty < 1) {
     return { ok: false, error: "Request quantity must be at least 1." }
+  }
+
+  const cleanNeededBy = payload.neededByDate?.trim() || undefined
+  if (cleanNeededBy) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanNeededBy)) {
+      return { ok: false, error: "Enter a valid needed-by date (YYYY-MM-DD)." }
+    }
+    const [year, month, day] = cleanNeededBy.split("-").map(Number)
+    const parsed = new Date(Date.UTC(year, month - 1, day))
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      return { ok: false, error: "Enter a valid needed-by date (YYYY-MM-DD)." }
+    }
+    const todayManila = getManilaNowParts().dateKey
+    if (cleanNeededBy < todayManila) {
+      return { ok: false, error: "Needed-by date cannot be in the past." }
+    }
   }
 
   return mutateOperationsStore((draft) => {
@@ -679,6 +700,19 @@ export function createReplenishmentRequest(
         ? Number(payload.unitCost)
         : undefined
 
+    const cleanVendorId = payload.preferredVendorId?.trim() || undefined
+    if (cleanVendorId) {
+      const vendor = (draft.vendors ?? []).find((v) => v.id === cleanVendorId)
+      if (
+        !vendor ||
+        vendor.status !== "Active" ||
+        Boolean(vendor.archivedAt) ||
+        vendor.vendorType === "Rental Asset"
+      ) {
+        return { ok: false, error: "Selected supplier is not eligible." }
+      }
+    }
+
     const deficit: DeficitQueueEntry = {
       id: `DEF-REP-${Date.now().toString().slice(-5)}-${draft.deficitQueue.length + 1}`,
       eventId: targetEventId,
@@ -693,6 +727,8 @@ export function createReplenishmentRequest(
       requiredQty: inv.availableStock + qty,
       triggerSource: payload.triggerSource ?? "Manual Request",
       ...(cleanCost !== undefined ? { unitCost: cleanCost } : {}),
+      ...(cleanVendorId ? { preferredVendorId: cleanVendorId } : {}),
+      ...(cleanNeededBy ? { neededByDate: cleanNeededBy } : {}),
       ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
       createdByName: actor.name,
       urgency: payload.urgency ?? "Standard",
@@ -1129,5 +1165,70 @@ export function receiveAcquisitionOrder(
     syncLinkedDeficitsAfterStockPosting(draft, linkedDefs, acq.assetId, delta, now)
 
     return { ok: true, addedQty: delta, status: acq.status }
+  })
+}
+
+/**
+ * Adjusts available stock for an inventory item to correct a count discrepancy,
+ * preserving existing event allocations and recording previous/new counts,
+ * reason, user, and timestamp.
+ */
+export function adjustWarehouseInventoryStock(payload: {
+  assetId: string
+  newAvailableStock: number
+  reason: string
+  actor: OpsActor
+}):
+  | { ok: true; item: WarehouseInventoryItem; adjustment: StockAdjustmentRecord }
+  | { ok: false; error: string } {
+  if (payload.actor.role !== "Warehouse Operations Manager") {
+    return {
+      ok: false,
+      error: "Only authorized Warehouse Operations Managers can adjust stock.",
+    }
+  }
+  const reason = payload.reason.trim()
+  if (!reason) {
+    return { ok: false, error: "Enter a reason for the stock adjustment." }
+  }
+  const nextAvailable = Number(payload.newAvailableStock)
+  if (!Number.isFinite(nextAvailable) || !Number.isInteger(nextAvailable) || nextAvailable < 0) {
+    return { ok: false, error: "Available stock must be a whole number 0 or greater." }
+  }
+
+  return mutateOperationsStore((draft) => {
+    const inv = draft.inventory.find((i) => i.assetId === payload.assetId)
+    if (!inv) {
+      return { ok: false, error: "Inventory asset not found." }
+    }
+    const previousTotalStock = inv.totalStock
+    const previousAvailableStock = inv.availableStock
+    const committedStock =
+      inv.allocatedStock +
+      inv.dispatchedStock +
+      inv.damagedCount +
+      inv.missingCount
+    const newTotalStock = committedStock + nextAvailable
+
+    inv.availableStock = nextAvailable
+    inv.totalStock = newTotalStock
+
+    const adjustment: StockAdjustmentRecord = {
+      id: `ADJ-${Date.now().toString().slice(-6)}-${(draft.stockAdjustments?.length ?? 0) + 1}`,
+      assetId: inv.assetId,
+      assetCode: inv.assetCode,
+      assetName: inv.name,
+      previousTotalStock,
+      newTotalStock,
+      previousAvailableStock,
+      newAvailableStock: nextAvailable,
+      delta: nextAvailable - previousAvailableStock,
+      reason,
+      adjustedByName: payload.actor.name,
+      ...(payload.actor.email ? { adjustedByEmail: payload.actor.email } : {}),
+      adjustedAt: new Date().toISOString(),
+    }
+    draft.stockAdjustments = [adjustment, ...(draft.stockAdjustments ?? [])]
+    return { ok: true, item: inv, adjustment }
   })
 }

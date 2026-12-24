@@ -36,6 +36,7 @@ import {
   formatPopupDate,
   getManilaCurrentMonth,
   getManilaNow,
+  hasEventEndedInManila,
   mondayCalendarDays,
   mondayMiniWeekdays,
   mondayShortWeekdays,
@@ -74,6 +75,7 @@ export interface CalendarViewProps {
   selectedBlock: SelectedBlockInfo | null
   setSelectedBlock: (block: SelectedBlockInfo | null) => void
   activities: CalendarActivity[]
+  currentUserEmail: string
   onCreateActivity: (data: {
     title: string
     date: string
@@ -93,6 +95,7 @@ export interface CalendarViewProps {
       tags: string[]
     },
   ) => void
+  onToggleActivityCompleted: (id: string) => void
   onUpdateActivityNote: (id: string, note: string | undefined) => void
   onDeleteActivity: (id: string) => void
 }
@@ -111,8 +114,10 @@ export default function CalendarView({
   selectedBlock,
   setSelectedBlock,
   activities,
+  currentUserEmail,
   onCreateActivity,
   onUpdateActivity,
+  onToggleActivityCompleted,
   onUpdateActivityNote,
   onDeleteActivity,
 }: CalendarViewProps) {
@@ -128,6 +133,14 @@ export default function CalendarView({
   const [showAllAgenda, setShowAllAgenda] = useState(false)
   const [showHoursDetail, setShowHoursDetail] = useState(false)
   const [calendarsExpanded, setCalendarsExpanded] = useState(false)
+  const [manilaNow, setManilaNow] = useState(() => getManilaNow())
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setManilaNow(getManilaNow())
+    }, 30_000)
+    return () => window.clearInterval(id)
+  }, [])
   const gridScrollRef = useRef<HTMLDivElement>(null)
 
   const pick = useCallback(
@@ -611,12 +624,16 @@ export default function CalendarView({
               </div>
             ) : (
               <ul className="mt-3 space-y-2" aria-label="Agenda events">
-                {agendaItems.slice(0, 5).map((item, idx) => {
+                {agendaItems.slice(0, 5).map((item) => {
                   if (item.kind === "pitch") {
                     const p = item.project
-                    const isOnSelectedDay = spans(p, day)
                     const targetDate = datePart(p.brief.start)
                     const startMin = parseMinutesOfDay(p.brief.start, 9 * 60)
+                    const hasEnded = hasEventEndedInManila(
+                      p.brief.start,
+                      p.brief.end,
+                      manilaNow,
+                    )
 
                     return (
                       <li key={`pitch-${p.id}`}>
@@ -626,17 +643,16 @@ export default function CalendarView({
                           className="flex w-full items-center gap-2.5 rounded-lg px-1 py-1 text-left transition-colors hover:bg-fg/[0.05]"
                         >
                           <span
+                            aria-label={hasEnded ? "Ended" : "Upcoming"}
+                            title={hasEnded ? "Event ended" : "Event upcoming"}
                             className={cx(
                               "grid size-[15px] shrink-0 place-items-center rounded-[4px]",
-                              isOnSelectedDay || idx === 0
+                              hasEnded
                                 ? "bg-success text-white"
                                 : "border border-line bg-elev",
                             )}
-                            aria-hidden
                           >
-                            {(isOnSelectedDay || idx === 0) && (
-                              <Check size={10} strokeWidth={3} />
-                            )}
+                            {hasEnded && <Check size={10} strokeWidth={3} aria-hidden />}
                           </span>
                           <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
                             {p.brief.title}
@@ -650,29 +666,49 @@ export default function CalendarView({
                   }
 
                   const act = item.activity
-                  const isOnSelectedDay = act.date === day
                   const targetDate = act.date
                   const startMin = parseClockMinutes(act.startTime, 9 * 60)
+                  const isOwnActivity =
+                    !act.createdByEmail ||
+                    act.createdByEmail.trim().toLowerCase() ===
+                    currentUserEmail.trim().toLowerCase()
+                  const isCompleted = Boolean(act.completed)
 
                   return (
-                    <li key={`act-${act.id}`}>
+                    <li
+                      key={`act-${act.id}`}
+                      className="flex items-center gap-1.5 rounded-lg px-1 py-0.5 transition-colors hover:bg-fg/[0.05]"
+                    >
+                      {isOwnActivity && (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isCompleted}
+                          aria-label={`Mark “${act.title}” as ${isCompleted ? "incomplete" : "complete"}`}
+                          onClick={() => onToggleActivityCompleted(act.id)}
+                          className={cx(
+                            "grid size-[15px] shrink-0 place-items-center rounded-[4px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            isCompleted
+                              ? "bg-invert text-invert-fg"
+                              : "border border-line bg-elev hover:border-foreground/40",
+                          )}
+                        >
+                          {isCompleted && <Check size={10} strokeWidth={3} aria-hidden />}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleAgendaItemClick(targetDate, startMin)}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-1 py-1 text-left transition-colors hover:bg-fg/[0.05]"
+                        className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
                       >
                         <span
                           className={cx(
-                            "grid size-[15px] shrink-0 place-items-center rounded-[4px]",
-                            isOnSelectedDay
-                              ? "bg-invert text-invert-fg"
-                              : "border border-line bg-elev",
+                            "min-w-0 flex-1 truncate text-[12.5px] font-medium",
+                            isCompleted && isOwnActivity
+                              ? "text-muted-foreground line-through"
+                              : "text-foreground",
                           )}
-                          aria-hidden
                         >
-                          {isOnSelectedDay && <Check size={10} strokeWidth={3} />}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
                           {act.title}
                         </span>
                         <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">
@@ -986,10 +1022,10 @@ export default function CalendarView({
                       const label =
                         viewMode === "day"
                           ? d.toLocaleDateString("en-US", {
-                              weekday: "long",
-                              month: "short",
-                              day: "numeric",
-                            })
+                            weekday: "long",
+                            month: "short",
+                            day: "numeric",
+                          })
                           : `${mondayShortWeekdays[dowIndex]} ${d.getDate()}`
 
                       return (

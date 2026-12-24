@@ -184,7 +184,7 @@ export default function Editor({
     ...(budgetError ? { estimatedBudget: budgetError } : {}),
   })
   const completeErrors = validate(true)
-  const checks = [
+  const liveChecks = [
     {
       label: "Client brief is complete",
       ok: Object.keys(completeErrors).length === 0,
@@ -206,8 +206,24 @@ export default function Editor({
       step: 2,
     },
   ]
-  const presentable = checks.every((c) => c.ok)
-  const baseReadinessOk = checks.slice(0, 3).every((c) => c.ok)
+  const hasApprovalOrHandoffRecord = Boolean(
+    saved?.status === "approved" &&
+      (saved.approvedAt ||
+        audit.some((a) => /approval/i.test(a.action)) ||
+        pendingHandoff?.eventManagerSaved ||
+        pendingHandoff?.warehouseSaved),
+  )
+  const checks =
+    saved?.status === "approved"
+      ? saved.approvalChecks?.length
+        ? saved.approvalChecks
+        : liveChecks.map((c) => ({
+            ...c,
+            ok: hasApprovalOrHandoffRecord ? true : c.ok,
+          }))
+      : liveChecks
+  const presentable = liveChecks.every((c) => c.ok)
+  const baseReadinessOk = liveChecks.slice(0, 3).every((c) => c.ok)
   const shortageItems = useMemo(
     () =>
       unconfirmedStock.map((row) => {
@@ -251,8 +267,11 @@ export default function Editor({
     onSaved(p)
   }
 
-  const save = async (status: "draft" | "ready") => {
-    if (busy || readOnly) return
+  const save = async (
+    status: "draft" | "ready",
+    successMessage?: string,
+  ): Promise<boolean> => {
+    if (busy || readOnly) return false
     const e = validate(status === "ready")
     setErrors(e)
     if (Object.keys(e).length) {
@@ -264,7 +283,7 @@ export default function Editor({
             ? "Complete the client brief before marking the pitch ready."
             : "Fix the highlighted brief fields before saving.",
       })
-      return
+      return false
     }
     const wasReady = saved?.status === "ready"
     if (status === "ready" && !(wasReady ? baseReadinessOk : presentable)) {
@@ -272,7 +291,7 @@ export default function Editor({
         tone: "error",
         text: "Resolve the readiness checklist before marking the pitch ready.",
       })
-      return
+      return false
     }
     setBusy(status === "ready" ? "ready" : "save")
     try {
@@ -293,18 +312,50 @@ export default function Editor({
       })
       accept(
         p,
-        status === "ready"
-          ? wasReady
-            ? unconfirmedStock.length > 0
-              ? "Changes saved. Marked for presentation is preserved; confirm replenishment before approval."
-              : "Changes saved. The pitch remains ready for presentation."
-            : "Pitch marked ready for the client presentation."
-          : saved
-            ? "Pitch saved."
-            : "Pitch created and saved as a draft.",
+        successMessage ??
+          (status === "ready"
+            ? wasReady
+              ? unconfirmedStock.length > 0
+                ? "Changes saved. Marked for presentation is preserved; confirm replenishment before approval."
+                : "Changes saved. The pitch remains ready for presentation."
+              : "Pitch marked ready for the client presentation."
+            : saved
+              ? "Pitch saved."
+              : "Pitch created and saved as a draft."),
       )
+      return true
     } catch (err) {
       fail(err)
+      return false
+    } finally {
+      setBusy("")
+    }
+  }
+
+  const saveVendorNote = async (): Promise<boolean> => {
+    if (busy || readOnly) return false
+    setBusy("save")
+    try {
+      const p = await previewStudio(user, {
+        action: "save",
+        brief: {
+          ...brief,
+          title: brief.title.trim(),
+          client: brief.client.trim(),
+          clientEmail: (brief.clientEmail ?? "").trim(),
+          venue: brief.venue.trim(),
+          theme: brief.theme.trim(),
+        },
+        id: saved?.id,
+        revision: saved?.revision ?? 0,
+        eventId: draftEventId,
+        status: saved?.status === "ready" ? "ready" : "draft",
+      })
+      accept(p, "Note saved")
+      return true
+    } catch (err) {
+      fail(err)
+      return false
     } finally {
       setBusy("")
     }
@@ -357,6 +408,7 @@ export default function Editor({
         id: target.id,
         revision: target.revision,
         approvalNote: note,
+        approvalChecks: liveChecks,
       })
       setPendingHandoff(null)
       accept(
@@ -583,6 +635,8 @@ export default function Editor({
               readOnly={readOnly}
               user={user}
               savedId={saved?.id}
+              savedRentals={saved?.brief.rentals}
+              onSaveVendorNote={saveVendorNote}
             />
           )}
         </fieldset>

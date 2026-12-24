@@ -1,21 +1,26 @@
 import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   ChevronDown,
+  ClipboardList,
   ImagePlus,
   LayoutGrid,
   List,
   Loader2,
   Maximize2,
   PackageOpen,
+  Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
+  X,
 } from "lucide-react"
 import { fieldCls } from "../../../components/admin/AdminKit"
 import Modal from "../../../components/overlay/Modal"
 import OverlayLayer from "../../../components/overlay/OverlayLayer"
+import DatePicker from "../../../components/ui/DatePicker"
 import Dropdown from "../../../components/ui/Dropdown"
+import RowMenu from "../../../components/ui/RowMenu"
 import SearchableDropdown from "../../../components/ui/SearchableDropdown"
 import {
   Badge,
@@ -39,8 +44,9 @@ import {
   textareaCls,
 } from "../../event-manager/shared"
 import {
+  GENERAL_STOCKROOM_EVENT_ID,
   addWarehouseInventoryCategory,
-  createAcquisitionOrder,
+  createReplenishmentRequest,
   createWarehouseInventoryItem,
   deleteWarehouseInventoryItem,
   evaluateWarehouseInventoryDeletion,
@@ -48,10 +54,12 @@ import {
   updateWarehouseInventoryItem,
   useOperationsStore,
   validateWarehouseInventoryItemInput,
+  type OperationsNavigationContext,
   type OpsActor,
   type WarehouseInventoryItem,
   type WarehouseInventoryValidationErrors,
 } from "../../../operations/store"
+import { getManilaNowParts } from "../../../operations/scheduling"
 import { useNotify } from "../warehouse-shared"
 import AssetDetailsModal from "./AssetDetailsModal"
 
@@ -192,9 +200,13 @@ function AssetListThumbnail({ src, label }: { src?: string; label: string }) {
 
 export default function AssetInventoryModule({
   actor,
+  onNavigate,
 }: {
   actor: OpsActor
-  onNavigate: (route: string) => void
+  onNavigate: (
+    route: string,
+    ctx?: string | Partial<OperationsNavigationContext>,
+  ) => void
 }) {
   const state = useOperationsStore()
   const notify = useNotify()
@@ -234,6 +246,11 @@ export default function AssetInventoryModule({
     state.vendors ?? [],
     editingAssetId ? draft.primaryVendorId : undefined,
   )
+  const requestSupplierOptions = getVendorSelectOptions(
+    state.vendors ?? [],
+    undefined,
+    { vendorType: "Event Asset" },
+  )
   const categories = [
     "All",
     ...Array.from(
@@ -255,7 +272,7 @@ export default function AssetInventoryModule({
     if (catFilter !== "All" && item.category !== catFilter) return false
     if (
       query.trim() &&
-      !`${item.name} ${item.assetCode} ${item.category} ${item.zone} ${item.material ?? ""} ${item.color ?? ""}`
+      !`${item.name} ${item.assetCode} ${item.category} ${item.material ?? ""} ${item.color ?? ""}`
         .toLowerCase()
         .includes(query.trim().toLowerCase())
     )
@@ -263,18 +280,64 @@ export default function AssetInventoryModule({
     return true
   })
 
-  const handleQuickReplenish = (item: WarehouseInventoryItem) => {
-    const res = createAcquisitionOrder({
-      assetId: item.assetId,
-      supplierName: "Lumière Preferred Supply Partner",
-      quantity: 20,
-      unitCost: 1200,
-      actorName: actor.name,
-      receiveImmediately: true,
-    })
-    if (res.ok) {
-      notify(`Received +20 ${item.name} into available stock.`)
+  const [requestAssetId, setRequestAssetId] = useState<string | null>(null)
+  const [requestQtyInput, setRequestQtyInput] = useState("1")
+  const [requestVendorId, setRequestVendorId] = useState("")
+  const [requestNeededBy, setRequestNeededBy] = useState("")
+  const [requestError, setRequestError] = useState("")
+
+  const todayManila = getManilaNowParts().dateKey
+
+  const openRequestReplenishment = (item: WarehouseInventoryItem) => {
+    setRequestAssetId(item.assetId)
+    setRequestQtyInput("1")
+    setRequestVendorId("")
+    setRequestNeededBy("")
+    setRequestError("")
+  }
+
+  const requestAsset = requestAssetId
+    ? state.inventory.find((i) => i.assetId === requestAssetId) ?? null
+    : null
+  const existingGeneralRequest = requestAsset
+    ? state.deficitQueue.find(
+      (d) =>
+        d.assetId === requestAsset.assetId &&
+        (d.isGeneralStockroom || d.eventId === GENERAL_STOCKROOM_EVENT_ID) &&
+        d.status !== "Fulfilled",
+    ) ?? null
+    : null
+
+  const handleSubmitReplenishment = (e: FormEvent) => {
+    e.preventDefault()
+    if (!requestAsset) return
+    setRequestError("")
+    const qty = Number(requestQtyInput.trim())
+    if (!requestQtyInput.trim() || !Number.isInteger(qty) || qty < 1) {
+      setRequestError("Enter a positive whole-number quantity.")
+      return
     }
+    const res = createReplenishmentRequest(actor, {
+      assetId: requestAsset.assetId,
+      quantity: qty,
+      preferredVendorId: requestVendorId.trim() || undefined,
+      neededByDate: requestNeededBy.trim() || undefined,
+    })
+    if (!res.ok) {
+      setRequestError(res.error)
+      return
+    }
+    setRequestAssetId(null)
+    notify("Request added to the General queue")
+  }
+
+  const handleViewRequestInGeneral = (deficitId: string) => {
+    setRequestAssetId(null)
+    onNavigate("module-replenishment-deficits", {
+      subView: "general",
+      eventId: GENERAL_STOCKROOM_EVENT_ID,
+      requestId: deficitId,
+    })
   }
 
   const selectedAsset = selectedAssetId
@@ -649,13 +712,12 @@ export default function AssetInventoryModule({
               <thead>
                 <tr className="border-b border-line text-xs uppercase tracking-wider text-muted-foreground">
                   <th className="py-3 pr-4">Asset</th>
-                  <th className="py-3 pr-4">Warehouse Zone</th>
                   <th className="py-3 pr-4">Total Stock</th>
                   <th className="py-3 pr-4">Available</th>
                   <th className="py-3 pr-4">Allocated</th>
                   <th className="py-3 pr-4">Dispatched</th>
                   <th className="py-3 pr-4">Damaged / Missing</th>
-                  <th className="py-3 text-right">Quick Replenish</th>
+                  <th className="py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -679,9 +741,6 @@ export default function AssetInventoryModule({
                             </div>
                           </div>
                         </div>
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-muted-foreground">
-                        {item.zone}
                       </td>
                       <td className="py-3 pr-4 font-semibold tabular-nums">
                         {item.totalStock}
@@ -707,17 +766,27 @@ export default function AssetInventoryModule({
                           <span className="text-muted-foreground">0</span>
                         )}
                       </td>
-                      <td className="py-3 text-right">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleQuickReplenish(item)
-                          }}
-                        >
-                          +20 Stock
-                        </Button>
+                      <td
+                        className="py-3 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex justify-end">
+                          <RowMenu
+                            label={`Actions for ${item.name}`}
+                            items={[
+                              {
+                                label: "Request stock",
+                                icon: ClipboardList,
+                                onClick: () => openRequestReplenishment(item),
+                              },
+                              {
+                                label: "Edit asset",
+                                icon: Pencil,
+                                onClick: () => openEditModal(item),
+                              },
+                            ]}
+                          />
+                        </div>
                       </td>
                     </tr>
                   )
@@ -727,6 +796,146 @@ export default function AssetInventoryModule({
           </div>
         </Card>
       )}
+
+      <Modal
+        open={Boolean(requestAsset)}
+        onClose={() => setRequestAssetId(null)}
+        title="Request stock"
+        compact
+      >
+        {requestAsset && (
+          <div className="space-y-3.5">
+            <div className="rounded-lg border border-line bg-elev/40 px-3 py-2.5 text-xs">
+              <div className="font-semibold text-foreground">
+                {requestAsset.name}
+              </div>
+              <div className="mt-0.5 text-muted-foreground">
+                SKU {requestAsset.assetCode} · Available: {requestAsset.availableStock}
+              </div>
+            </div>
+
+            {existingGeneralRequest ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-line bg-elev/30 p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">
+                      Open General request already exists
+                    </span>
+                    <Badge tone="info">{existingGeneralRequest.status}</Badge>
+                  </div>
+                  <div className="text-muted-foreground">
+                    Requested: {existingGeneralRequest.initialShortageQty ?? existingGeneralRequest.shortageQty} units · Urgency: {existingGeneralRequest.urgency}
+                    {existingGeneralRequest.neededByDate ? ` · Needed by ${existingGeneralRequest.neededByDate}` : ""}
+                  </div>
+                  {existingGeneralRequest.notes && (
+                    <div className="text-muted-foreground">{existingGeneralRequest.notes}</div>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setRequestAssetId(null)}
+                  >
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => handleViewRequestInGeneral(existingGeneralRequest.id)}
+                  >
+                    View request
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitReplenishment} className="space-y-3.5">
+                <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                  <Field label="Quantity">
+                    <Input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={requestQtyInput}
+                      onChange={(e) => {
+                        setRequestQtyInput(e.target.value)
+                        setRequestError("")
+                      }}
+                    />
+                  </Field>
+
+                  <div className="min-w-0">
+                    <span className="mb-2 block text-[14px] font-semibold text-foreground">
+                      Supplier
+                    </span>
+                    <div className="relative">
+                      <SearchableDropdown
+                        aria-label="Supplier"
+                        value={requestVendorId}
+                        onChange={(value) => {
+                          setRequestVendorId(value)
+                          setRequestError("")
+                        }}
+                        options={requestSupplierOptions}
+                        placeholder="Select supplier"
+                        searchPlaceholder="Search supplier name or type..."
+                        emptyMessage="No matching suppliers."
+                        className={cx(fieldCls, "appearance-none pr-9 text-left")}
+                      />
+                      {requestVendorId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRequestVendorId("")
+                            setRequestError("")
+                          }}
+                          aria-label="Clear supplier"
+                          className="absolute right-2.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-elev hover:text-foreground"
+                        >
+                          <X size={14} aria-hidden />
+                        </button>
+                      ) : (
+                        <ChevronDown
+                          size={16}
+                          aria-hidden
+                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <Field label="Needed-by date">
+                  <DatePicker
+                    aria-label="Needed-by date"
+                    value={requestNeededBy}
+                    min={todayManila}
+                    today={todayManila}
+                    onChange={(nextDate) => {
+                      setRequestNeededBy(nextDate)
+                      setRequestError("")
+                    }}
+                  />
+                </Field>
+
+                {requestError && (
+                  <p className="text-xs font-medium text-danger">{requestError}</p>
+                )}
+
+                <div className="flex justify-end gap-2 pt-0.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setRequestAssetId(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit">Submit request</Button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={addModalOpen}

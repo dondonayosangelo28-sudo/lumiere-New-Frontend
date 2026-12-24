@@ -691,6 +691,8 @@ export type DeficitQueueEntry = {
   requiredQty?: number
   triggerSource?: "Event Allocation" | "Manual Request" | "Auto-Threshold"
   unitCost?: number
+  preferredVendorId?: string
+  neededByDate?: string
   notes?: string
   createdByName?: string
   urgency: "Standard" | "High" | "Critical"
@@ -746,7 +748,6 @@ export type WarehouseInventoryItem = {
   assetCode: string
   name: string
   category: string
-  zone: string
   unit: string
   image: string
   thumbnailFraming?: ThumbnailFraming
@@ -983,6 +984,22 @@ export type CrewNotificationDeliveryRecord = {
   channel?: "in-app" | "email" | "sms"
 }
 
+export type StockAdjustmentRecord = {
+  id: string
+  assetId: string
+  assetCode: string
+  assetName: string
+  previousTotalStock: number
+  newTotalStock: number
+  previousAvailableStock: number
+  newAvailableStock: number
+  delta: number
+  reason: string
+  adjustedByName: string
+  adjustedByEmail?: string
+  adjustedAt: string
+}
+
 export type OperationsStoreState = {
   version: number
   migratedAt?: string
@@ -991,6 +1008,7 @@ export type OperationsStoreState = {
   leaveLetters?: LeaveLetterRecord[]
   crewNotificationDeliveries?: CrewNotificationDeliveryRecord[]
   customInventoryCategories?: string[]
+  stockAdjustments?: StockAdjustmentRecord[]
   inventory: WarehouseInventoryItem[]
   orderRequests: WarehouseOrderRequest[]
   fabricationJobs: FabricationJob[]

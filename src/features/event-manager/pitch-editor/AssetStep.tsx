@@ -39,9 +39,11 @@ import {
   type StudioUser,
 } from "../shared"
 import {
+  evaluateStockRequestStatus,
   stockConfirmationKey,
   stockThreshold,
   stockWarning,
+  type StockRequestReviewState,
 } from "../stock-policy"
 import StepHead from "./StepHead"
 
@@ -52,6 +54,8 @@ export function AssetStep({
   readOnly,
   user,
   savedId,
+  savedRentals,
+  onSaveVendorNote,
 }: {
   brief: Brief
   update: (p: Partial<Brief>) => void
@@ -59,10 +63,18 @@ export function AssetStep({
   readOnly: boolean
   user: StudioUser
   savedId?: string
+  savedRentals?: Rental[]
+  onSaveVendorNote?: () => Promise<boolean>
 }) {
   const [rental, setRental] = useState("")
   const [rentalError, setRentalError] = useState("")
-  const [requestPrompt, setRequestPrompt] = useState<{ id: string; quantity: number; available: number; shortage: number } | null>(null)
+  const [requestPrompt, setRequestPrompt] = useState<{
+    id: string
+    quantity: number
+    available: number
+    shortage: number
+    review?: Extract<StockRequestReviewState, { state: "needs_review" }>
+  } | null>(null)
   const [pendingRemoval, setPendingRemoval] = useState<{
     kind: "asset" | "custom" | "rental"
     id: string
@@ -249,10 +261,32 @@ export function AssetStep({
     setNewCustomOpen(true)
   }
 
+  const MAX_REFERENCE_PHOTOS = 5
+
   const handleCustomImagesUpload = async (files: FileList | null) => {
     if (!files || files.length === 0 || readOnly) return
     setCustomImageError("")
     setCustomTouched((prev) => ({ ...prev, images: true }))
+    const remainingSlots = Math.max(
+      0,
+      MAX_REFERENCE_PHOTOS - customDraft.referenceImages.length,
+    )
+    if (remainingSlots === 0) {
+      setCustomImageError(
+        `Maximum of ${MAX_REFERENCE_PHOTOS} reference photos reached. Remove a photo to upload another.`,
+      )
+      if (customFileInputRef.current) customFileInputRef.current.value = ""
+      return
+    }
+    if (files.length > remainingSlots) {
+      setCustomImageError(
+        remainingSlots === 1
+          ? `You can add 1 more reference photo (${MAX_REFERENCE_PHOTOS} max). Please select fewer images.`
+          : `You can add ${remainingSlots} more reference photos (${MAX_REFERENCE_PHOTOS} max). Please select fewer images.`,
+      )
+      if (customFileInputRef.current) customFileInputRef.current.value = ""
+      return
+    }
     setCustomImageUploading(true)
     const added: string[] = []
     try {
@@ -422,10 +456,70 @@ export function AssetStep({
                 const awaitingAllocation = Boolean(
                   warehouseOrder && !short && (whLine?.allocatedQty ?? 0) < approvedQty,
                 )
-                const confirmedRequest =
-                  !warehouseOrder && !!av &&
-                  !!warning &&
-                  r.stockConfirmation === stockConfirmationKey(brief, a.id, r.quantity, av.available)
+                const requestReview =
+                  !warehouseOrder && av
+                    ? evaluateStockRequestStatus(brief, r, av.available)
+                    : null
+                const renderRequestAction = () => {
+                  if (requestReview?.state === "requested") {
+                    return <Badge tone="info">Requested</Badge>
+                  }
+                  if (requestReview?.state === "needs_review" && av) {
+                    const reasons = [
+                      requestReview.uncoveredShortage > 0
+                        ? `+${requestReview.uncoveredShortage} uncovered`
+                        : null,
+                      requestReview.timingConflict
+                        ? `earlier date (${requestReview.newNeededBy})`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                    return (
+                      <>
+                        <Badge tone="warning">
+                          Needs review{reasons ? `: ${reasons}` : ""}
+                        </Badge>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            className={ghostBtn}
+                            onClick={() =>
+                              setRequestPrompt({
+                                id: a.id,
+                                quantity: r.quantity,
+                                available: av.available,
+                                shortage: short,
+                                review: requestReview,
+                              })
+                            }
+                          >
+                            <Pencil size={13} aria-hidden /> Update request
+                          </button>
+                        )}
+                      </>
+                    )
+                  }
+                  if (!readOnly && av) {
+                    return (
+                      <button
+                        type="button"
+                        className={ghostBtn}
+                        onClick={() =>
+                          setRequestPrompt({
+                            id: a.id,
+                            quantity: r.quantity,
+                            available: av.available,
+                            shortage: short,
+                          })
+                        }
+                      >
+                        <Plus size={14} aria-hidden /> Request
+                      </button>
+                    )
+                  }
+                  return null
+                }
                 return (
                   <div className={cx("em-req-row", warning && "bg-amber-500/5 ring-1 ring-inset ring-amber-500/25")} role="row" key={a.id}>
                     <span role="cell" className="em-req-asset pl-1">
@@ -479,36 +573,12 @@ export function AssetStep({
                       ) : short ? (
                         <>
                           <Badge tone="danger">Short by {short}</Badge>
-                          {confirmedRequest ? (
-                            <Badge tone="info">Request created</Badge>
-                          ) : !readOnly && av ? (
-                            <button
-                              type="button"
-                              className={ghostBtn}
-                              onClick={() =>
-                                setRequestPrompt({ id: a.id, quantity: r.quantity, available: av.available, shortage: short })
-                              }
-                            >
-                              <Plus size={14} aria-hidden /> Request
-                            </button>
-                          ) : null}
+                          {renderRequestAction()}
                         </>
                       ) : warning?.reason === "low_stock" ? (
                         <>
                           <Badge tone="warning">Low stock</Badge>
-                          {confirmedRequest ? (
-                            <Badge tone="info">Request created</Badge>
-                          ) : !readOnly && av ? (
-                            <button
-                              type="button"
-                              className={ghostBtn}
-                              onClick={() =>
-                                setRequestPrompt({ id: a.id, quantity: r.quantity, available: av.available, shortage: 0 })
-                              }
-                            >
-                              <Plus size={14} aria-hidden /> Request
-                            </button>
-                          ) : null}
+                          {renderRequestAction()}
                         </>
                       ) : r.quantity > 0 ? (
                         <span className="em-req-ok">
@@ -607,6 +677,7 @@ export function AssetStep({
                           type="file"
                           accept="image/png,image/jpeg,image/webp"
                           multiple
+                          disabled={customDraft.referenceImages.length >= MAX_REFERENCE_PHOTOS}
                           aria-label="Upload reference photos"
                           className="sr-only"
                           onChange={(e) => void handleCustomImagesUpload(e.target.files)}
@@ -615,7 +686,10 @@ export function AssetStep({
                           type="button"
                           variant="outline"
                           icon={Upload}
-                          disabled={customImageUploading}
+                          disabled={
+                            customImageUploading ||
+                            customDraft.referenceImages.length >= MAX_REFERENCE_PHOTOS
+                          }
                           onClick={() => customFileInputRef.current?.click()}
                           className="h-8 px-3 text-xs"
                         >
@@ -648,6 +722,7 @@ export function AssetStep({
                             type="button"
                             aria-label={`Remove reference image ${idx + 1}`}
                             onClick={() => {
+                              setCustomImageError("")
                               setCustomTouched((prev) => ({ ...prev, images: true }))
                               setCustomDraft((prev) => ({
                                 ...prev,
@@ -1017,12 +1092,14 @@ export function AssetStep({
                   <RentalEntry
                     key={r.id}
                     entry={r}
+                    savedNote={savedRentals?.find((sr) => sr.id === r.id)?.note}
                     readOnly={readOnly}
                     warehouseRental={whRental}
                     isPendingRemoval={
                       pendingRemoval?.kind === "rental" && pendingRemoval.id === r.id
                     }
                     onChange={(patch) => patchRental(r.id, patch)}
+                    onSaveNote={onSaveVendorNote}
                     onRemove={() =>
                       setPendingRemoval({ kind: "rental", id: r.id, name: supplierName })
                     }
@@ -1068,10 +1145,20 @@ export function AssetStep({
           </p>
         </div>
       </aside>
-      <Modal open={!!requestPrompt} onClose={() => setRequestPrompt(null)} title="Request Replenishment" compact>
+      <Modal
+        open={!!requestPrompt}
+        onClose={() => setRequestPrompt(null)}
+        title={
+          requestPrompt?.review
+            ? "Update Replenishment Request"
+            : "Request Replenishment"
+        }
+        compact
+      >
         {requestPrompt && (() => {
           const asset = assets.find((a) => a.id === requestPrompt.id)
           const remaining = Math.max(0, requestPrompt.available - requestPrompt.quantity)
+          const review = requestPrompt.review
           return (
             <div>
               <div className="rounded-xl border border-line bg-fg/[0.02] px-4 py-3.5">
@@ -1089,15 +1176,35 @@ export function AssetStep({
                   </span>
                 </p>
               </div>
-              <p className="mt-3 text-xs text-muted-foreground">
-                Creates a linked request for Warehouse Operations. Available stock stays the same.
-              </p>
+              {review ? (
+                <div className="mt-3 space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                  {review.uncoveredShortage > 0 && (
+                    <p>
+                      Existing request covered {review.snapshot.shortage} short; recalculated shortage is{" "}
+                      {review.recalculatedShortage} (+{review.uncoveredShortage} uncovered).
+                    </p>
+                  )}
+                  {review.timingConflict && (
+                    <p>
+                      Needed-by date moved earlier ({review.oldNeededBy} → {review.newNeededBy}); confirm the existing request can meet the new date.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Creates a linked request for Warehouse Operations. Available stock stays the same.
+                </p>
+              )}
             </div>
           )
         })()}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => { setRequestPrompt(null); requestAnimationFrame(() => setLocalPickerRequest((n) => n + 1)) }}>Choose alternatives</Button>
-          <Button type="button" onClick={() => { if (!requestPrompt) return; setQty(requestPrompt.id, requestPrompt.quantity, true); setRequestPrompt(null) }}>Confirm request</Button>
+          <Button type="button" variant="outline" onClick={() => setRequestPrompt(null)}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={() => { if (!requestPrompt) return; setQty(requestPrompt.id, requestPrompt.quantity, true); setRequestPrompt(null) }}>
+            {requestPrompt?.review ? "Update request" : "Confirm request"}
+          </Button>
         </div>
       </Modal>
       <Modal

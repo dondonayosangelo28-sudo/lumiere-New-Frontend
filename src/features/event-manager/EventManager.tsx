@@ -183,6 +183,8 @@ export default function EventManager({
       const created: CalendarActivity = {
         id: `act-${crypto.randomUUID()}`,
         ...data,
+        completed: false,
+        createdByEmail: user.email.trim().toLowerCase(),
         createdAt: now,
         updatedAt: now,
       }
@@ -222,6 +224,20 @@ export default function EventManager({
       setFlash({ tone: "success", text: `Updated “${patch.title}”.` })
     },
     [user, setFlash, activities],
+  )
+
+  const toggleActivityCompleted = useCallback(
+    (id: string) => {
+      const now = new Date().toISOString()
+      const next = activities.map((item) =>
+        item.id === id
+          ? { ...item, completed: !item.completed, updatedAt: now }
+          : item,
+      )
+      writeCalendarActivities(user, next)
+      setActivities(next)
+    },
+    [user, activities],
   )
 
   const updateActivityNote = useCallback(
@@ -714,8 +730,10 @@ export default function EventManager({
                 selectedBlock={calSelectedBlock}
                 setSelectedBlock={setCalSelectedBlock}
                 activities={activities}
+                currentUserEmail={user.email}
                 onCreateActivity={createActivity}
                 onUpdateActivity={updateActivity}
+                onToggleActivityCompleted={toggleActivityCompleted}
                 onUpdateActivityNote={updateActivityNote}
                 onDeleteActivity={deleteActivity}
               />

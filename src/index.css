@@ -3350,6 +3350,11 @@ html.em-theme :is(.em-panel, .em-hero, .em-theme-card, .em-asset-card, .em-state
   box-shadow: none;
 }
 
+html.em-theme:not(.dark) .em-summary {
+  background-color: var(--em-panel);
+  background-image: radial-gradient(ellipse 340px 240px at 0% 0%, color-mix(in srgb, var(--em-ink) 6%, var(--em-panel)) 0%, color-mix(in srgb, var(--em-ink) 3.5%, var(--em-panel)) 30%, color-mix(in srgb, var(--em-ink) 1%, var(--em-panel)) 65%, var(--em-panel) 100%);
+}
+
 .dark .em-asset-card,
 html.em-theme.dark :is(.em-panel, .em-hero, .em-theme-card, .em-asset-card, .em-state, .em-skeleton-card, .em-aside-card, .em-feeling, .em-pitch-card, .em-agenda-card, .em-summary, .em-notice) {
   background-color: #0e0e0e;

@@ -28,6 +28,7 @@ import {
 import { Button, IconButton, Input, Toggle, cx } from "../../../components/ui/ui"
 import Dropdown from "../../../components/ui/Dropdown"
 import ColourPicker from "../../../components/ui/ColourPicker"
+import PenColorWheelPicker from "./PenColorWheelPicker"
 import { fieldCls, ghostBtn } from "../../../components/admin/AdminKit"
 import { safePaint, validHex } from "../../../components/ui/colourValues"
 import Board, { PAGE_H, pinHeight } from "./Board"
@@ -938,7 +939,11 @@ export function CanvasSidebarPanels({
                     onClick={() => setPenColor(c)}
                   />
                 ))}
-                {swatch("Custom pen color", penColor, setPenColor)}
+                <PenColorWheelPicker
+                  color={penColor}
+                  onChange={setPenColor}
+                  isCustomActive={!PEN_COLORS.includes(penColor)}
+                />
               </div>
               <p className="mb-help">
                 Draw anywhere on a page and release to place the stroke. Each stroke becomes its own

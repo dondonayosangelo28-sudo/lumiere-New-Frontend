@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useMemo,
   useRef,
@@ -59,6 +60,8 @@ import {
   getVendorSelectOptions,
   parseVendorLeadTimeDays,
   receiveAcquisitionOrder,
+  setOperationsNavigationContext,
+  useOperationsNavigationContext,
   useOperationsStore,
   type AcquisitionOrder,
   type DeficitQueueEntry,
@@ -391,6 +394,7 @@ export default function ReplenishmentDeficitsModule({
 
   const [drawerView, setDrawerView] = useState<"order" | "receipt">("order")
   const [receiveOrderId, setReceiveOrderId] = useState("")
+  const [receiveQtyInput, setReceiveQtyInput] = useState("1")
   const [receiveError, setReceiveError] = useState("")
   const [receiptId, setReceiptId] = useState("")
   const [confirmReceiveOpen, setConfirmReceiveOpen] = useState(false)
@@ -398,6 +402,7 @@ export default function ReplenishmentDeficitsModule({
 
   // Export modal state
   const [exportOpen, setExportOpen] = useState(false)
+  const navCtx = useOperationsNavigationContext()
 
   useEffect(() => {
     if (initialSubView) {
@@ -1279,7 +1284,16 @@ export default function ReplenishmentDeficitsModule({
     return activeVendorOptions.some((o) => o.value === line.primaryVendor!.id)
   }
 
-  function resolvePreferredVendorId(assetId: string): string {
+  function resolvePreferredVendorId(
+    assetId: string,
+    requestedVendorId?: string,
+  ): string {
+    if (
+      requestedVendorId &&
+      activeVendorOptions.some((o) => o.value === requestedVendorId)
+    ) {
+      return requestedVendorId
+    }
     const inv = invById.get(assetId)
     if (
       inv?.primaryVendorId &&
@@ -1294,7 +1308,9 @@ export default function ReplenishmentDeficitsModule({
     lastDrawerLineRef.current = line
     setActiveLineId(line.id)
     setDrawerView(line.stillToOrder > 0 ? "order" : "receipt")
-    setOrderedFromVendorId(resolvePreferredVendorId(line.assetId))
+    setOrderedFromVendorId(
+      resolvePreferredVendorId(line.assetId, line.deficit?.preferredVendorId),
+    )
     setOrderQty(String(Math.max(1, line.stillToOrder || 1)))
     setOrderNote("")
     setOrderError("")
@@ -1305,8 +1321,12 @@ export default function ReplenishmentDeficitsModule({
     const firstOpen = line.openOrders[0]
     if (firstOpen) {
       setReceiveOrderId(firstOpen.id)
+      setReceiveQtyInput(
+        String(Math.max(1, firstOpen.quantity - (firstOpen.receivedQty ?? 0))),
+      )
     } else {
       setReceiveOrderId("")
+      setReceiveQtyInput("1")
     }
     setReceiveError("")
     setReceiptId(`rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
@@ -1325,9 +1345,15 @@ export default function ReplenishmentDeficitsModule({
     )
     const targetOpen = existingOpen ?? liveDrawerLine.openOrders[0]
     if (targetOpen) {
-      if (!existingOpen) setReceiveOrderId(targetOpen.id)
+      if (!existingOpen) {
+        setReceiveOrderId(targetOpen.id)
+        setReceiveQtyInput(
+          String(Math.max(1, targetOpen.quantity - (targetOpen.receivedQty ?? 0))),
+        )
+      }
     } else {
       setReceiveOrderId("")
+      setReceiveQtyInput("1")
     }
   }, [
     liveDrawerLine?.id,
@@ -1427,12 +1453,30 @@ export default function ReplenishmentDeficitsModule({
     return `${refLabel} · ${supplierLabel} (${rem} remaining)`
   }
 
+  useEffect(() => {
+    const reqId = navCtx.requestId
+    if (!reqId) return
+    const match = replacementLines.find((l) => l.deficit?.id === reqId)
+    if (match) {
+      setTab("general")
+      openLineDrawer(match)
+      setOperationsNavigationContext({ requestId: undefined })
+    }
+  }, [navCtx.requestId, replacementLines])
+
   function handleOpenConfirmReceipt(e: FormEvent) {
     e.preventDefault()
     if (!selectedReceiveOrder || receiveBusy) return
     setReceiveError("")
     if (selectedReceiveRemaining < 1) {
       setReceiveError("No outstanding units remain on this order.")
+      return
+    }
+    const qty = Math.floor(Number(receiveQtyInput))
+    if (!Number.isFinite(qty) || qty < 1 || qty > selectedReceiveRemaining) {
+      setReceiveError(
+        `Enter a quantity between 1 and ${selectedReceiveRemaining}.`,
+      )
       return
     }
     if (!receiptId) {
@@ -1447,13 +1491,21 @@ export default function ReplenishmentDeficitsModule({
     if (!selectedReceiveOrder || receiveBusy || selectedReceiveRemaining < 1) {
       return
     }
+    const qty = Math.floor(Number(receiveQtyInput))
+    if (!Number.isFinite(qty) || qty < 1 || qty > selectedReceiveRemaining) {
+      setReceiveError(
+        `Enter a quantity between 1 and ${selectedReceiveRemaining}.`,
+      )
+      setConfirmReceiveOpen(false)
+      return
+    }
     setReceiveBusy(true)
     setReceiveError("")
     try {
       const beforeStock =
         invById.get(selectedReceiveOrder.assetId)?.availableStock ?? 0
       const res = receiveAcquisitionOrder(selectedReceiveOrder.id, {
-        receiveQty: selectedReceiveRemaining,
+        receiveQty: qty,
         receiptId: receiptId || undefined,
         actorName: actor.name,
       })
@@ -2195,36 +2247,30 @@ export default function ReplenishmentDeficitsModule({
               : drawerLine.eventTitle
             : undefined
         }
-        headerClassName="pb-3"
-        bodyClassName="pt-0 pb-5"
+        headerClassName="pb-2.5"
+        bodyClassName="pt-0 pb-4"
       >
         {drawerLine && (
-          <div className="space-y-5 border-t border-line pt-4 text-[13px]">
-            <p className="leading-relaxed text-muted-foreground">
-              {drawerLine.kind === "event"
-                ? `${drawerLine.eventTitle} needs ${drawerLine.needed} units of ${drawerLine.assetName}. ${drawerLine.inStock} are in stock, so ${drawerLine.missing} are missing. ${drawerLine.totalOrderedQty} have been ordered.`
-                : `Replacement for damage/missing report needs ${drawerLine.needed} units of ${drawerLine.assetName}. ${drawerLine.inStock} are in stock, so ${drawerLine.missing} are missing. ${drawerLine.totalOrderedQty} have been ordered.`}
-            </p>
-
+          <div className="space-y-4 border-t border-line pt-3.5 text-[13px]">
             {/* Needed / In stock / Missing metric tiles */}
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-lg border border-line bg-fg/[0.03] px-3 py-2.5">
                 <div className="text-[11px] text-muted-foreground">Needed</div>
-                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
                   {drawerLine.needed}
                 </div>
               </div>
-              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+              <div className="rounded-lg border border-line bg-fg/[0.03] px-3 py-2.5">
                 <div className="text-[11px] text-muted-foreground">
                   In stock
                 </div>
-                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
                   {drawerLine.inStock}
                 </div>
               </div>
-              <div className="rounded-lg border border-line bg-fg/[0.03] p-3">
+              <div className="rounded-lg border border-line bg-fg/[0.03] px-3 py-2.5">
                 <div className="text-[11px] text-muted-foreground">Missing</div>
-                <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
                   {drawerLine.missing}
                 </div>
               </div>
@@ -2233,7 +2279,7 @@ export default function ReplenishmentDeficitsModule({
             {/* 3-Step Stepper: To order -> Ordered -> Received */}
             <ol
               aria-label={`Status progress: ${drawerLine.status}`}
-              className="grid grid-cols-3 gap-2 text-center text-xs"
+              className="flex items-start justify-between gap-2 text-center text-xs"
             >
               {(["To order", "Ordered", "Received"] as const).map(
                 (label, idx) => {
@@ -2247,145 +2293,180 @@ export default function ReplenishmentDeficitsModule({
                     drawerLine.status === "Received" || idx < step
                   const current =
                     drawerLine.status !== "Received" && idx === step
+                  const lineDone =
+                    drawerLine.status === "Received" || idx < step
                   return (
-                    <li
-                      key={label}
-                      className="flex flex-col items-center gap-1.5"
-                    >
-                      <span
-                        className={cx(
-                          "grid size-6 place-items-center rounded-full border text-[11px] font-semibold tabular-nums",
-                          done
-                            ? "border-success/40 bg-success/15 text-success"
-                            : current
-                              ? "border-foreground bg-foreground text-background"
-                              : "border-line bg-fg/[0.03] text-muted-foreground",
-                        )}
-                      >
-                        {done ? (
-                          <Check size={12} aria-hidden="true" />
-                        ) : (
-                          idx + 1
-                        )}
-                      </span>
-                      <span
-                        className={cx(
-                          current
-                            ? "font-semibold text-foreground"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {label}
-                      </span>
-                    </li>
+                    <Fragment key={label}>
+                      <li className="flex flex-col items-center gap-1.5">
+                        <span
+                          className={cx(
+                            "grid size-6 place-items-center rounded-full border text-[11px] font-semibold tabular-nums",
+                            done
+                              ? "border-success/40 bg-success/15 text-success"
+                              : current
+                                ? "border-foreground bg-foreground text-background"
+                                : "border-line bg-fg/[0.03] text-muted-foreground",
+                          )}
+                        >
+                          {done ? (
+                            <Check size={12} aria-hidden="true" />
+                          ) : (
+                            idx + 1
+                          )}
+                        </span>
+                        <span
+                          className={cx(
+                            current
+                              ? "font-semibold text-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {label}
+                        </span>
+                      </li>
+                      {idx < 2 && (
+                        <div
+                          aria-hidden="true"
+                          className={cx(
+                            "mt-3 h-0.5 flex-1 rounded-full",
+                            lineDone ? "bg-success/60" : "bg-line",
+                          )}
+                        />
+                      )}
+                    </Fragment>
                   )
                 },
               )}
             </ol>
 
-            {/* Latest update + View full history */}
-            <section className="space-y-2 border-t border-line pt-4">
-              <h3 className="text-xs font-semibold text-foreground">
-                Latest update
-              </h3>
-              {drawerUpdates[0] ? (
-                <div className="flex items-start gap-3 py-1 text-xs">
-                  <span
-                    className={cx(
-                      "grid size-7 shrink-0 place-items-center rounded-full",
-                      drawerUpdates[0].type === "Received"
-                        ? "bg-success/15 text-success"
-                        : "bg-fg/[0.08] text-foreground",
-                    )}
-                  >
-                    {drawerUpdates[0].type === "Received" ? (
-                      <PackageCheck size={14} aria-hidden="true" />
-                    ) : (
-                      <Truck size={14} aria-hidden="true" />
-                    )}
-                  </span>
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="font-semibold text-foreground">
-                      {drawerUpdates[0].type} · {drawerUpdates[0].quantity}
+            {/* Latest update */}
+            {drawerUpdates[0] && (
+              <section className="space-y-1.5 border-t border-line pt-3.5">
+                <h3 className="text-xs font-semibold text-foreground">
+                  Latest update
+                </h3>
+                <div className="space-y-1.5 py-1 text-xs">
+                  <div className="flex items-start gap-3">
+                    <span
+                      className={cx(
+                        "grid size-7 shrink-0 place-items-center rounded-full",
+                        drawerUpdates[0].type === "Received"
+                          ? "bg-success/15 text-success"
+                          : "bg-fg/[0.08] text-foreground",
+                      )}
+                    >
+                      {drawerUpdates[0].type === "Received" ? (
+                        <PackageCheck size={14} aria-hidden="true" />
+                      ) : (
+                        <Truck size={14} aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-semibold text-foreground">
+                        {drawerUpdates[0].type} · {drawerUpdates[0].quantity}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {formatManilaStamp(drawerUpdates[0].timestamp)}
+                        {drawerUpdates[0].type === "Ordered" &&
+                          drawerUpdates[0].supplierName
+                          ? ` · ${drawerUpdates[0].supplierName}`
+                          : ""}
+                      </div>
                     </div>
-                    <div className="text-muted-foreground">
-                      {formatManilaStamp(drawerUpdates[0].timestamp)}
-                      {drawerUpdates[0].type === "Ordered" &&
-                        drawerUpdates[0].supplierName
-                        ? ` · ${drawerUpdates[0].supplierName}`
-                        : ""}
+                  </div>
+                  {drawerUpdates[0].note.trim() && (
+                    <p className="break-words text-muted-foreground">
+                      {drawerUpdates[0].type === "Ordered"
+                        ? `Note: ${drawerUpdates[0].note.trim()}`
+                        : drawerUpdates[0].note.trim()}
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Place order / Receive shipment section */}
+            <section className="space-y-3 border-t border-line pt-3.5">
+              {(() => {
+                const isReceiveView =
+                  drawerLine.onTheWay > 0 &&
+                  Boolean(selectedReceiveOrder) &&
+                  (drawerLine.stillToOrder === 0 || drawerView === "receipt")
+                const canToggleView =
+                  drawerLine.stillToOrder > 0 &&
+                  drawerLine.openOrders.length > 0 &&
+                  drawerLine.onTheWay > 0
+                if (!isReceiveView && !canToggleView) return null
+                return (
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      {isReceiveView && (
+                        <>
+                          <h3 className="text-xs font-semibold text-foreground">
+                            Receive shipment
+                          </h3>
+                          {selectedReceiveOrder &&
+                            drawerLine.openOrders.length === 1 && (
+                              <p className="text-xs text-muted-foreground">
+                                {selectedReceiveOrder.poNumber?.trim()
+                                  ? `${selectedReceiveOrder.poNumber.trim()} · `
+                                  : ""}
+                                {selectedReceiveOrder.supplierName ||
+                                  "Supplier not recorded"}
+                                {(selectedReceiveOrder.receivedQty ?? 0) > 0
+                                  ? ` (${selectedReceiveOrder.receivedQty} of ${selectedReceiveOrder.quantity} already received)`
+                                  : ""}
+                              </p>
+                            )}
+                        </>
+                      )}
                     </div>
-                    {drawerUpdates[0].note && (
-                      <p className="break-words text-muted-foreground">
-                        {drawerUpdates[0].note}
-                      </p>
+                    {canToggleView && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDrawerView((v) =>
+                            v === "order" ? "receipt" : "order",
+                          )
+                        }
+                        className="cursor-pointer text-xs font-semibold text-foreground/85 hover:text-foreground hover:underline"
+                      >
+                        {drawerView === "order"
+                          ? `Record delivery (${drawerLine.onTheWay})`
+                          : "Back to order"}
+                      </button>
                     )}
                   </div>
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  No order or receipt updates yet.
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setHistoryLineFilter(drawerLine.id)
-                  setHistoryQuery("")
-                  setHistoryMonth("All")
-                  setHistoryYear("All")
-                  setHistoryType("All")
-                  setHistoryEvent("All")
-                  setHistoryStatusFilter("All")
-                  setHistoryLimit(25)
-                  setTab("history")
-                  setActiveLineId(null)
-                }}
-                className="cursor-pointer text-xs font-semibold text-foreground/85 hover:text-foreground hover:underline"
-              >
-                View full history
-              </button>
-            </section>
-
-            {/* Update status section */}
-            <section className="space-y-3 border-t border-line pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-foreground">
-                  Update status
-                </h3>
-                {drawerLine.stillToOrder > 0 &&
-                  drawerLine.openOrders.length > 0 &&
-                  drawerLine.onTheWay > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDrawerView((v) =>
-                          v === "order" ? "receipt" : "order",
-                        )
-                      }
-                      className="cursor-pointer text-xs font-semibold text-foreground/85 hover:text-foreground hover:underline"
-                    >
-                      {drawerView === "order"
-                        ? `Record delivery (${drawerLine.onTheWay})`
-                        : "Back to order"}
-                    </button>
-                  )}
-              </div>
+                )
+              })()}
 
               {drawerLine.stillToOrder > 0 &&
                 (drawerView === "order" || drawerLine.openOrders.length === 0) && (
                   <form onSubmit={handlePlaceOrder} className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span>
-                        Order by{" "}
-                        {drawerLine.orderByDateKey
-                          ? formatManilaDateShort(drawerLine.orderByDateKey)
-                          : "—"}
-                      </span>
-                      {drawerLine.alertLevel && (
-                        <AlertChip level={drawerLine.alertLevel} />
-                      )}
-                    </div>
+                    {(drawerLine.orderByDateKey ||
+                      drawerLine.deficit?.neededByDate?.trim() ||
+                      drawerLine.alertLevel) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        {drawerLine.orderByDateKey ? (
+                          <span>
+                            Order by{" "}
+                            {formatManilaDateShort(drawerLine.orderByDateKey)}
+                          </span>
+                        ) : drawerLine.deficit?.neededByDate?.trim() ? (
+                          <span>
+                            Needed by{" "}
+                            {formatManilaDateShort(
+                              drawerLine.deficit.neededByDate.trim(),
+                            )}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        {drawerLine.alertLevel && (
+                          <AlertChip level={drawerLine.alertLevel} />
+                        )}
+                      </div>
+                    )}
 
                     {orderError && (
                       <div
@@ -2414,7 +2495,7 @@ export default function ReplenishmentDeficitsModule({
                     {(() => {
                       const hasEligiblePrimary = hasEligiblePrimaryVendorForLine(drawerLine)
                       return (
-                        <Field label={hasEligiblePrimary ? "Ordered from *" : "Ordered from (optional)"}>
+                        <Field label={hasEligiblePrimary ? "Ordered from *" : "Ordered from"}>
                           <div className="relative">
                             <Dropdown
                               aria-label="Ordered from supplier"
@@ -2429,7 +2510,7 @@ export default function ReplenishmentDeficitsModule({
                               )}
                             >
                               {activeVendorOptions.length === 0 ? (
-                                <option value="">No eligible suppliers (optional)</option>
+                                <option value="">No eligible suppliers</option>
                               ) : (
                                 <>
                                   {!hasEligiblePrimary && (
@@ -2508,12 +2589,24 @@ export default function ReplenishmentDeficitsModule({
                       </div>
                     )}
 
-                    {drawerLine.openOrders.length > 1 ? (
+                    {drawerLine.openOrders.length > 1 && (
                       <Field label="Order to receive">
                         <SelectField
                           label="Order to receive"
                           value={selectedReceiveOrder.id}
-                          onChange={(nextId) => setReceiveOrderId(nextId)}
+                          onChange={(nextId) => {
+                            setReceiveOrderId(nextId)
+                            const ord = drawerLine.openOrders.find(
+                              (o) => o.id === nextId,
+                            )
+                            if (ord) {
+                              setReceiveQtyInput(
+                                String(
+                                  Math.max(1, ord.quantity - (ord.receivedQty ?? 0)),
+                                ),
+                              )
+                            }
+                          }}
                         >
                           {drawerLine.openOrders.map((ord, idx) => (
                             <option key={ord.id} value={ord.id}>
@@ -2522,29 +2615,25 @@ export default function ReplenishmentDeficitsModule({
                           ))}
                         </SelectField>
                       </Field>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">
-                        Receiving{" "}
-                        <span className="font-medium text-foreground">
-                          {selectedReceiveOrder.poNumber?.trim()
-                            ? `${selectedReceiveOrder.poNumber.trim()} · `
-                            : ""}
-                          {selectedReceiveOrder.supplierName || "Supplier not recorded"}
-                        </span>
-                        {(selectedReceiveOrder.receivedQty ?? 0) > 0
-                          ? ` (${selectedReceiveOrder.receivedQty} of ${selectedReceiveOrder.quantity} already received)`
-                          : ""}
-                      </p>
                     )}
+
+                    <Field label="Quantity accepted">
+                      <div
+                        aria-readonly="true"
+                        className="pointer-events-none flex h-10 w-full select-none items-center rounded-md border border-line bg-field px-3 text-[14px] tabular-nums text-muted-foreground dark:border-fg/[0.06] dark:bg-fg/[0.05]"
+                      >
+                        {receiveQtyInput}
+                      </div>
+                    </Field>
 
                     <Button
                       type="submit"
-                      variant="outline"
+                      variant="solid"
                       icon={PackageCheck}
                       disabled={receiveBusy || selectedReceiveRemaining < 1}
                       className="w-full justify-center"
                     >
-                      Mark as Received · {selectedReceiveRemaining}
+                      Receive {Math.min(selectedReceiveRemaining, Math.max(1, Math.floor(Number(receiveQtyInput) || 1)))} of {selectedReceiveRemaining}
                     </Button>
 
                     {drawerLine.kind === "event" &&
@@ -2599,7 +2688,10 @@ export default function ReplenishmentDeficitsModule({
         {selectedReceiveOrder && drawerLine && (
           <div className="space-y-4 text-[13px]">
             {(() => {
-              const qty = selectedReceiveRemaining
+              const qty = Math.min(
+                selectedReceiveRemaining,
+                Math.max(1, Math.floor(Number(receiveQtyInput) || 1)),
+              )
               const before = drawerLine.inStock
               const after = before + qty
               const orderRef = selectedReceiveOrder.poNumber?.trim()
@@ -2873,6 +2965,11 @@ export function StockLinesTable({
                     <span className="font-medium text-foreground">
                       {line.assetName}
                     </span>
+                    {line.deficit?.neededByDate && (
+                      <span className="text-xs font-normal text-muted-foreground">
+                        Needed by {formatManilaDateShort(line.deficit.neededByDate)}
+                      </span>
+                    )}
                     {line.status === "To order" && line.orderByDateKey && (
                       <div className="flex flex-wrap items-center gap-1.5 text-xs font-normal text-muted-foreground">
                         <span>
