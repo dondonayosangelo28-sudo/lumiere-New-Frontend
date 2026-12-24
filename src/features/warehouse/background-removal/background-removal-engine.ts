@@ -6,7 +6,11 @@ let engineModulePromise: Promise<typeof import("@imgly/background-removal")> | u
 export function prepareBackgroundRemovalEngine() {
   engineModulePromise ??= import("@imgly/background-removal").catch((error) => {
     engineModulePromise = undefined
-    throw error
+    throw new BackgroundRemovalError(
+      "runtime-load",
+      "Could not load the local background-removal runtime module. Refresh the page or restart the dev server if dependencies were updated.",
+      { cause: error },
+    )
   })
   return engineModulePromise
 }
@@ -16,6 +20,7 @@ const IMGLY_DATA_PUBLIC_PATH =
 
 export type BackgroundRemovalErrorKind =
   | "unsupported-runtime"
+  | "runtime-load"
   | "download"
   | "initialization"
   | "processing"
@@ -96,6 +101,21 @@ function classifyError(
   const rawMessage =
     err instanceof Error ? err.message : typeof err === "string" ? err : ""
   const lower = rawMessage.toLowerCase()
+
+  if (
+    lower.includes("dynamically imported module") ||
+    lower.includes("importing a module script") ||
+    lower.includes("outdated optimize dep") ||
+    lower.includes("504") ||
+    lower.includes(".vite/deps") ||
+    lower.includes("/node_modules/")
+  ) {
+    return new BackgroundRemovalError(
+      "runtime-load",
+      "Could not load the local background-removal runtime module. Refresh the page or restart the dev server if dependencies were updated.",
+      { cause: err },
+    )
+  }
 
   if (
     lastPhase === "downloading" ||

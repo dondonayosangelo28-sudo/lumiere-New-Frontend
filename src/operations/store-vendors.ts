@@ -187,7 +187,7 @@ export function validateVendorInput(payload: VendorInput): {
       contactPerson,
       vendorType,
       category,
-      specialty: specialty || category,
+      specialty,
       email,
       phone,
       location: location || "Not specified",

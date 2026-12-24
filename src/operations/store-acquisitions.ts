@@ -256,14 +256,20 @@ export function addWarehouseInventoryCategory(
   try {
     return mutateOperationsStore((draft) => {
       const normalized = trimmed.toLowerCase()
+      const deletedSet = new Set(
+        (draft.deletedInventoryCategories ?? []).map((c) => c.trim().toLowerCase()),
+      )
       const existing = [
-        ...defaultCategories,
+        ...defaultCategories.filter((c) => !deletedSet.has(c.trim().toLowerCase())),
         ...(draft.customInventoryCategories ?? []),
         ...draft.inventory.map((item) => item.category),
       ]
       if (existing.some((cat) => cat.trim().toLowerCase() === normalized)) {
         return { ok: false as const, error: "That category already exists." }
       }
+      draft.deletedInventoryCategories = (draft.deletedInventoryCategories ?? []).filter(
+        (c) => c.trim().toLowerCase() !== normalized,
+      )
       draft.customInventoryCategories = [
         ...(draft.customInventoryCategories ?? []),
         trimmed,
@@ -274,6 +280,82 @@ export function addWarehouseInventoryCategory(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Could not save category.",
+    }
+  }
+}
+
+export function deleteWarehouseInventoryCategory(
+  rawCategoryName: string,
+  rawReplacementCategory?: string,
+):
+  | {
+      ok: true
+      deletedCategory: string
+      reassignedCount: number
+      replacementCategory?: string
+    }
+  | { ok: false; error: string } {
+  const target = rawCategoryName.trim()
+  if (!target) {
+    return { ok: false, error: "Select a category to delete." }
+  }
+
+  const replacement = rawReplacementCategory?.trim() ?? ""
+  const normalizedTarget = target.toLowerCase()
+  const normalizedReplacement = replacement.toLowerCase()
+
+  try {
+    return mutateOperationsStore((draft) => {
+      const matchingItems = draft.inventory.filter(
+        (item) => item.category.trim().toLowerCase() === normalizedTarget,
+      )
+
+      if (matchingItems.length > 0) {
+        if (!replacement) {
+          return {
+            ok: false as const,
+            error: "Choose a replacement category for assets using this category.",
+          }
+        }
+        if (normalizedReplacement === normalizedTarget) {
+          return {
+            ok: false as const,
+            error: "Replacement category must be different from the deleted category.",
+          }
+        }
+        for (const item of matchingItems) {
+          item.category = replacement
+        }
+        draft.deletedInventoryCategories = (draft.deletedInventoryCategories ?? []).filter(
+          (c) => c.trim().toLowerCase() !== normalizedReplacement,
+        )
+      }
+
+      draft.customInventoryCategories = (draft.customInventoryCategories ?? []).filter(
+        (c) => c.trim().toLowerCase() !== normalizedTarget,
+      )
+
+      const alreadyDeleted = (draft.deletedInventoryCategories ?? []).some(
+        (c) => c.trim().toLowerCase() === normalizedTarget,
+      )
+      if (!alreadyDeleted) {
+        draft.deletedInventoryCategories = [
+          ...(draft.deletedInventoryCategories ?? []),
+          target,
+        ]
+      }
+
+      return {
+        ok: true as const,
+        deletedCategory: target,
+        reassignedCount: matchingItems.length,
+        ...(matchingItems.length > 0 ? { replacementCategory: replacement } : {}),
+      }
+    })
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not delete category.",
     }
   }
 }

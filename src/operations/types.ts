@@ -1008,6 +1008,7 @@ export type OperationsStoreState = {
   leaveLetters?: LeaveLetterRecord[]
   crewNotificationDeliveries?: CrewNotificationDeliveryRecord[]
   customInventoryCategories?: string[]
+  deletedInventoryCategories?: string[]
   stockAdjustments?: StockAdjustmentRecord[]
   inventory: WarehouseInventoryItem[]
   orderRequests: WarehouseOrderRequest[]

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react"
+import { isOnsiteWorker } from "./crew-plan"
 import {
   calculateCombinedWindowCrewRecommendations,
   calculateGuestBasedEventStaffing,
   calculateJobEstimatedLaborHours,
   calculateWorkingLeadCapacity,
+  parseManilaDateTimeMs,
   validateStoreSchedulesAndWorkload,
 } from "./staffing-calculator"
 import {
@@ -14,6 +16,7 @@ import type {
   FabricationJob,
   MigrationReviewFlag,
   OperationsStoreState,
+  ShiftScheduleWindow,
   WarehouseOrderRequest,
 } from "./types"
 
@@ -536,7 +539,7 @@ export type EventStaffingAndReadinessSummary = {
     workingLeadFabricationHours?: number
     workingLeadCoordinationHours?: number
   }
-  /** 5. Confirmed Scheduled Capacity (distinct from roster & recommendations) */
+  /** 5. Confirmed Scheduled Capacity (distinct from crew plan & recommendations) */
   scheduledCapacitySummary: {
     status: "not-configured" | "configured"
     scheduledShiftCount: number
@@ -544,6 +547,15 @@ export type EventStaffingAndReadinessSummary = {
     plannedEventAndCoordinationHours: number
     displayLabel: string
     hasLegacyFreeTextSchedule: boolean
+  }
+  /** 5a. Confirmed Crew & Production Plan (Crew & Scheduling -> Confirm) */
+  crewPlanSummary: {
+    status: "confirmed" | "unconfirmed"
+    confirmed: boolean
+    hasOnsiteAssignments: boolean
+    hasTeamLead: boolean
+    hasConfirmedProductionWindows: boolean
+    displayLabel: string
   }
   /** 6. Production readiness & unresolved issues */
   readiness: {
@@ -599,6 +611,16 @@ export type ActiveCrewBlocker = {
   reason: string
   source: "production" | "onsite"
   latestReportId?: string
+}
+
+function isValidTimedShift(s: ShiftScheduleWindow): boolean {
+  if (s.status !== "scheduled" || s.needsWarehouseReview) return false
+  if (!Number.isFinite(s.plannedProductiveHours) || s.plannedProductiveHours <= 0) {
+    return false
+  }
+  const startMs = parseManilaDateTimeMs(s.startDateTime)
+  const endMs = parseManilaDateTimeMs(s.endDateTime)
+  return startMs !== null && endMs !== null && endMs > startMs
 }
 
 function isBlockerWorkReport(
@@ -896,10 +918,8 @@ export function computeWarehouseOverviewData(
         }
       }
 
-      // 5. Confirmed Scheduled Capacity
-      const activeScheduledShifts = allEventSchedules.filter(
-        (s) => s.status === "scheduled" && !s.needsWarehouseReview,
-      )
+      // 5. Confirmed Scheduled Capacity (timed shifts only)
+      const activeScheduledShifts = allEventSchedules.filter(isValidTimedShift)
       const hasLegacyFreeTextSchedule =
         order.crewAssignments.some((a) => Boolean(a.legacyScheduleText)) ||
         (order.migrationReviewFlags ?? []).some(
@@ -917,8 +937,8 @@ export function computeWarehouseOverviewData(
           plannedFabricationHours: 0,
           plannedEventAndCoordinationHours: 0,
           displayLabel: hasLegacyFreeTextSchedule
-            ? "Not configured (text schedule requires Asia/Manila times)"
-            : "Not configured",
+            ? "No timed shifts recorded (text schedule requires Asia/Manila times)"
+            : "No timed shifts recorded",
           hasLegacyFreeTextSchedule,
         }
       } else {
@@ -943,6 +963,36 @@ export function computeWarehouseOverviewData(
           hasLegacyFreeTextSchedule,
         }
       }
+
+      // 5a. Confirmed Crew & Production Plan (Crew & Scheduling -> Confirm)
+      const hasOnsiteAssignments = activeRoster.some((r) =>
+        isOnsiteWorker(order, r.crewEmail),
+      )
+      const hasTeamLead = teamLeadSummary.status === "selected"
+      const hasConfirmedProductionWindows =
+        eventJobs.length === 0 ||
+        (eventJobs.every((j) => Boolean(j.productionWindow?.confirmed)) &&
+          prodRec.status === "configured")
+      const isCrewPlanConfirmed =
+        hasOnsiteAssignments && hasTeamLead && hasConfirmedProductionWindows
+      const crewPlanSummary: EventStaffingAndReadinessSummary["crewPlanSummary"] =
+        isCrewPlanConfirmed
+          ? {
+              status: "confirmed",
+              confirmed: true,
+              hasOnsiteAssignments,
+              hasTeamLead,
+              hasConfirmedProductionWindows,
+              displayLabel: "Crew plan confirmed",
+            }
+          : {
+              status: "unconfirmed",
+              confirmed: false,
+              hasOnsiteAssignments,
+              hasTeamLead,
+              hasConfirmedProductionWindows,
+              displayLabel: "Not confirmed",
+            }
 
       // 6. Readiness & unresolved issues
       const readyToLoadJobs = eventJobs.filter(
@@ -1007,7 +1057,7 @@ export function computeWarehouseOverviewData(
       if (scheduleConflictsCount > 0) unmetRequirements.push(`${scheduleConflictsCount} schedule conflict(s)`)
       if (teamLeadSummary.status !== "selected") unmetRequirements.push("No Team Lead")
       if (rosterSummary.status === "not-configured") unmetRequirements.push("No roster members")
-      if (scheduledCapacitySummary.status === "not-configured") unmetRequirements.push("No confirmed schedule")
+      if (!crewPlanSummary.confirmed) unmetRequirements.push("No confirmed schedule")
       if (awaitingVerificationJobs > 0) unmetRequirements.push(`${awaitingVerificationJobs} awaiting verification`)
       if (inProductionJobs > 0 || unassignedOrAssignedJobs > 0) unmetRequirements.push("Custom production incomplete")
       if (stockPlannedQty > 0 && stockLoadedQty < stockPlannedQty) {
@@ -1035,7 +1085,7 @@ export function computeWarehouseOverviewData(
         prodRec.status === "partial" ||
         teamLeadSummary.status !== "selected" ||
         rosterSummary.status === "not-configured" ||
-        scheduledCapacitySummary.status === "not-configured"
+        !crewPlanSummary.confirmed
       ) {
         statusLabel =
           awaitingVerificationJobs > 0
@@ -1072,6 +1122,7 @@ export function computeWarehouseOverviewData(
         rosterSummary,
         teamLeadSummary,
         scheduledCapacitySummary,
+        crewPlanSummary,
         readiness: {
           totalJobs: eventJobs.length,
           readyToLoadJobs,

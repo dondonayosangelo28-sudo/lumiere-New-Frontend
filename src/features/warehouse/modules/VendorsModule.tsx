@@ -474,7 +474,7 @@ export default function VendorsModule({
                         {vendor.category}
                       </td>
                       <td className="px-5 py-4 align-top text-muted-foreground max-w-xs">
-                        {vendor.specialty}
+                        {vendor.specialty || "—"}
                       </td>
                       <td className="px-5 py-4 align-top">
                         <div className="text-foreground">
@@ -541,7 +541,7 @@ export default function VendorsModule({
                       </div>
                     </div>
                   </div>
-                  <div className="text-muted-foreground">{vendor.specialty}</div>
+                  <div className="text-muted-foreground">{vendor.specialty || "—"}</div>
                   <div className="grid grid-cols-1 gap-1.5 pt-1 text-[11px]">
                     <div>
                       <span className="text-muted-foreground">Location: </span>

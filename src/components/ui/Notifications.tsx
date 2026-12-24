@@ -4,10 +4,15 @@ import {
   useContext,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react"
 import { createPortal } from "react-dom"
 import { Check, CircleAlert, X } from "lucide-react"
+import {
+  getTopOverlay,
+  subscribeTopOverlay,
+} from "../overlay/OverlayLayer"
 
 export const TOAST_DURATION = 4000
 export type Notification = {
@@ -108,6 +113,12 @@ function AdminToast({
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
+  const topOverlay = useSyncExternalStore(
+    subscribeTopOverlay,
+    getTopOverlay,
+    () => null,
+  )
+
   const notify = useCallback((notification: Notification) => {
     const toast = { ...notification, id: ++nextId }
     setToasts((items) => [...items, toast])
@@ -116,16 +127,19 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     (id: number) => setToasts((items) => items.filter((t) => t.id !== id)),
     [],
   )
+
+  const portalTarget = topOverlay ? topOverlay.portalHost : document.body
+
   return (
     <NotificationContext.Provider value={notify}>
       {children}
       {createPortal(
-        <div className="pointer-events-none fixed left-[max(16px,env(safe-area-inset-left))] right-[max(16px,env(safe-area-inset-right))] top-[calc(84px+env(safe-area-inset-top))] z-[100] mx-auto flex max-w-[320px] flex-col gap-2">
+        <div className="pointer-events-none fixed left-[max(16px,env(safe-area-inset-left))] right-[max(16px,env(safe-area-inset-right))] top-[calc(84px+env(safe-area-inset-top))] z-[110] mx-auto flex max-w-[320px] flex-col gap-2">
           {toasts.map((toast) => (
             <AdminToast key={toast.id} toast={toast} dismiss={dismiss} />
           ))}
         </div>,
-        document.body,
+        portalTarget,
       )}
     </NotificationContext.Provider>
   )

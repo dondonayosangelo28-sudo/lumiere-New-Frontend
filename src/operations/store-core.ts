@@ -181,7 +181,7 @@ export function migrateOperationsStore(
   const now = rawState.migratedAt || "2026-04-13T18:00:00.000Z"
   const state: OperationsStoreState = {
     ...rawState,
-    version: Math.max(2, rawState.version || 1),
+    version: Math.max(3, rawState.version || 1),
     migratedAt: now,
     vendors: Array.isArray(rawState.vendors)
       ? rawState.vendors.map((v) => ({
@@ -210,6 +210,11 @@ export function migrateOperationsStore(
       : undefined,
     customInventoryCategories: Array.isArray(rawState.customInventoryCategories)
       ? rawState.customInventoryCategories.filter(
+        (c): c is string => typeof c === "string" && c.trim().length > 0,
+      )
+      : [],
+    deletedInventoryCategories: Array.isArray(rawState.deletedInventoryCategories)
+      ? rawState.deletedInventoryCategories.filter(
         (c): c is string => typeof c === "string" && c.trim().length > 0,
       )
       : [],
@@ -645,6 +650,20 @@ export function migrateOperationsStore(
       }
     },
   )
+
+  if (state.orderRequests.some((o) => o.isPreviewSeed)) {
+    state.deficitQueue = state.deficitQueue.filter(
+      (d) => d.id !== "def-demo-stock-request-0001",
+    )
+    state.incidentReports = state.incidentReports.filter(
+      (r) => r.id !== "inc-demo-coral-orchid-0004",
+    )
+    state.acquisitions = state.acquisitions.filter(
+      (a) =>
+        a.id !== "acq-demo-coral-orchid-0004" &&
+        a.id !== "acq-demo-pale-blue-0002",
+    )
+  }
 
   return state
 }

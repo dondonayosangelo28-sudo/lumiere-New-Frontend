@@ -1073,13 +1073,15 @@ export default function BackgroundRemovalStudioModal({
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-rose-400" />
                   <div>
                     <div className="font-medium text-rose-200">
-                      {processError.kind === "download"
-                        ? "Model download failed"
-                        : processError.kind === "initialization"
-                          ? "Runtime initialization failed"
-                          : processError.kind === "unsupported-runtime"
-                            ? "Unsupported browser runtime"
-                            : "Processing failed"}
+                      {processError.kind === "runtime-load"
+                        ? "Local runtime failed to load"
+                        : processError.kind === "download"
+                          ? "Model download failed"
+                          : processError.kind === "initialization"
+                            ? "Runtime initialization failed"
+                            : processError.kind === "unsupported-runtime"
+                              ? "Unsupported browser runtime"
+                              : "Processing failed"}
                     </div>
                     <p className="mt-0.5 leading-relaxed text-rose-200/85">
                       {processError.message}

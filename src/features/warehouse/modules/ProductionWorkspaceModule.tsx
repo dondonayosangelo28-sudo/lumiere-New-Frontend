@@ -746,11 +746,11 @@ export default function ProductionWorkspaceModule({
                       gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
                     }}
                   >
-                    <div className="sticky left-0 z-20 border-r border-line bg-card px-4 py-1.5 dark:bg-[#141414]">
+                    <div className="sticky left-0 z-30 border-r border-line bg-card px-4 py-1.5 dark:bg-[#141414]">
                       MONTH
                     </div>
                     <div
-                      className="grid"
+                      className="relative z-0 isolate grid"
                       style={{
                         gridColumn: `2 / span ${dayCount}`,
                         gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
@@ -775,11 +775,11 @@ export default function ProductionWorkspaceModule({
                       gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
                     }}
                   >
-                    <div className="sticky left-0 z-20 flex items-center border-r border-line bg-card px-4 py-2.5 text-xs font-medium text-muted-foreground dark:bg-[#141414]">
+                    <div className="sticky left-0 z-30 flex items-center border-r border-line bg-card px-4 py-2.5 text-xs font-medium text-muted-foreground dark:bg-[#141414]">
                       Event and items
                     </div>
                     <div
-                      className="grid"
+                      className="relative z-0 isolate grid"
                       style={{
                         gridColumn: `2 / span ${dayCount}`,
                         gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
@@ -871,7 +871,7 @@ export default function ProductionWorkspaceModule({
                               gridTemplateColumns: `300px repeat(${dayCount}, minmax(38px, 1fr))`,
                             }}
                           >
-                            <div className="sticky left-0 z-10 flex items-start gap-2 border-r border-line bg-card px-3 py-3.5 dark:bg-[#0e0e0e]">
+                            <div className="sticky left-0 z-30 flex items-start gap-2 border-r border-line bg-card px-3 py-3.5 dark:bg-[#0e0e0e]">
                               <button
                                 type="button"
                                 aria-label={`${isOpen ? "Collapse" : "Expand"} ${bundle.eventName}`}
@@ -909,7 +909,7 @@ export default function ProductionWorkspaceModule({
 
                             <div
                               onClick={() => toggleExpand(bundle.eventId)}
-                              className="relative flex cursor-pointer items-center py-4"
+                              className="relative z-0 isolate flex cursor-pointer items-center py-4"
                               style={{ gridColumn: `2 / span ${dayCount}` }}
                             >
                               {/* Background Day Grid Lines & Weekend Shade */}
@@ -1393,7 +1393,7 @@ function AssetGanttRow({
     >
       <div
         className={cx(
-          "sticky left-0 z-10 border-r border-line bg-card py-3 pr-3 dark:bg-[#0e0e0e]",
+          "sticky left-0 z-30 border-r border-line bg-card py-3 pr-3 dark:bg-[#0e0e0e]",
           flat ? "pl-4" : "pl-5",
         )}
       >
@@ -1446,7 +1446,7 @@ function AssetGanttRow({
       </div>
 
       <div
-        className="relative flex items-center py-4"
+        className="relative z-0 isolate flex items-center py-4"
         style={{ gridColumn: `2 / span ${dayCount}` }}
       >
         {/* Background Day Grid Lines */}

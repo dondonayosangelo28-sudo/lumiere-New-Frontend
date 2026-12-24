@@ -1077,24 +1077,11 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
         const activeRoster = (selectedOrder.eventRoster ?? []).filter(
           (r) => !r.removedAt,
         )
-        const jobById = new Map(eventJobs.map((j) => [j.id, j]))
         const currentAssignments = [
           ...(selectedOrder.eventAssignments ?? []),
           ...eventJobs.flatMap((j) => j.assignments ?? []),
         ]
-        const reportLogs = [
-          ...(selectedOrder.eventContributions ?? []),
-          ...eventJobs.flatMap((j) => j.contributions ?? []),
-        ]
-        const groupReportsCount = eventJobs.reduce(
-          (sum, j) => sum + (j.groupProgressReports?.length ?? 0),
-          0,
-        )
         const legacyCrewAssignments = selectedOrder.crewAssignments ?? []
-        const schedules = [
-          ...(selectedOrder.eventSchedules ?? []),
-          ...eventJobs.flatMap((j) => j.schedules ?? []),
-        ].filter((s) => s.status === "scheduled")
         const manifestLines = getEventManifestLines(state, selectedOrder.eventId)
         const totalPlannedManifest = manifestLines.reduce(
           (s, l) => s + l.plannedQty,
@@ -1111,12 +1098,12 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
             onClose={() => setSummaryEventId(null)}
             title="Warehouse Event Summary"
             hideHeader
-            panelClassName="max-w-[640px]! flex flex-col overflow-hidden! p-0!"
+            panelClassName="max-w-[620px]! flex flex-col overflow-hidden! p-0!"
           >
-            <div className="flex max-h-[calc(100dvh-48px)] flex-col overflow-hidden">
+            <div className="@container flex max-h-[calc(100dvh-32px)] flex-col overflow-hidden">
               {/* Fixed Header */}
-              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-line px-5 py-4">
-                <div className="min-w-[220px] flex-1 space-y-1.5">
+              <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+                <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Warehouse Event Summary
@@ -1141,28 +1128,13 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                         )}
                       </span>
                     </span>
-                    <span className="flex items-start gap-1.5">
+                    <span className="flex min-w-0 items-start gap-1.5">
                       <MapPin size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-                      <span>{selectedOrder.venue || "Not configured"}</span>
+                      <span className="min-w-0 break-words">{selectedOrder.venue || "Not configured"}</span>
                     </span>
                   </div>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    icon={ArrowRight}
-                    onClick={() => {
-                      const id = selectedOrder.eventId
-                      setSummaryEventId(null)
-                      onNavigate("module-events", {
-                        eventId: id,
-                        subView: "orders",
-                      })
-                    }}
-                  >
-                    Full Event Detail
-                  </Button>
                   <button
                     type="button"
                     onClick={() => setSummaryEventId(null)}
@@ -1182,8 +1154,8 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                     <Hammer className="size-3.5" aria-hidden="true" />
                     <span>Asset Plan &amp; Production</span>
                   </div>
-                  <div className="grid gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 sm:grid-cols-2">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 @[560px]:grid-cols-2">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Allocated Assets</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.stockLines.length > 0
@@ -1191,15 +1163,15 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Approval Status</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.approvedByName
-                          ? `Approved (${selectedOrder.approvedByName} · Rev ${selectedOrder.revisionAtApproval})`
+                          ? "Approved"
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Custom Jobs &amp; Readiness</div>
                       <div className="text-sm font-semibold text-foreground">
                         {eventJobs.length > 0
@@ -1207,7 +1179,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Open Deficits</div>
                       <div className="text-sm font-semibold text-foreground">
                         {eventDeficits.length > 0
@@ -1249,14 +1221,14 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                     <UsersRound className="size-3.5" aria-hidden="true" />
                     <span>Assigned Crew (Roster vs. Assignments)</span>
                   </div>
-                  <div className="grid gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 sm:grid-cols-2">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 @[560px]:grid-cols-2">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Explicit Team Lead</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedSummary.teamLeadSummary.displayLabel}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Event Roster Membership</div>
                       <div className="text-sm font-semibold text-foreground">
                         {activeRoster.length > 0
@@ -1264,7 +1236,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Assigned Workers</div>
                       <div className="text-sm font-semibold text-foreground">
                         {currentAssignments.length > 0
@@ -1274,83 +1246,19 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                             : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <div className="text-muted-foreground">Confirmed Scheduled Capacity</div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-muted-foreground">Crew Plan</div>
+                      <div className="text-sm font-semibold text-foreground">
+                        {selectedSummary.crewPlanSummary.displayLabel}
+                      </div>
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-muted-foreground">Scheduled Capacity</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedSummary.scheduledCapacitySummary.displayLabel}
                       </div>
                     </div>
                   </div>
-                  {currentAssignments.length > 0 ? (
-                    <div className="space-y-1.5 rounded-lg border border-line p-3">
-                      {currentAssignments.map((a) => {
-                        const job = a.jobId ? jobById.get(a.jobId) : undefined
-                        const progress = typeof a.progressPercent === "number" ? `${a.progressPercent}%` : undefined
-                        const scopeLabel = job
-                          ? `Production · ${job.spec.name}`
-                          : a.phase || a.activityType || a.role
-                        return (
-                          <div
-                            key={a.id}
-                            className="flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <span className="text-foreground">
-                                <strong>{a.crewName}</strong> · {scopeLabel}
-                                {progress ? ` · ${progress}` : ""}
-                              </span>
-                              {a.blockerReason && (
-                                <p className="text-[11px] text-danger">
-                                  Blocker: {a.blockerReason}
-                                </p>
-                              )}
-                            </div>
-                            <Badge
-                              tone={
-                                a.blockerReason
-                                  ? "danger"
-                                  : a.status === "Completed"
-                                    ? "success"
-                                    : a.status === "Submitted"
-                                      ? "info"
-                                      : "neutral"
-                              }
-                            >
-                              {a.blockerReason ? "Blocker reported" : a.status}
-                            </Badge>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : legacyCrewAssignments.length > 0 ? (
-                    <div className="space-y-1.5 rounded-lg border border-line p-3">
-                      {legacyCrewAssignments.map((c) => (
-                        <div
-                          key={c.id}
-                          className="text-foreground"
-                        >
-                          <strong>{c.crewName}</strong> · {c.duties || c.shiftLabel} ({c.schedule})
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {(reportLogs.length > 0 || groupReportsCount > 0 || selectedSummary.readiness.crewBlockersCount > 0) && (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                      <span>
-                        Crew &amp; production reports: {reportLogs.length + groupReportsCount} logged
-                      </span>
-                      {selectedSummary.readiness.crewBlockersCount > 0 && (
-                        <span className="font-semibold text-danger">
-                          · {selectedSummary.readiness.crewBlockersCount} active blocker report(s)
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {schedules.length > 0 && (
-                    <div className="text-[11px] text-muted-foreground">
-                      Scheduled windows: {schedules.length} shift window(s) configured.
-                    </div>
-                  )}
                 </section>
 
                 {/* 3. Dispatch & Logistics */}
@@ -1359,8 +1267,8 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                     <Truck className="size-3.5" aria-hidden="true" />
                     <span>Dispatch &amp; Logistics</span>
                   </div>
-                  <div className="grid gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 sm:grid-cols-2">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-xl border border-line bg-fg/[0.02] px-3.5 py-3 @[560px]:grid-cols-2">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Driver &amp; Vehicle</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.outboundDeparture?.driverName
@@ -1371,7 +1279,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Manifest Counts</div>
                       <div className="text-sm font-semibold text-foreground">
                         {manifestLines.length > 0
@@ -1379,7 +1287,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                           : "Not configured"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Departure / Arrival</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.venueArrival
@@ -1389,7 +1297,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                             : "Pending"}
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="text-muted-foreground">Return &amp; Closeout</div>
                       <div className="text-sm font-semibold text-foreground">
                         {selectedOrder.warehouseClosed
@@ -1406,7 +1314,22 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
               </div>
 
               {/* Fixed Footer */}
-              <div className="flex items-center justify-end border-t border-line bg-card px-5 py-3">
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-card px-5 py-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  icon={ArrowRight}
+                  onClick={() => {
+                    const id = selectedOrder.eventId
+                    setSummaryEventId(null)
+                    onNavigate("module-events", {
+                      eventId: id,
+                      subView: "orders",
+                    })
+                  }}
+                >
+                  Full Event Detail
+                </Button>
                 <Button type="button" onClick={() => setSummaryEventId(null)}>
                   Close Summary
                 </Button>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Combobox } from "@base-ui/react/combobox"
 import { Check, Search } from "lucide-react"
 import { cx } from "./ui"
@@ -35,6 +35,7 @@ type Props = {
   allowCustom?: boolean
   searchPlaceholder?: string
   emptyMessage?: string
+  renderFooter?: (close: () => void) => ReactNode
   "aria-label": string
 }
 
@@ -49,6 +50,7 @@ export default function SearchableDropdown({
   openRequest = 0,
   searchPlaceholder = "Search name or category…",
   emptyMessage = "No matching assets.",
+  renderFooter,
   "aria-label": label,
 }: Props) {
   const [open, setOpen] = useState(false)
@@ -175,6 +177,11 @@ export default function SearchableDropdown({
                 )
               }
             </Combobox.List>
+            {renderFooter && (
+              <div className="shrink-0 border-t border-line bg-card/60 p-1.5">
+                {renderFooter(() => setOpen(false))}
+              </div>
+            )}
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>

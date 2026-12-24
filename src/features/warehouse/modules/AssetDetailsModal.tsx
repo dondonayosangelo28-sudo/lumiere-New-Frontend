@@ -43,11 +43,15 @@ export default function AssetDetailsModal({
 
   const vendorName = useMemo(() => {
     if (!item.primaryVendorId) return "Not provided"
+    const warehouseVendor = (storeState.vendors ?? []).find(
+      (v) => v.id === item.primaryVendorId,
+    )
+    if (warehouseVendor?.name) return warehouseVendor.name
     const match = rentalCatalogOptions().find(
       (opt) => opt.value === item.primaryVendorId,
     )
     return match?.label ?? item.primaryVendorId
-  }, [item.primaryVendorId])
+  }, [item.primaryVendorId, storeState.vendors])
 
   useEffect(() => {
     setActiveTab("overview")

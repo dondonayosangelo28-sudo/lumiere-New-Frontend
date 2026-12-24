@@ -670,12 +670,16 @@ export default function OrderRequestsModule({
                 Crew &amp; Schedule Readiness
               </div>
               <div className="text-xl font-bold text-foreground">
-                {activeRoster.length > 0
-                  ? `${activeRoster.length} on roster`
-                  : "Not configured"}
+                {eventSummary?.crewPlanSummary.confirmed
+                  ? eventSummary.crewPlanSummary.displayLabel
+                  : activeRoster.length > 0
+                    ? `${activeRoster.length} on roster`
+                    : "Not configured"}
               </div>
               <p className="text-xs text-muted-foreground">
-                Capacity: {eventSummary?.scheduledCapacitySummary.displayLabel ?? "Not configured"}
+                {eventSummary?.crewPlanSummary.confirmed && activeRoster.length > 0
+                  ? `${activeRoster.length} on roster · Scheduled capacity: ${eventSummary.scheduledCapacitySummary.displayLabel}`
+                  : `Scheduled capacity: ${eventSummary?.scheduledCapacitySummary.displayLabel ?? "No timed shifts recorded"}`}
               </p>
               <button
                 type="button"

@@ -89,6 +89,7 @@ export type ReplenishmentLine = {
   deficit?: DeficitQueueEntry
   report?: FieldIncidentReport
   standaloneOrder?: AcquisitionOrder
+  sourceLabel?: "Stock request" | "Damage & Missing"
   eventId: string
   eventTitle: string
   eventDateKey?: string
@@ -751,6 +752,7 @@ export default function ReplenishmentDeficitsModule({
         id: `replacement:${report.id}`,
         kind: "replacement",
         report,
+        sourceLabel: "Damage & Missing",
         eventId: GENERAL_STOCKROOM_EVENT_ID,
         eventTitle: `Replacement for ${report.reportType.toLowerCase()} report (${report.eventTitle})`,
         assetId: inv.assetId,
@@ -817,6 +819,7 @@ export default function ReplenishmentDeficitsModule({
         id: `general:${def.id}`,
         kind: "replacement",
         deficit: def,
+        sourceLabel: def.reportId ? "Damage & Missing" : "Stock request",
         eventId: GENERAL_STOCKROOM_EVENT_ID,
         eventTitle: GENERAL_STOCKROOM_EVENT_TITLE,
         assetId: def.assetId,
@@ -832,48 +835,6 @@ export default function ReplenishmentDeficitsModule({
         status,
         linkedOrders,
         openOrders,
-        primaryVendor,
-      })
-    }
-
-    // 4. Preserve any standalone general AcquisitionOrders not tied to a deficit or report
-    for (const acq of state.acquisitions) {
-      if (matchedOrderIds.has(acq.id)) continue
-      const isGen = !acq.eventId || acq.eventId === GENERAL_STOCKROOM_EVENT_ID
-      if (!isGen) continue
-
-      const inv = invById.get(acq.assetId)
-      const primaryVendor = inv?.primaryVendorId
-        ? vendorById.get(inv.primaryVendorId)
-        : undefined
-      const rec =
-        acq.receivedQty ??
-        (acq.status === "Received & Stocked" ? acq.quantity : 0)
-      const rem =
-        acq.status === "Received & Stocked"
-          ? 0
-          : Math.max(0, acq.quantity - rec)
-      const status: LineStatus = rem > 0 ? "Ordered" : "Received"
-
-      repLines.push({
-        id: `acq:${acq.id}`,
-        kind: "replacement",
-        standaloneOrder: acq,
-        eventId: GENERAL_STOCKROOM_EVENT_ID,
-        eventTitle: acq.eventTitle ?? GENERAL_STOCKROOM_EVENT_TITLE,
-        assetId: acq.assetId,
-        assetCode: inv?.assetCode ?? acq.assetCode,
-        assetName: inv?.name ?? acq.assetName,
-        needed: acq.quantity,
-        inStock: inv?.availableStock ?? 0,
-        missing: rem,
-        onTheWay: rem,
-        stillToOrder: 0,
-        totalOrderedQty: acq.quantity,
-        totalReceivedQty: rec,
-        status,
-        linkedOrders: [acq],
-        openOrders: rem > 0 ? [acq] : [],
         primaryVendor,
       })
     }
@@ -1935,10 +1896,10 @@ export default function ReplenishmentDeficitsModule({
 
               <div>
                 <h2 className="text-base font-semibold text-foreground">
-                  Damaged and missing replacements
+                  Stockroom replenishment
                 </h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Validated reports waiting for replacement units
+                  Track stock requests and replacements for damaged or missing assets.
                 </p>
               </div>
 
@@ -2446,27 +2407,27 @@ export default function ReplenishmentDeficitsModule({
                     {(drawerLine.orderByDateKey ||
                       drawerLine.deficit?.neededByDate?.trim() ||
                       drawerLine.alertLevel) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                        {drawerLine.orderByDateKey ? (
-                          <span>
-                            Order by{" "}
-                            {formatManilaDateShort(drawerLine.orderByDateKey)}
-                          </span>
-                        ) : drawerLine.deficit?.neededByDate?.trim() ? (
-                          <span>
-                            Needed by{" "}
-                            {formatManilaDateShort(
-                              drawerLine.deficit.neededByDate.trim(),
-                            )}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        {drawerLine.alertLevel && (
-                          <AlertChip level={drawerLine.alertLevel} />
-                        )}
-                      </div>
-                    )}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                          {drawerLine.orderByDateKey ? (
+                            <span>
+                              Order by{" "}
+                              {formatManilaDateShort(drawerLine.orderByDateKey)}
+                            </span>
+                          ) : drawerLine.deficit?.neededByDate?.trim() ? (
+                            <span>
+                              Needed by{" "}
+                              {formatManilaDateShort(
+                                drawerLine.deficit.neededByDate.trim(),
+                              )}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          {drawerLine.alertLevel && (
+                            <AlertChip level={drawerLine.alertLevel} />
+                          )}
+                        </div>
+                      )}
 
                     {orderError && (
                       <div
@@ -2495,7 +2456,17 @@ export default function ReplenishmentDeficitsModule({
                     {(() => {
                       const hasEligiblePrimary = hasEligiblePrimaryVendorForLine(drawerLine)
                       return (
-                        <Field label={hasEligiblePrimary ? "Ordered from *" : "Ordered from"}>
+                        <label className="block">
+                          <span className="mb-2 flex items-center justify-between gap-2 text-[14px] font-semibold text-foreground">
+                            <span>
+                              {hasEligiblePrimary ? "Ordered from *" : "Ordered from"}
+                            </span>
+                            {!hasEligiblePrimary && (
+                              <span className="text-xs font-normal text-muted-foreground">
+                                Optional
+                              </span>
+                            )}
+                          </span>
                           <div className="relative">
                             <Dropdown
                               aria-label="Ordered from supplier"
@@ -2514,7 +2485,7 @@ export default function ReplenishmentDeficitsModule({
                               ) : (
                                 <>
                                   {!hasEligiblePrimary && (
-                                    <option value="">No supplier selected (optional)</option>
+                                    <option value="">No supplier selected</option>
                                   )}
                                   {activeVendorOptions.map((opt) => (
                                     <option key={opt.value} value={opt.value}>
@@ -2538,7 +2509,7 @@ export default function ReplenishmentDeficitsModule({
                                 : `Primary vendor: ${drawerLine.primaryVendor.name}`
                               : "No eligible primary vendor set"}
                           </span>
-                        </Field>
+                        </label>
                       )
                     })()}
 
@@ -2965,6 +2936,11 @@ export function StockLinesTable({
                     <span className="font-medium text-foreground">
                       {line.assetName}
                     </span>
+                    {line.sourceLabel && (
+                      <span className="text-xs font-normal text-muted-foreground">
+                        Source: {line.sourceLabel}
+                      </span>
+                    )}
                     {line.deficit?.neededByDate && (
                       <span className="text-xs font-normal text-muted-foreground">
                         Needed by {formatManilaDateShort(line.deficit.neededByDate)}
@@ -3094,6 +3070,11 @@ export function StockLinesTable({
                 <div className="font-semibold text-foreground">
                   {line.assetName}
                 </div>
+                {line.sourceLabel && (
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    Source: {line.sourceLabel}
+                  </div>
+                )}
                 {line.status === "To order" && line.orderByDateKey && (
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                     <span>

@@ -7,12 +7,15 @@ import {
   Check,
   CheckCircle2,
   Clock3,
+  Image as ImageIcon,
   Info,
   Lock,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Truck,
   Users,
+  Wrench,
   X,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
@@ -56,6 +59,12 @@ import { useNotify } from "../warehouse-shared"
 import CrewAvailabilityModal from "./CrewAvailabilityModal"
 import CrewScheduleTab from "./CrewScheduleTab"
 import LeaveLettersTab from "./LeaveLettersTab"
+import {
+  clearCrewPlanDraft,
+  getCrewPlanDraft,
+  revalidateRestoredCrewPlanDraft,
+  saveCrewPlanDraft,
+} from "./crewPlanDraftStorage"
 import {
   buildAutoAssignPreview,
   extractManilaDateKey,
@@ -271,6 +280,8 @@ export default function PersonnelDeploymentModule({
   const [confirmModalOpen, setConfirmModalOpen] = useState(false)
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [savingPlan, setSavingPlan] = useState(false)
+  const [draftReviewIssues, setDraftReviewIssues] = useState<string[]>([])
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false)
 
   // Synchronize drafts in the same render pass whenever the selected event changes
   // so no frame ever pairs the new event header with the previous event's schedule or crew.
@@ -284,103 +295,145 @@ export default function PersonnelDeploymentModule({
     const isConfirmed =
       jobs.length > 0 &&
       jobs.every((j) => Boolean(j.productionWindow?.confirmed))
-    const savedStart = jobs.find((j) => j.productionWindow?.startDate)
-      ?.productionWindow?.startDate
-    const savedDeadline = isConfirmed
-      ? (jobs.find((j) => j.productionWindow?.deadlineDate)?.productionWindow
-        ?.deadlineDate ?? computedDeadline)
-      : computedDeadline
+    const activeRosterCount = (order.eventRoster ?? []).filter(
+      (r) => !r.removedAt,
+    ).length
+    const confirmedNoFab =
+      jobs.length === 0 &&
+      activeRosterCount > 0 &&
+      (Boolean(order.teamLeadEmail) ||
+        (order.eventSchedules ?? []).some((s) => s.status === "scheduled"))
+    const isConfirmedInStore = jobs.length > 0 ? isConfirmed : confirmedNoFab
 
-    const twoWeekStart = shiftManilaDateKey(savedDeadline, -14)
-    const defaultStart =
-      twoWeekStart >= tomorrowKey
-        ? twoWeekStart
-        : tomorrowKey <= savedDeadline
-          ? tomorrowKey
-          : savedDeadline
-
-    const initialStart = isConfirmed
-      ? (savedStart ?? defaultStart)
-      : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
-        ? savedStart
-        : defaultStart
-
-    setStartDate(initialStart <= savedDeadline ? initialStart : savedDeadline)
-    setDeadlineDate(savedDeadline)
-
-    const nextDrafts: Record<string, JobDraftState> = {}
-    for (const job of jobs) {
-      const est =
-        job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
-      const rawBasis = job.estimateBasis ?? job.spec.estimateBasis ?? "per-unit"
-      const qty = Math.max(1, job.spec.requestedQty)
-      const isCompleteSet =
-        rawBasis === "complete-set" && est !== undefined && qty > 1
-      const perItemStr =
-        est !== undefined
-          ? isCompleteSet
-            ? String(Math.round((est / qty) * 100) / 100)
-            : String(est)
-          : ""
-      nextDrafts[job.id] = {
-        estHours: perItemStr,
-        basis: "per-unit",
-        savedCompleteSetTotal: isCompleteSet ? est : undefined,
-        initialConvertedPerItem: isCompleteSet ? perItemStr : undefined,
-        minCrew: Math.max(1, job.spec.defaultSharedShiftMinCrew ?? 1),
-        participants: [
-          ...(job.participantEmails ?? job.assignedCrewEmails ?? []),
-        ],
-        leadEmail: job.productionLeadEmail ?? job.inheritedLeadEmail ?? "",
-      }
-    }
-    setJobDrafts(nextDrafts)
-
-    const activeRoster = (order.eventRoster ?? [])
-      .filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
-      .map((r) => r.crewEmail)
-    const guestRange = getOnsiteGuestRange(order.pax)
-    setOnsiteDraftEmails(activeRoster)
-    setOnsiteLeadDraft(order.teamLeadEmail ?? activeRoster[0] ?? "")
-    setDesiredOnsiteCount(
-      activeRoster.length > 0
-        ? Math.max(
-          guestRange.minCrew,
-          Math.min(guestRange.maxCrew, activeRoster.length),
-        )
-        : guestRange.minCrew,
-    )
-    const hasExistingAssignments =
-      isConfirmed ||
-      activeRoster.length > 0 ||
-      jobs.some(
-        (j) => (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
-      )
-    setPlanGenerated(hasExistingAssignments)
-    setIsEditingConfirmed(false)
-    setEditResetOpen(false)
-    setReferenceJobId(null)
-    setConfirmModalOpen(false)
-    setConfirmError(null)
-    setGeneratedSignature(null)
-    setPlanInvalidated(false)
-
-    if (jobs.length === 0) {
-      const confirmedNoFab =
-        (order.eventRoster ?? []).some((r) => !r.removedAt) &&
-        (Boolean(order.teamLeadEmail) ||
-          (order.eventSchedules ?? []).some((s) => s.status === "scheduled"))
-      setStep(confirmedNoFab ? 3 : 2)
-      setMaxReachedStep(confirmedNoFab ? 3 : 2)
-    } else if (
-      jobs.every((j) => Boolean(j.productionWindow?.confirmed)) ||
-      isProductionWorkStarted(jobs)
-    ) {
-      setStep(3)
-      setMaxReachedStep(3)
+    const savedDraft = getCrewPlanDraft(order.eventId)
+    if (savedDraft && (!isConfirmedInStore || savedDraft.isEditingConfirmed)) {
+      const { draft: restored, reviewIssues } = revalidateRestoredCrewPlanDraft({
+        draft: savedDraft,
+        state,
+        order,
+        eventJobs: jobs,
+        availableCrew,
+        approvedLeaves,
+        todayKey,
+      })
+      setStartDate(restored.startDate)
+      setDeadlineDate(restored.deadlineDate)
+      setJobDrafts(restored.jobDrafts)
+      setOnsiteDraftEmails(restored.onsiteDraftEmails)
+      setOnsiteLeadDraft(restored.onsiteLeadDraft)
+      setDesiredOnsiteCount(restored.desiredOnsiteCount)
+      setPlanGenerated(restored.planGenerated)
+      setGeneratedSignature(restored.generatedSignature)
+      setIsEditingConfirmed(restored.isEditingConfirmed)
+      setStep(restored.step)
+      setMaxReachedStep(restored.maxReachedStep)
+      setEditResetOpen(false)
+      setReferenceJobId(null)
+      setConfirmModalOpen(false)
+      setConfirmError(null)
+      setPlanInvalidated(false)
+      setDraftReviewIssues(reviewIssues)
+      setHasUnsavedDraft(true)
     } else {
-      setStep(0)
-      setMaxReachedStep(0)
+      if (savedDraft && isConfirmedInStore && !savedDraft.isEditingConfirmed) {
+        clearCrewPlanDraft(order.eventId)
+      }
+      const savedStart = jobs.find((j) => j.productionWindow?.startDate)
+        ?.productionWindow?.startDate
+      const savedDeadline = isConfirmed
+        ? (jobs.find((j) => j.productionWindow?.deadlineDate)?.productionWindow
+          ?.deadlineDate ?? computedDeadline)
+        : computedDeadline
+
+      const twoWeekStart = shiftManilaDateKey(savedDeadline, -14)
+      const defaultStart =
+        twoWeekStart >= tomorrowKey
+          ? twoWeekStart
+          : tomorrowKey <= savedDeadline
+            ? tomorrowKey
+            : savedDeadline
+
+      const initialStart = isConfirmed
+        ? (savedStart ?? defaultStart)
+        : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
+          ? savedStart
+          : defaultStart
+
+      setStartDate(initialStart <= savedDeadline ? initialStart : savedDeadline)
+      setDeadlineDate(savedDeadline)
+
+      const nextDrafts: Record<string, JobDraftState> = {}
+      for (const job of jobs) {
+        const est =
+          job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
+        const rawBasis = job.estimateBasis ?? job.spec.estimateBasis ?? "per-unit"
+        const qty = Math.max(1, job.spec.requestedQty)
+        const isCompleteSet =
+          rawBasis === "complete-set" && est !== undefined && qty > 1
+        const perItemStr =
+          est !== undefined
+            ? isCompleteSet
+              ? String(Math.round((est / qty) * 100) / 100)
+              : String(est)
+            : ""
+        nextDrafts[job.id] = {
+          estHours: perItemStr,
+          basis: "per-unit",
+          savedCompleteSetTotal: isCompleteSet ? est : undefined,
+          initialConvertedPerItem: isCompleteSet ? perItemStr : undefined,
+          minCrew: Math.max(1, job.spec.defaultSharedShiftMinCrew ?? 1),
+          participants: [
+            ...(job.participantEmails ?? job.assignedCrewEmails ?? []),
+          ],
+          leadEmail: job.productionLeadEmail ?? job.inheritedLeadEmail ?? "",
+        }
+      }
+      setJobDrafts(nextDrafts)
+
+      const activeRoster = (order.eventRoster ?? [])
+        .filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
+        .map((r) => r.crewEmail)
+      const guestRange = getOnsiteGuestRange(order.pax)
+      setOnsiteDraftEmails(activeRoster)
+      setOnsiteLeadDraft(order.teamLeadEmail ?? activeRoster[0] ?? "")
+      setDesiredOnsiteCount(
+        activeRoster.length > 0
+          ? Math.max(
+            guestRange.minCrew,
+            Math.min(guestRange.maxCrew, activeRoster.length),
+          )
+          : guestRange.minCrew,
+      )
+      const hasExistingAssignments =
+        isConfirmed ||
+        activeRoster.length > 0 ||
+        jobs.some(
+          (j) => (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
+        )
+      setPlanGenerated(hasExistingAssignments)
+      setIsEditingConfirmed(false)
+      setEditResetOpen(false)
+      setReferenceJobId(null)
+      setConfirmModalOpen(false)
+      setConfirmError(null)
+      setGeneratedSignature(null)
+      setPlanInvalidated(false)
+      setDraftReviewIssues([])
+      setHasUnsavedDraft(false)
+
+      if (jobs.length === 0) {
+        setStep(confirmedNoFab ? 3 : 2)
+        setMaxReachedStep(confirmedNoFab ? 3 : 2)
+      } else if (
+        jobs.every((j) => Boolean(j.productionWindow?.confirmed)) ||
+        isProductionWorkStarted(jobs)
+      ) {
+        setStep(3)
+        setMaxReachedStep(3)
+      } else {
+        setStep(0)
+        setMaxReachedStep(0)
+      }
     }
   }
 
@@ -615,6 +668,99 @@ export default function PersonnelDeploymentModule({
     return map
   }, [activeRoster, availableCrew])
 
+  useEffect(() => {
+    if (!order || syncedEventId !== order.eventId) return
+    if (assignmentReadOnly) return
+
+    const baseStep: StepKey = eventJobs.length === 0 ? 2 : 0
+    const evDate = extractManilaDateKey(order.startDateTime) || todayKey
+    const computedDeadline = computeProductionDeadlineDateKey(evDate)
+    const twoWeekStart = shiftManilaDateKey(computedDeadline, -14)
+    const defaultStart =
+      twoWeekStart >= tomorrowKey
+        ? twoWeekStart
+        : tomorrowKey <= computedDeadline
+          ? tomorrowKey
+          : computedDeadline
+    const normalizedDefaultStart =
+      defaultStart <= computedDeadline ? defaultStart : computedDeadline
+
+    const hasJobDraftEdits = eventJobs.some((job) => {
+      const d = jobDrafts[job.id]
+      if (!d) return false
+      const storeEst =
+        job.estimatedHoursPerUnitOrSet ?? job.spec.estimatedHoursPerUnitOrSet
+      const estChanged =
+        storeEst === undefined
+          ? Boolean(d.estHours.trim())
+          : d.estHours !== String(storeEst)
+      return (
+        estChanged ||
+        d.participants.length > 0 ||
+        Boolean(d.leadEmail) ||
+        d.minCrew !== Math.max(1, job.spec.defaultSharedShiftMinCrew ?? 1)
+      )
+    })
+
+    const hasExistingSaved = getCrewPlanDraft(order.eventId) !== null
+    const hasChanges =
+      hasExistingSaved ||
+      isEditingConfirmed ||
+      planGenerated ||
+      step !== baseStep ||
+      maxReachedStep !== baseStep ||
+      startDate !== normalizedDefaultStart ||
+      onsiteDraftEmails.length > 0 ||
+      Boolean(onsiteLeadDraft) ||
+      hasJobDraftEdits
+
+    if (!hasChanges) return
+
+    saveCrewPlanDraft({
+      eventId: order.eventId,
+      step,
+      maxReachedStep,
+      startDate,
+      deadlineDate,
+      jobDrafts,
+      onsiteDraftEmails,
+      onsiteLeadDraft,
+      desiredOnsiteCount,
+      planGenerated,
+      generatedSignature,
+      isEditingConfirmed,
+      updatedAt: Date.now(),
+    })
+    setHasUnsavedDraft(true)
+  }, [
+    assignmentReadOnly,
+    deadlineDate,
+    desiredOnsiteCount,
+    eventJobs,
+    generatedSignature,
+    isEditingConfirmed,
+    jobDrafts,
+    maxReachedStep,
+    onsiteDraftEmails,
+    onsiteLeadDraft,
+    order,
+    planGenerated,
+    startDate,
+    step,
+    syncedEventId,
+    todayKey,
+    tomorrowKey,
+  ])
+
+  const handleDiscardDraft = () => {
+    if (!order) return
+    clearCrewPlanDraft(order.eventId)
+    setDraftReviewIssues([])
+    setHasUnsavedDraft(false)
+    setSyncedEventId(null)
+    notify("Discarded unconfirmed crew plan draft.")
+  }
+
   const updateJobDraft = (jobId: string, patch: Partial<JobDraftState>) => {
     setJobDrafts((prev) => {
       const current = prev[jobId] ?? {
@@ -805,6 +951,9 @@ export default function PersonnelDeploymentModule({
         return
       }
 
+      clearCrewPlanDraft(order.eventId)
+      setDraftReviewIssues([])
+      setHasUnsavedDraft(false)
       setConfirmModalOpen(false)
       setConfirmError(null)
       setIsEditingConfirmed(false)
@@ -985,20 +1134,38 @@ export default function PersonnelDeploymentModule({
           const prodCrew = new Set<string>()
           for (const j of eventJobs) {
             for (const em of j.participantEmails ?? j.assignedCrewEmails ?? []) {
-              if (em) prodCrew.add(em.toLowerCase())
+              if (em) prodCrew.add(em.trim().toLowerCase())
             }
             if (j.productionLeadEmail) {
-              prodCrew.add(j.productionLeadEmail.toLowerCase())
+              prodCrew.add(j.productionLeadEmail.trim().toLowerCase())
             }
           }
-          const onsiteSet = new Set<string>(
-            [
-              ...activeRoster.map((r) => r.crewEmail),
-              ...(order.teamLeadEmail ? [order.teamLeadEmail] : []),
-            ]
-              .filter(Boolean)
-              .map((e) => e.toLowerCase()),
-          )
+          const onsiteRoster: { crewEmail: string; crewName: string }[] = []
+          const seenOnsite = new Set<string>()
+          for (const r of activeRoster) {
+            const em = r.crewEmail.trim().toLowerCase()
+            if (!em || seenOnsite.has(em)) continue
+            if (!isOnsiteWorker(order, r.crewEmail)) continue
+            seenOnsite.add(em)
+            onsiteRoster.push({
+              crewEmail: r.crewEmail,
+              crewName: r.crewName || crewNameByEmail.get(em) || r.crewEmail,
+            })
+          }
+          if (order.teamLeadEmail) {
+            const leadEm = order.teamLeadEmail.trim().toLowerCase()
+            if (leadEm && !seenOnsite.has(leadEm)) {
+              seenOnsite.add(leadEm)
+              onsiteRoster.push({
+                crewEmail: order.teamLeadEmail,
+                crewName:
+                  order.teamLeadName ||
+                  crewNameByEmail.get(leadEm) ||
+                  order.teamLeadEmail,
+              })
+            }
+          }
+          const onsiteSet = seenOnsite
           const allAssignedEmails = Array.from(new Set([...prodCrew, ...onsiteSet]))
           const deliveryRecords = (state.crewNotificationDeliveries ?? []).filter(
             (d) => d.eventId === order.eventId && Boolean(d.deliveredAt?.trim()),
@@ -1007,6 +1174,7 @@ export default function PersonnelDeploymentModule({
             deliveryRecords.map((d) => d.crewEmail.toLowerCase()),
           )
           const hasAnyCrewData =
+            onsiteRoster.length > 0 ||
             activeRoster.length > 0 ||
             Boolean(order.teamLeadEmail) ||
             eventJobs.some(
@@ -1035,7 +1203,7 @@ export default function PersonnelDeploymentModule({
                           Onsite Crew &amp; Team Lead
                         </h3>
                         <Badge tone="neutral">
-                          {activeRoster.length} on roster
+                          {onsiteRoster.length} on roster
                         </Badge>
                       </div>
                       <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
@@ -1057,13 +1225,13 @@ export default function PersonnelDeploymentModule({
                           </p>
                         </div>
                       </div>
-                      {activeRoster.length === 0 ? (
+                      {onsiteRoster.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
                           No onsite roster members assigned.
                         </p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {activeRoster.map((member) => (
+                          {onsiteRoster.map((member) => (
                             <span
                               key={member.crewEmail}
                               className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elev/50 px-2.5 py-1 text-xs text-foreground"
@@ -1101,15 +1269,35 @@ export default function PersonnelDeploymentModule({
                             const crewEmails =
                               job.participantEmails ?? job.assignedCrewEmails ?? []
                             const win = job.productionWindow
+                            const thumb =
+                              job.verifiedPhotoUrl ||
+                              job.spec.referenceImages?.[0] ||
+                              ""
                             return (
                               <div
                                 key={job.id}
                                 className="rounded-lg border border-line bg-elev/30 p-3 text-xs space-y-1.5"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-foreground">
-                                    {job.spec.name}
-                                  </span>
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt={job.spec.name}
+                                        className="size-5 shrink-0 rounded border border-line bg-elev object-cover"
+                                      />
+                                    ) : (
+                                      <div
+                                        aria-hidden="true"
+                                        className="grid size-5 shrink-0 place-items-center rounded border border-line bg-elev text-muted-foreground"
+                                      >
+                                        <ImageIcon className="size-3" />
+                                      </div>
+                                    )}
+                                    <span className="min-w-0 break-words font-semibold text-foreground">
+                                      {job.spec.name}
+                                    </span>
+                                  </div>
                                   <Badge
                                     tone={win?.confirmed ? "success" : "neutral"}
                                   >
@@ -1164,13 +1352,6 @@ export default function PersonnelDeploymentModule({
                         No production or onsite crew assigned yet.
                       </p>
                     ) : (() => {
-                      const widestRoleLabel = allAssignedEmails.some(
-                        (em) => prodCrew.has(em) && onsiteSet.has(em),
-                      )
-                        ? "Production & Onsite"
-                        : allAssignedEmails.some((em) => prodCrew.has(em))
-                          ? "Production"
-                          : "Onsite"
                       const isEmailNotified = (em: string) =>
                         deliverySet.has(em) ||
                         isCrewPlanConfirmedForEmail(state, order, em)
@@ -1185,19 +1366,7 @@ export default function PersonnelDeploymentModule({
                             <thead>
                               <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                                 <th className="px-4 py-2">Name</th>
-                                <th className="px-4 py-2 text-left">
-                                  <span className="inline-grid place-items-center">
-                                    <span className="col-start-1 row-start-1">
-                                      Role
-                                    </span>
-                                    <span
-                                      aria-hidden
-                                      className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
-                                    >
-                                      {widestRoleLabel}
-                                    </span>
-                                  </span>
-                                </th>
+                                <th className="px-4 py-2 text-left">Role</th>
                                 <th className="px-4 py-2 text-right">
                                   <span className="inline-grid place-items-center">
                                     <span className="col-start-1 row-start-1">
@@ -1232,17 +1401,7 @@ export default function PersonnelDeploymentModule({
                                       {crewNameByEmail.get(em) ?? em}
                                     </td>
                                     <td className="px-4 py-2.5 text-left text-muted-foreground">
-                                      <span className="inline-grid place-items-center">
-                                        <span className="col-start-1 row-start-1">
-                                          {roleLabel}
-                                        </span>
-                                        <span
-                                          aria-hidden
-                                          className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
-                                        >
-                                          {widestRoleLabel}
-                                        </span>
-                                      </span>
+                                      {roleLabel}
                                     </td>
                                     <td className="px-4 py-2.5 text-right">
                                       <Badge
@@ -1615,6 +1774,48 @@ export default function PersonnelDeploymentModule({
                 )}
               </Card>
 
+              {/* Unconfirmed Draft / Revalidation Banner */}
+              {(draftReviewIssues.length > 0 ||
+                (hasUnsavedDraft && !effectiveConfirmedLock)) && (
+                <div
+                  role={draftReviewIssues.length > 0 ? "alert" : "status"}
+                  className={cx(
+                    "flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
+                    draftReviewIssues.length > 0
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-200 not-dark:text-amber-900"
+                      : "border-line bg-elev/40 text-muted-foreground",
+                  )}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {draftReviewIssues.length > 0 ? (
+                      <>
+                        <p className="font-semibold text-amber-300 not-dark:text-amber-900">
+                          Restored draft needs review before confirming
+                        </p>
+                        <ul className="list-disc space-y-0.5 pl-4">
+                          {draftReviewIssues.map((issue) => (
+                            <li key={issue}>{issue}</li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : (
+                      <p>
+                        Unconfirmed draft autosaved locally — assignments and
+                        notifications are published only when you confirm.
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleDiscardDraft}
+                    className="h-8 shrink-0 px-3 text-xs"
+                  >
+                    Discard draft
+                  </Button>
+                </div>
+              )}
+
               {/* Stepper Card */}
               <Card className="overflow-hidden">
                 <div
@@ -1755,13 +1956,19 @@ export default function PersonnelDeploymentModule({
                             </div>
                           )}
 
-                          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                            <div className="space-y-1.5">
+                          <div className="grid grid-cols-1 divide-y divide-line overflow-hidden rounded-xl border border-line bg-elev/30 md:grid-cols-3 md:divide-x md:divide-y-0">
+                            <div className="min-w-0 space-y-1.5 p-4">
                               <label
                                 htmlFor="prod-start-date"
-                                className="block text-xs font-medium text-foreground"
+                                className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
                               >
-                                Production start date
+                                {(assignmentReadOnly || deadlineUnavailable) && (
+                                  <Lock
+                                    className="size-3.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>Production start date</span>
                               </label>
                               <DatePicker
                                 id="prod-start-date"
@@ -1785,26 +1992,35 @@ export default function PersonnelDeploymentModule({
                               )}
                             </div>
 
-                            <div className="space-y-1.5">
-                              <p className="text-xs font-medium text-foreground">
-                                Read-only deadline
+                            <div className="min-w-0 space-y-1.5 p-4">
+                              <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                <Lock
+                                  className="size-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>Read-only deadline</span>
                               </p>
-                              <div className="flex h-10 items-center rounded-md border border-line bg-elev/40 px-3 text-sm font-medium text-foreground">
-                                {formatManilaShortDate(deadlineDate, true)}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <span className="text-sm font-semibold text-foreground">
+                                  {formatManilaShortDate(deadlineDate, true)}
+                                </span>
+                                <span className="shrink-0 rounded border border-line bg-fg/[0.06] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                                  Locked
+                                </span>
                               </div>
                               <p className="text-[11px] text-muted-foreground">
                                 Event date: {formatManilaMonthDay(eventDateKey)}
                               </p>
                             </div>
 
-                            <div className="space-y-1.5">
-                              <p className="text-xs font-medium text-foreground">
+                            <div className="min-w-0 space-y-1.5 p-4">
+                              <p className="text-xs font-medium text-muted-foreground">
                                 Production days
                               </p>
-                              <div className="flex h-10 items-center rounded-md border border-line bg-elev/40 px-3 text-sm font-semibold tabular-nums text-foreground">
+                              <p className="pt-0.5 text-sm font-semibold tabular-nums text-foreground">
                                 {productionDays}{" "}
                                 {productionDays === 1 ? "day" : "days"}
-                              </div>
+                              </p>
                             </div>
                           </div>
 
@@ -2207,7 +2423,7 @@ export default function PersonnelDeploymentModule({
                                     aria-label="Production crew info"
                                     className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                                   >
-                                    <Users size={14} aria-hidden />
+                                    <Users size={16} aria-hidden />
                                   </button>
                                 </Tooltip>
                               </div>
@@ -2235,7 +2451,7 @@ export default function PersonnelDeploymentModule({
                                     aria-label="Onsite crew info"
                                     className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                                   >
-                                    <Users size={14} aria-hidden />
+                                    <Users size={16} aria-hidden />
                                   </button>
                                 </Tooltip>
                               </div>
@@ -2298,7 +2514,7 @@ export default function PersonnelDeploymentModule({
                                     aria-label="Event team info"
                                     className="inline-flex cursor-help items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                                   >
-                                    <Users size={14} aria-hidden />
+                                    <Users size={16} aria-hidden />
                                   </button>
                                 </Tooltip>
                               </div>
@@ -2371,17 +2587,17 @@ export default function PersonnelDeploymentModule({
                                           />
                                         )}
                                         <div className="min-w-0">
-                                        <p className="text-sm font-semibold text-foreground">
-                                          {job.spec.name}
-                                        </p>
-                                        <p className="text-xs text-muted-foreground">
-                                          {job.spec.requestedQty}{" "}
-                                          {job.spec.requestedQty === 1
-                                            ? "item"
-                                            : "items"}
-                                          , {draft.estHours || "0"}h per item,{" "}
-                                          {calc?.totalHours ?? 0}h total
-                                        </p>
+                                          <p className="text-sm font-semibold text-foreground">
+                                            {job.spec.name}
+                                          </p>
+                                          <p className="text-xs text-muted-foreground">
+                                            {job.spec.requestedQty}{" "}
+                                            {job.spec.requestedQty === 1
+                                              ? "item"
+                                              : "items"}
+                                            , {draft.estHours || "0"}h per item,{" "}
+                                            {calc?.totalHours ?? 0}h total
+                                          </p>
                                         </div>
                                       </div>
                                       <Badge tone="neutral">
@@ -2612,13 +2828,18 @@ export default function PersonnelDeploymentModule({
                       {/* Side-by-side Production & Dispatch/Onsite Schedules */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                         <div className="overflow-hidden rounded-xl border border-line bg-elev/30">
-                          <div className="border-b border-line px-4 py-3.5">
-                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                              Production schedule
-                            </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              Customized asset crews
-                            </p>
+                          <div className="flex items-center gap-3 border-b border-line px-4 py-3.5">
+                            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-fg/[0.04] text-muted-foreground">
+                              <Wrench className="size-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-foreground">
+                                Production schedule
+                              </p>
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                Customized asset crews
+                              </p>
+                            </div>
                           </div>
 
                           {eventJobs.length === 0 ? (
@@ -2626,79 +2847,111 @@ export default function PersonnelDeploymentModule({
                               No custom fabrication jobs for this event.
                             </p>
                           ) : (
-                            <div className="overflow-x-auto">
-                              <table className="w-full border-collapse text-left text-xs">
-                                <thead>
-                                  <tr className="border-b border-line text-[11px] text-muted-foreground">
-                                    <th className="py-2.5 pl-4 pr-2">Asset</th>
-                                    <th className="px-2 py-2.5">Window</th>
-                                    <th className="px-2 py-2.5">Crew</th>
-                                    <th className="py-2.5 pl-2 pr-4">
-                                      Reporter / Lead
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-line">
-                                  {eventJobs.map((job) => {
-                                    const draft = jobDrafts[job.id]
-                                    const count =
-                                      draft?.participants.length ?? 0
-                                    const leadEmail =
-                                      draft?.leadEmail || draft?.participants[0]
-                                    return (
-                                      <tr key={job.id}>
-                                        <td className="py-3 pl-4 pr-2 font-medium text-foreground">
-                                          {job.spec.name}
-                                        </td>
-                                        <td className="px-2 py-3 text-muted-foreground">
+                            <div className="space-y-2.5 p-4">
+                              {eventJobs.map((job) => {
+                                const draft = jobDrafts[job.id]
+                                const count =
+                                  draft?.participants.length ?? 0
+                                const leadEmail =
+                                  draft?.leadEmail || draft?.participants[0]
+                                const thumb =
+                                  job.verifiedPhotoUrl ||
+                                  job.spec.referenceImages?.[0] ||
+                                  ""
+                                return (
+                                  <div
+                                    key={job.id}
+                                    className="space-y-3 rounded-xl border border-line bg-card/60 p-3.5 text-xs"
+                                  >
+                                    <div className="flex items-center gap-2.5">
+                                      {thumb ? (
+                                        <img
+                                          src={thumb}
+                                          alt={job.spec.name}
+                                          className="size-8 shrink-0 rounded-md border border-line bg-elev object-cover"
+                                        />
+                                      ) : (
+                                        <div
+                                          aria-hidden="true"
+                                          className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-elev text-muted-foreground"
+                                        >
+                                          <ImageIcon className="size-3.5" />
+                                        </div>
+                                      )}
+                                      <span className="min-w-0 break-words text-sm font-semibold leading-snug text-foreground">
+                                        {job.spec.name}
+                                      </span>
+                                    </div>
+
+                                    <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3">
+                                      <div className="min-w-0">
+                                        <p className="text-[11px] text-muted-foreground">
+                                          Window
+                                        </p>
+                                        <p className="mt-0.5 break-words font-semibold text-foreground">
                                           {startDate
                                             ? `${formatManilaMonthDay(startDate)} – ${formatManilaMonthDay(deadlineDate)}`
                                             : "—"}
-                                        </td>
-                                        <td className="px-2 py-3 text-foreground">
+                                        </p>
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="text-[11px] text-muted-foreground">
+                                          Crew
+                                        </p>
+                                        <p className="mt-0.5 break-words font-semibold text-foreground">
                                           {count > 1
                                             ? `Group of ${count}`
                                             : count === 1
                                               ? "Individual"
                                               : "Unassigned"}
-                                        </td>
-                                        <td className="py-3 pl-2 pr-4 text-foreground">
+                                        </p>
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="text-[11px] text-muted-foreground">
+                                          Reporter / lead
+                                        </p>
+                                        <p className="mt-0.5 break-words font-semibold text-foreground">
                                           {leadEmail
                                             ? (crewNameByEmail.get(
                                               leadEmail.toLowerCase(),
                                             ) ?? leadEmail)
                                             : "—"}
-                                        </td>
-                                      </tr>
-                                    )
-                                  })}
-                                </tbody>
-                              </table>
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )
+                              })}
                             </div>
                           )}
                         </div>
 
                         <div className="overflow-hidden rounded-xl border border-line bg-elev/30">
-                          <div className="border-b border-line px-4 py-3.5">
-                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                              Dispatch and onsite schedule
-                            </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              Truck loading and onsite asset monitoring
-                            </p>
+                          <div className="flex items-center gap-3 border-b border-line px-4 py-3.5">
+                            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-fg/[0.04] text-muted-foreground">
+                              <Truck className="size-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-foreground">
+                                Dispatch &amp; onsite schedule
+                              </p>
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                Truck loading and onsite asset monitoring
+                              </p>
+                            </div>
                           </div>
 
                           <div className="divide-y divide-line text-xs">
                             <div className="px-4 py-3">
-                              <p className="text-muted-foreground">
+                              <p className="text-[11px] text-muted-foreground">
                                 Event date
                               </p>
-                              <p className="mt-0.5 font-medium text-foreground">
+                              <p className="mt-1 font-semibold text-foreground">
                                 {formatManilaShortDate(eventDateKey, true)}
                               </p>
                             </div>
                             <div className="px-4 py-3">
-                              <p className="text-muted-foreground">
+                              <p className="text-[11px] text-muted-foreground">
                                 Onsite crew
                               </p>
                               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -2707,30 +2960,52 @@ export default function PersonnelDeploymentModule({
                                     None assigned
                                   </span>
                                 ) : (
-                                  onsiteDraftEmails.map((email) => (
-                                    <span
-                                      key={email}
-                                      className="rounded-md border border-line bg-card px-2 py-1 text-foreground"
-                                    >
-                                      {crewNameByEmail.get(
+                                  onsiteDraftEmails.map((email) => {
+                                    const crewName =
+                                      crewNameByEmail.get(
                                         email.toLowerCase(),
-                                      ) ?? email}
-                                    </span>
-                                  ))
+                                      ) ?? email
+                                    const crewNumMatch =
+                                      crewName.match(/crew\s+(\d+)/i)
+                                    const initials = crewNumMatch
+                                      ? `C${crewNumMatch[1]}`
+                                      : crewName
+                                        .split(/\s+/)
+                                        .filter(Boolean)
+                                        .slice(0, 2)
+                                        .map((p) => p[0]?.toUpperCase() ?? "")
+                                        .join("") || "?"
+                                    return (
+                                      <span
+                                        key={email}
+                                        className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card/80 py-1 pl-1.5 pr-2.5 text-xs font-medium text-foreground"
+                                      >
+                                        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-fg/10 text-[10px] font-semibold text-muted-foreground">
+                                          {initials}
+                                        </span>
+                                        <span>{crewName}</span>
+                                      </span>
+                                    )
+                                  })
                                 )}
                               </div>
                             </div>
                             <div className="px-4 py-3">
-                              <p className="text-muted-foreground">
-                                Onsite Team Lead / Reporter
+                              <p className="text-[11px] text-muted-foreground">
+                                Onsite team lead / reporter
                               </p>
-                              <p className="mt-0.5 font-medium text-foreground">
-                                {onsiteLeadDraft
-                                  ? (crewNameByEmail.get(
-                                    onsiteLeadDraft.toLowerCase(),
-                                  ) ?? onsiteLeadDraft)
-                                  : "Not selected"}
-                              </p>
+                              <div className="mt-1 flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-foreground">
+                                  {onsiteLeadDraft
+                                    ? (crewNameByEmail.get(
+                                      onsiteLeadDraft.toLowerCase(),
+                                    ) ?? onsiteLeadDraft)
+                                    : "Not selected"}
+                                </span>
+                                {onsiteLeadDraft && (
+                                  <Badge tone="success">Lead</Badge>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -2794,13 +3069,6 @@ export default function PersonnelDeploymentModule({
                                 notification delivery status.
                               </p>
                             ) : (() => {
-                              const widestRoleLabel = allEmails.some(
-                                (em) => prodCrew.has(em) && onsiteSet.has(em),
-                              )
-                                ? "Production & Onsite"
-                                : allEmails.some((em) => prodCrew.has(em))
-                                  ? "Production"
-                                  : "Onsite"
                               const isEmailNotified = (em: string) =>
                                 deliverySet.has(em) ||
                                 isCrewPlanConfirmedForEmail(state, order, em)
@@ -2815,19 +3083,7 @@ export default function PersonnelDeploymentModule({
                                     <thead>
                                       <tr className="border-b border-line bg-elev/20 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                                         <th className="px-4 py-2">Name</th>
-                                        <th className="px-4 py-2 text-left">
-                                          <span className="inline-grid place-items-center">
-                                            <span className="col-start-1 row-start-1">
-                                              Role
-                                            </span>
-                                            <span
-                                              aria-hidden
-                                              className="invisible col-start-1 row-start-1 h-0 overflow-hidden text-xs font-normal normal-case tracking-normal"
-                                            >
-                                              {widestRoleLabel}
-                                            </span>
-                                          </span>
-                                        </th>
+                                        <th className="px-4 py-2 text-left">Role</th>
                                         <th className="px-4 py-2 text-right">
                                           <span className="inline-grid place-items-center">
                                             <span className="col-start-1 row-start-1">
@@ -2862,17 +3118,7 @@ export default function PersonnelDeploymentModule({
                                               {crewNameByEmail.get(em) ?? em}
                                             </td>
                                             <td className="px-4 py-2.5 text-left text-muted-foreground">
-                                              <span className="inline-grid place-items-center">
-                                                <span className="col-start-1 row-start-1">
-                                                  {roleLabel}
-                                                </span>
-                                                <span
-                                                  aria-hidden
-                                                  className="invisible col-start-1 row-start-1 h-0 overflow-hidden"
-                                                >
-                                                  {widestRoleLabel}
-                                                </span>
-                                              </span>
+                                              {roleLabel}
                                             </td>
                                             <td className="px-4 py-2.5 text-right">
                                               <Badge

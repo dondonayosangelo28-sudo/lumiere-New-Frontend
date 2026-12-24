@@ -48,6 +48,7 @@ import {
   addWarehouseInventoryCategory,
   createReplenishmentRequest,
   createWarehouseInventoryItem,
+  deleteWarehouseInventoryCategory,
   deleteWarehouseInventoryItem,
   evaluateWarehouseInventoryDeletion,
   getVendorSelectOptions,
@@ -62,8 +63,6 @@ import {
 import { getManilaNowParts } from "../../../operations/scheduling"
 import { useNotify } from "../warehouse-shared"
 import AssetDetailsModal from "./AssetDetailsModal"
-
-const ADD_CATEGORY_OPTION = "__add_category__"
 
 const INVENTORY_CATEGORY_OPTIONS = [
   "Florals",
@@ -240,6 +239,11 @@ export default function AssetInventoryModule({
   const [addingCategory, setAddingCategory] = useState(false)
   const [newCategoryName, setNewCategoryName] = useState("")
   const [newCategoryError, setNewCategoryError] = useState("")
+  const [manageCategoriesOpen, setManageCategoriesOpen] = useState(false)
+  const [manageCategorySearch, setManageCategorySearch] = useState("")
+  const [pendingDeleteCategory, setPendingDeleteCategory] = useState<string | null>(null)
+  const [replacementCategory, setReplacementCategory] = useState("")
+  const [manageCategoryError, setManageCategoryError] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const supplierOptions = getVendorSelectOptions(
@@ -250,6 +254,9 @@ export default function AssetInventoryModule({
     state.vendors ?? [],
     undefined,
     { vendorType: "Event Asset" },
+  )
+  const deletedCategorySet = new Set(
+    (state.deletedInventoryCategories ?? []).map((c) => c.trim().toLowerCase()),
   )
   const categories = [
     "All",
@@ -262,11 +269,20 @@ export default function AssetInventoryModule({
   ]
   const modalCategories = Array.from(
     new Set([
-      ...INVENTORY_CATEGORY_OPTIONS,
+      ...INVENTORY_CATEGORY_OPTIONS.filter(
+        (cat) => !deletedCategorySet.has(cat.toLowerCase()),
+      ),
       ...(state.customInventoryCategories ?? []),
       ...state.inventory.map((i) => i.category),
     ]),
   )
+  const categoryAssetCounts = new Map<string, number>()
+  for (const item of state.inventory) {
+    const key = item.category.trim().toLowerCase()
+    categoryAssetCounts.set(key, (categoryAssetCounts.get(key) ?? 0) + 1)
+  }
+  const getCategoryAssetCount = (cat: string) =>
+    categoryAssetCounts.get(cat.trim().toLowerCase()) ?? 0
 
   const filtered = state.inventory.filter((item) => {
     if (catFilter !== "All" && item.category !== catFilter) return false
@@ -429,6 +445,48 @@ export default function AssetInventoryModule({
     setAddingCategory(false)
     setNewCategoryName("")
     setNewCategoryError("")
+  }
+
+  const openManageCategoriesModal = () => {
+    setManageCategoriesOpen(true)
+    setManageCategorySearch("")
+    setPendingDeleteCategory(null)
+    setReplacementCategory("")
+    setManageCategoryError("")
+  }
+
+  const closeManageCategoriesModal = () => {
+    setManageCategoriesOpen(false)
+    setManageCategorySearch("")
+    setPendingDeleteCategory(null)
+    setReplacementCategory("")
+    setManageCategoryError("")
+  }
+
+  const handleConfirmDeleteCategory = () => {
+    if (!pendingDeleteCategory) return
+    const inUseCount = getCategoryAssetCount(pendingDeleteCategory)
+    const res = deleteWarehouseInventoryCategory(
+      pendingDeleteCategory,
+      inUseCount > 0 ? replacementCategory : undefined,
+    )
+    if (!res.ok) {
+      setManageCategoryError(res.error)
+      return
+    }
+    const deletedLower = res.deletedCategory.toLowerCase()
+    if (draft.category.trim().toLowerCase() === deletedLower) {
+      updateField("category", "")
+    }
+    if (catFilter.trim().toLowerCase() === deletedLower) {
+      setCatFilter("All")
+    }
+    closeManageCategoriesModal()
+    notify(
+      res.reassignedCount > 0
+        ? `Deleted "${res.deletedCategory}" and moved ${res.reassignedCount} ${res.reassignedCount === 1 ? "asset" : "assets"} to "${res.replacementCategory}".`
+        : `Deleted category "${res.deletedCategory}".`,
+    )
   }
 
   const handleSaveCategory = () => {
@@ -1071,22 +1129,40 @@ export default function AssetInventoryModule({
                     <SearchableDropdown
                       aria-label="Category"
                       value={draft.category}
-                      onChange={(value) => {
-                        if (value === ADD_CATEGORY_OPTION) {
-                          setAddingCategory(true)
-                          setNewCategoryName("")
-                          setNewCategoryError("")
-                          return
-                        }
-                        updateField("category", value)
-                      }}
-                      options={[
-                        ...modalCategories.map((cat) => ({ value: cat, label: cat })),
-                        { value: ADD_CATEGORY_OPTION, label: "+ Add category" },
-                      ]}
+                      onChange={(value) => updateField("category", value)}
+                      options={modalCategories.map((cat) => ({
+                        value: cat,
+                        label: cat,
+                      }))}
                       placeholder="Select category"
                       searchPlaceholder="Search categories…"
                       emptyMessage="No categories found"
+                      renderFooter={(closeDropdown) => (
+                        <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              closeDropdown()
+                              setAddingCategory(true)
+                              setNewCategoryName("")
+                              setNewCategoryError("")
+                            }}
+                            className="cursor-pointer bg-transparent px-2 py-1.5 text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/75 focus-visible:underline"
+                          >
+                            + Add category
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              closeDropdown()
+                              openManageCategoriesModal()
+                            }}
+                            className="cursor-pointer bg-transparent px-2 py-1.5 text-right text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:underline"
+                          >
+                            Manage categories
+                          </button>
+                        </div>
+                      )}
                       className={cx(
                         fieldCls,
                         "appearance-none pr-9 text-left",
@@ -1390,6 +1466,199 @@ export default function AssetInventoryModule({
             </div>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={manageCategoriesOpen}
+        onClose={closeManageCategoriesModal}
+        title={pendingDeleteCategory ? "Delete category" : "Manage categories"}
+        compact
+        panelClassName="pb-3!"
+      >
+        {pendingDeleteCategory ? (
+          (() => {
+            const inUseCount = getCategoryAssetCount(pendingDeleteCategory)
+            const replacementOptions = modalCategories.filter(
+              (cat) =>
+                cat.trim().toLowerCase() !==
+                pendingDeleteCategory.trim().toLowerCase(),
+            )
+            return (
+              <div className="space-y-4 text-xs">
+                {inUseCount > 0 ? (
+                  <>
+                    <p className="text-muted-foreground">
+                      <strong className="text-foreground">
+                        {pendingDeleteCategory}
+                      </strong>{" "}
+                      is currently used by{" "}
+                      <strong className="text-foreground">
+                        {inUseCount} {inUseCount === 1 ? "asset" : "assets"}
+                      </strong>
+                      . Choose a replacement category before confirming.
+                    </p>
+
+                    {replacementOptions.length > 0 ? (
+                      <Field label="Replacement category">
+                        <div className="relative">
+                          <SearchableDropdown
+                            aria-label="Replacement category"
+                            value={replacementCategory}
+                            onChange={(value) => {
+                              setReplacementCategory(value)
+                              if (manageCategoryError) setManageCategoryError("")
+                            }}
+                            options={replacementOptions.map((cat) => ({
+                              value: cat,
+                              label: cat,
+                            }))}
+                            placeholder="Select replacement category"
+                            searchPlaceholder="Search categories…"
+                            emptyMessage="No categories found"
+                            className={cx(
+                              fieldCls,
+                              "appearance-none pr-9 text-left",
+                            )}
+                          />
+                          <ChevronDown
+                            size={16}
+                            aria-hidden
+                            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                          />
+                        </div>
+                      </Field>
+                    ) : (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-amber-600 dark:text-amber-400"
+                      >
+                        Add another category before deleting the only category in use.
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">
+                    Delete{" "}
+                    <strong className="text-foreground">
+                      {pendingDeleteCategory}
+                    </strong>
+                    ? No assets currently use this category.
+                  </p>
+                )}
+
+                {manageCategoryError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2.5 text-red-400"
+                  >
+                    {manageCategoryError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 border-t border-line pt-2.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setPendingDeleteCategory(null)
+                      setReplacementCategory("")
+                      setManageCategoryError("")
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    icon={Trash2}
+                    disabled={
+                      inUseCount > 0 &&
+                      (!replacementCategory || replacementOptions.length === 0)
+                    }
+                    onClick={handleConfirmDeleteCategory}
+                    className="border-transparent bg-danger! text-white! hover:bg-danger/90!"
+                  >
+                    Confirm delete
+                  </Button>
+                </div>
+              </div>
+            )
+          })()
+        ) : (
+          <div className="space-y-3 text-xs">
+            <div className="relative">
+              <Search
+                size={15}
+                aria-hidden
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={manageCategorySearch}
+                onChange={(e) => setManageCategorySearch(e.target.value)}
+                placeholder="Search categories…"
+                aria-label="Search categories"
+                className="h-9! pl-9 text-xs!"
+              />
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-line rounded-lg border border-line bg-fg/[0.02]">
+              {modalCategories
+                .filter((cat) =>
+                  cat
+                    .toLowerCase()
+                    .includes(manageCategorySearch.trim().toLowerCase()),
+                )
+                .map((cat) => {
+                  const count = getCategoryAssetCount(cat)
+                  return (
+                    <div
+                      key={cat}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                        {cat}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="tabular-nums text-xs text-muted-foreground">
+                          {count} {count === 1 ? "asset" : "assets"}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${cat}`}
+                          onClick={() => {
+                            setPendingDeleteCategory(cat)
+                            setReplacementCategory("")
+                            setManageCategoryError("")
+                          }}
+                          className="grid size-7 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-fg/30"
+                        >
+                          <Trash2 size={14} aria-hidden />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              {modalCategories.filter((cat) =>
+                cat
+                  .toLowerCase()
+                  .includes(manageCategorySearch.trim().toLowerCase()),
+              ).length === 0 && (
+                  <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                    No categories found
+                  </div>
+                )}
+            </div>
+
+            <div className="flex justify-end border-t border-line pt-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeManageCategoriesModal}
+              >
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal

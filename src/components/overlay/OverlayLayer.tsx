@@ -4,7 +4,41 @@ import { createPortal } from 'react-dom'
 const PortalContext = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined)
 export const OverlayContainerProvider = PortalContext.Provider
 export const useOverlayContainer = () => useContext(PortalContext)
-const layers: { root: HTMLElement; panel: HTMLElement; close: () => void }[] = []
+export type TopOverlayInfo = {
+  root: HTMLElement
+  panel: HTMLElement
+  portalHost: HTMLElement
+}
+
+const layers: {
+  root: HTMLElement
+  panel: HTMLElement
+  portalHost: HTMLElement
+  close: () => void
+}[] = []
+const overlayListeners = new Set<() => void>()
+let cachedTopOverlay: TopOverlayInfo | null = null
+
+function notifyOverlayListeners() {
+  const top = layers.at(-1)
+  cachedTopOverlay = top
+    ? { root: top.root, panel: top.panel, portalHost: top.portalHost }
+    : null
+  for (const listener of overlayListeners) {
+    listener()
+  }
+}
+
+export function getTopOverlay(): TopOverlayInfo | null {
+  return cachedTopOverlay
+}
+
+export function subscribeTopOverlay(listener: () => void): () => void {
+  overlayListeners.add(listener)
+  return () => {
+    overlayListeners.delete(listener)
+  }
+}
 const originalInert = new Map<HTMLElement, boolean>()
 let unlock: (() => void) | undefined
 let observer: MutationObserver | undefined
@@ -37,9 +71,14 @@ export default function OverlayLayer({ children, panelRef, onClose, className }:
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
-    if (!root.current || !panelRef.current) return
+    if (!root.current || !panelRef.current || !portalHost.current) return
     const opener = document.activeElement as HTMLElement | null
-    const layer = { root: root.current, panel: panelRef.current, close: () => close.current() }
+    const layer = {
+      root: root.current,
+      panel: panelRef.current,
+      portalHost: portalHost.current,
+      close: () => close.current(),
+    }
     if (!layers.length) {
       const viewport = document.documentElement
       const { overflow, paddingRight } = viewport.style
@@ -61,6 +100,7 @@ export default function OverlayLayer({ children, panelRef, onClose, className }:
     layer.root.style.zIndex = String(1000 + layers.length)
     window.dispatchEvent(new CustomEvent('app:overlay-open', { detail: layer.root }))
     syncBackground()
+    notifyOverlayListeners()
     layer.panel.focus({ preventScroll: true })
     const key = (event: KeyboardEvent) => {
       if (layers.at(-1) !== layer || event.defaultPrevented) return
@@ -83,6 +123,7 @@ export default function OverlayLayer({ children, panelRef, onClose, className }:
       const wasTop = layers.at(-1) === layer
       layers.splice(layers.indexOf(layer), 1)
       syncBackground()
+      notifyOverlayListeners()
       if (!layers.length) { observer?.disconnect(); unlock?.(); unlock = undefined }
       if (wasTop) queueMicrotask(() => {
         const top = layers.at(-1)
