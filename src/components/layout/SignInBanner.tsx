@@ -10,7 +10,12 @@ export function showSignInBanner() {
 export default function SignInBanner() {
   const notify = useNotify()
   useEffect(() => {
-    const show = () => notify({ tone: 'success', text: 'Successfully signed in!' })
+    const show = () =>
+      notify({
+        tone: 'success',
+        text: 'Successfully signed in!',
+        dismissOnContextChange: true,
+      })
     window.addEventListener('app:signed-in', show)
     return () => window.removeEventListener('app:signed-in', show)
   }, [notify])

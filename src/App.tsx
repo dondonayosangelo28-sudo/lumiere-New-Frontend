@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import Shell from './components/layout/Shell'
 import BoneRegion from './components/ui/BoneRegion'
 import { useAppNavigation, type Route } from './navigation'
@@ -69,6 +69,12 @@ export default function App() {
     home,
     resetRoute,
   } = useAppNavigation()
+
+  useEffect(() => {
+    if (route !== 'overview') {
+      window.dispatchEvent(new CustomEvent('app:navigate', { detail: { route } }))
+    }
+  }, [route])
 
   const [openAccountId, setOpenAccountId] = useState<number | null>(null)
   const [projects, setProjects] = useState(seedProjects)

@@ -180,6 +180,7 @@ export default function MoodBoardCanvas({
   const [, setHistoryTick] = useState(0)
   const root = useRef<HTMLElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
+  const pagesRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef<(HTMLDivElement | null)[]>([])
   const capture = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -187,6 +188,33 @@ export default function MoodBoardCanvas({
   const autoFit = useRef(true)
   const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(
     null,
+  )
+  const marqueeDrag = useRef<{
+    startX: number
+    startY: number
+    curX: number
+    curY: number
+    active: boolean
+  } | null>(null)
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    selected ? [selected] : [],
+  )
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (selected === null) return prev.length === 0 ? prev : []
+      if (prev.includes(selected)) return prev
+      return [selected]
+    })
+  }, [selected])
+  const activeSelectedIds = useMemo(
+    () => selectedIds.filter((id) => brief.pins.some((p) => p.id === id)),
+    [selectedIds, brief.pins],
   )
   const history = useRef<{
     past: Snapshot[]
@@ -203,7 +231,10 @@ export default function MoodBoardCanvas({
     recorded: false,
     skip: false,
   })
-  const pin = brief.pins.find((p) => p.id === selected)
+  const pin =
+    activeSelectedIds.length === 1
+      ? brief.pins.find((p) => p.id === activeSelectedIds[0])
+      : undefined
   const isEditableTextSelected = Boolean(
     isEditing &&
     pin &&
@@ -297,9 +328,18 @@ export default function MoodBoardCanvas({
   }
   const setPins = (pins: Pin[]) => commit({ pins })
   const select = (id: string | null) => {
+    setSelectedIds(id ? [id] : [])
     onSelect(id)
     const target = id ? brief.pins.find((p) => p.id === id) : undefined
     if (target) setPage(target.page ?? 0)
+  }
+  const selectIds = (ids: string[]) => {
+    setSelectedIds(ids)
+    onSelect(ids[0] ?? null)
+    if (ids.length === 1) {
+      const target = brief.pins.find((p) => p.id === ids[0])
+      if (target) setPage(target.page ?? 0)
+    }
   }
   const patchPin = (changes: Partial<Pin>) => {
     if (
@@ -362,10 +402,15 @@ export default function MoodBoardCanvas({
     onSelect(next.id)
   }
   const remove = () => {
-    if (pin && !pin.locked) {
-      setPins(brief.pins.filter((p) => p.id !== pin.id))
-      onSelect(null)
-    }
+    const idsToRemove = new Set(
+      activeSelectedIds.filter((id) => {
+        const target = brief.pins.find((p) => p.id === id)
+        return target && !target.locked
+      }),
+    )
+    if (idsToRemove.size === 0) return
+    setPins(brief.pins.filter((p) => !idsToRemove.has(p.id)))
+    selectIds([])
   }
   const reorder = (front: boolean) => {
     if (!pin || pin.locked) return
@@ -929,7 +974,7 @@ export default function MoodBoardCanvas({
           if (activeNoteId) { e.preventDefault(); e.stopPropagation(); setActiveNoteId(null); return }
           if (pageGrid) { e.preventDefault(); e.stopPropagation(); setPageGrid(false); return }
           if (tool === "draw" || tool === "erase") { e.preventDefault(); e.stopPropagation(); setTool("select") }
-          else if (selected) { e.preventDefault(); e.stopPropagation(); onSelect(null) }
+          else if (activeSelectedIds.length > 0 || selected) { e.preventDefault(); e.stopPropagation(); selectIds([]) }
           else if (full) { e.preventDefault(); e.stopPropagation(); onExitFullScreen?.() }
           return
         }
@@ -962,7 +1007,7 @@ export default function MoodBoardCanvas({
         } else if (mod && k === "v" && clipboard.current) {
           e.preventDefault()
           duplicate(clipboard.current, page)
-        } else if ((e.key === "Delete" || e.key === "Backspace") && pin) {
+        } else if ((e.key === "Delete" || e.key === "Backspace") && activeSelectedIds.length > 0) {
           e.preventDefault()
           remove()
         } else if (!e.repeat && !mod && !e.altKey && !e.shiftKey && k === "e") {
@@ -1286,27 +1331,124 @@ export default function MoodBoardCanvas({
               }
             }}
             onPointerMove={(e) => {
-              if (!pan.current) return
-              e.currentTarget.scrollLeft =
-                pan.current.left - (e.clientX - pan.current.x)
-              e.currentTarget.scrollTop =
-                pan.current.top - (e.clientY - pan.current.y)
+              if (pan.current) {
+                e.currentTarget.scrollLeft =
+                  pan.current.left - (e.clientX - pan.current.x)
+                e.currentTarget.scrollTop =
+                  pan.current.top - (e.clientY - pan.current.y)
+                return
+              }
+              const md = marqueeDrag.current
+              const pagesEl = pagesRef.current
+              if (!md || !pagesEl) return
+              const pagesRect = pagesEl.getBoundingClientRect()
+              const curX = e.clientX - pagesRect.left
+              const curY = e.clientY - pagesRect.top
+              md.curX = curX
+              md.curY = curY
+              if (!md.active && Math.hypot(curX - md.startX, curY - md.startY) >= 4) {
+                md.active = true
+              }
+              if (md.active) {
+                setMarqueeBox({
+                  left: Math.min(md.startX, curX),
+                  top: Math.min(md.startY, curY),
+                  width: Math.abs(curX - md.startX),
+                  height: Math.abs(curY - md.startY),
+                })
+              }
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
               pan.current = null
+              const md = marqueeDrag.current
+              marqueeDrag.current = null
+              setMarqueeBox(null)
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId)
+              }
+              if (!md) return
+              if (md.active && pagesRef.current) {
+                const pagesRect = pagesRef.current.getBoundingClientRect()
+                const mLeft = pagesRect.left + Math.min(md.startX, md.curX)
+                const mRight = pagesRect.left + Math.max(md.startX, md.curX)
+                const mTop = pagesRect.top + Math.min(md.startY, md.curY)
+                const mBottom = pagesRect.top + Math.max(md.startY, md.curY)
+                const unlockedIds = new Set(
+                  brief.pins
+                    .filter((p) => !p.hidden && !p.locked)
+                    .map((p) => p.id),
+                )
+                const hitIds: string[] = []
+                for (const el of pagesRef.current.querySelectorAll<HTMLElement>(
+                  "[data-pin-id]",
+                )) {
+                  const id = el.dataset.pinId
+                  if (!id || !unlockedIds.has(id)) continue
+                  const r = el.getBoundingClientRect()
+                  if (r.width === 0 && r.height === 0) continue
+                  if (
+                    r.left <= mRight &&
+                    r.right >= mLeft &&
+                    r.top <= mBottom &&
+                    r.bottom >= mTop
+                  ) {
+                    hitIds.push(id)
+                  }
+                }
+                selectIds(hitIds)
+              } else if (!md.active) {
+                selectIds([])
+              }
             }}
-            onPointerCancel={() => {
+            onPointerCancel={(e) => {
               pan.current = null
+              marqueeDrag.current = null
+              setMarqueeBox(null)
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId)
+              }
             }}
             onPointerDown={(e) => {
+              if (e.button !== 0) return
+              const target = e.target as HTMLElement
+              if (isEditing && tool === "select") {
+                if (
+                  target.closest(
+                    "[data-pin], [data-sel], .mb-page-head, .mb-add-page, button, input, textarea, select, a, [contenteditable='true']",
+                  )
+                ) {
+                  return
+                }
+                const pagesEl = pagesRef.current
+                if (!pagesEl) return
+                const pagesRect = pagesEl.getBoundingClientRect()
+                const startX = e.clientX - pagesRect.left
+                const startY = e.clientY - pagesRect.top
+                marqueeDrag.current = {
+                  startX,
+                  startY,
+                  curX: startX,
+                  curY: startY,
+                  active: false,
+                }
+                e.currentTarget.setPointerCapture(e.pointerId)
+                return
+              }
               if (
-                e.target === e.currentTarget ||
-                (e.target as HTMLElement).classList.contains("mb-pages")
+                target === e.currentTarget ||
+                target.classList.contains("mb-pages")
               )
-                onSelect(null)
+                selectIds([])
             }}
           >
-            <div className="mb-pages">
+            <div ref={pagesRef} className="mb-pages">
+              {marqueeBox && (
+                <div
+                  className="mb-marquee"
+                  style={marqueeBox}
+                  aria-hidden="true"
+                />
+              )}
               {pages.map((p, i) => (
                 <div
                   key={i}
@@ -1411,6 +1553,8 @@ export default function MoodBoardCanvas({
                         editable={isEditing && tool !== "pan"}
                         selected={selected}
                         onSelect={select}
+                        selectedIds={activeSelectedIds}
+                        onSelectIds={selectIds}
                         onChange={setPins}
                         label={`${p.title} mood board`}
                         className="mb-paper"

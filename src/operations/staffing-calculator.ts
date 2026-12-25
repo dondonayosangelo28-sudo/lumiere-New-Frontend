@@ -10,7 +10,7 @@ import type {
 export const DEFAULT_PRODUCTIVE_HOURS_PER_DAY = 8
 
 /**
- * Unchanged Event Manager guest-count staffing formula:
+ * Shared guest-count onsite crew recommendation:
  * 1 person per 15–25 guests, minimum 2.
  * Recommends staffing for event operations and never limits Warehouse roster size.
  */

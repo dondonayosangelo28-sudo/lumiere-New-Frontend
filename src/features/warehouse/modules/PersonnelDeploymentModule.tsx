@@ -269,6 +269,10 @@ export default function PersonnelDeploymentModule({
   const [onsiteDraftEmails, setOnsiteDraftEmails] = useState<string[]>([])
   const [onsiteLeadDraft, setOnsiteLeadDraft] = useState("")
   const [desiredOnsiteCount, setDesiredOnsiteCount] = useState(1)
+  const [onsiteCountInput, setOnsiteCountInput] = useState("1")
+  useEffect(() => {
+    setOnsiteCountInput(String(desiredOnsiteCount))
+  }, [desiredOnsiteCount])
   const [planGenerated, setPlanGenerated] = useState(false)
   const [isEditingConfirmed, setIsEditingConfirmed] = useState(false)
   const [editResetOpen, setEditResetOpen] = useState(false)
@@ -397,12 +401,7 @@ export default function PersonnelDeploymentModule({
       setOnsiteDraftEmails(activeRoster)
       setOnsiteLeadDraft(order.teamLeadEmail ?? activeRoster[0] ?? "")
       setDesiredOnsiteCount(
-        activeRoster.length > 0
-          ? Math.max(
-            guestRange.minCrew,
-            Math.min(guestRange.maxCrew, activeRoster.length),
-          )
-          : guestRange.minCrew,
+        activeRoster.length > 0 ? activeRoster.length : guestRange.minCrew,
       )
       const hasExistingAssignments =
         isConfirmed ||
@@ -804,10 +803,7 @@ export default function PersonnelDeploymentModule({
       startDate: startDate || eventDateKey || todayKey,
       deadlineDate: deadlineDate || eventDateKey || todayKey,
       availableCrew,
-      desiredOnsiteCount: Math.max(
-        guestStaffing.minCrew,
-        Math.min(guestStaffing.maxCrew, desiredOnsiteCount),
-      ),
+      desiredOnsiteCount: Math.max(1, Math.floor(desiredOnsiteCount)),
       approvedLeaves,
     })
 
@@ -838,10 +834,7 @@ export default function PersonnelDeploymentModule({
 
   const handleOnsiteCountChange = (rawCount: number) => {
     if (assignmentReadOnly) return
-    const count = Math.max(
-      guestStaffing.minCrew,
-      Math.min(guestStaffing.maxCrew, Math.floor(rawCount)),
-    )
+    const count = Math.max(1, Math.floor(rawCount))
     if (count === desiredOnsiteCount) return
     setDesiredOnsiteCount(count)
     if (!planGenerated) return
@@ -873,6 +866,17 @@ export default function PersonnelDeploymentModule({
     setOnsiteDraftEmails(nextOnsite)
     setOnsiteLeadDraft(nextLead)
     notify(`Onsite crew updated to ${count}.`)
+  }
+
+  const commitOnsiteCountInput = () => {
+    const trimmed = onsiteCountInput.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setOnsiteCountInput(String(desiredOnsiteCount))
+      return
+    }
+    const next = Math.max(1, Math.floor(Number(trimmed)))
+    handleOnsiteCountChange(next)
+    setOnsiteCountInput(String(next))
   }
 
   const handleResetConfirmedForEdit = () => {
@@ -2444,7 +2448,7 @@ export default function PersonnelDeploymentModule({
                                   Onsite crew
                                 </p>
                                 <Tooltip
-                                  content={`3% to 5% of ${order.pax} guests (rounded up, minimum 1): range ${guestStaffing.rangeLabel}.`}
+                                  content={`1 person per 15–25 guests (minimum 2): recommended range ${guestStaffing.rangeLabel}.`}
                                 >
                                   <button
                                     type="button"
@@ -2460,10 +2464,7 @@ export default function PersonnelDeploymentModule({
                                   <button
                                     type="button"
                                     aria-label="Decrease onsite crew target"
-                                    disabled={
-                                      desiredOnsiteCount <=
-                                      guestStaffing.minCrew
-                                    }
+                                    disabled={desiredOnsiteCount <= 1}
                                     onClick={() =>
                                       handleOnsiteCountChange(
                                         desiredOnsiteCount - 1,
@@ -2474,17 +2475,44 @@ export default function PersonnelDeploymentModule({
                                     −
                                   </button>
                                 )}
-                                <p className="text-xl font-semibold tabular-nums text-foreground">
-                                  {desiredOnsiteCount}
-                                </p>
+                                {!assignmentReadOnly ? (
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    pattern="[0-9]*"
+                                    aria-label="Onsite crew count"
+                                    value={onsiteCountInput}
+                                    onChange={(e) => {
+                                      const digitsOnly = e.target.value.replace(
+                                        /[^\d]/g,
+                                        "",
+                                      )
+                                      setOnsiteCountInput(digitsOnly)
+                                    }}
+                                    onBlur={commitOnsiteCountInput}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault()
+                                        commitOnsiteCountInput()
+                                        e.currentTarget.blur()
+                                      } else if (e.key === "Escape") {
+                                        setOnsiteCountInput(
+                                          String(desiredOnsiteCount),
+                                        )
+                                        e.currentTarget.blur()
+                                      }
+                                    }}
+                                    className="h-7 w-11 rounded border border-line bg-card px-1.5 text-center text-sm font-semibold tabular-nums text-foreground outline-none transition-colors focus:border-ring focus:ring-1 focus:ring-ring"
+                                  />
+                                ) : (
+                                  <p className="text-xl font-semibold tabular-nums text-foreground">
+                                    {desiredOnsiteCount}
+                                  </p>
+                                )}
                                 {!assignmentReadOnly && (
                                   <button
                                     type="button"
                                     aria-label="Increase onsite crew target"
-                                    disabled={
-                                      desiredOnsiteCount >=
-                                      guestStaffing.maxCrew
-                                    }
                                     onClick={() =>
                                       handleOnsiteCountChange(
                                         desiredOnsiteCount + 1,

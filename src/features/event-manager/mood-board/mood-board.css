@@ -803,6 +803,7 @@
 }
 
 .mb-pages {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -940,6 +941,22 @@
   inset: 0;
   pointer-events: none;
   box-shadow: 0 0 0 1px #171717, 0 0 0 2px rgb(255 255 255 / 0.85);
+}
+
+.mb-marquee {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid color-mix(in oklab, var(--fg) 75%, transparent);
+  background: color-mix(in oklab, var(--fg) 8%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--bg) 55%, transparent);
+  border-radius: 1px;
+}
+
+.dark .mb-marquee {
+  border-color: color-mix(in oklab, var(--fg) 70%, transparent);
+  background: color-mix(in oklab, var(--fg) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--bg) 60%, transparent);
 }
 
 .mb-handle {

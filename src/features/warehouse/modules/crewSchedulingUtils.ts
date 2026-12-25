@@ -1,4 +1,5 @@
 import { isOnsiteWorker } from "../../../operations/crew-plan"
+import { calculateGuestBasedEventStaffing } from "../../../operations/staffing-calculator"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
@@ -118,9 +119,7 @@ export function getOnsiteGuestRange(
   maxCrew: number
   rangeLabel: string
 } {
-  const safePax = Math.max(0, Number.isFinite(pax) ? Math.floor(pax) : 0)
-  const minCrew = Math.max(1, Math.ceil(safePax * 0.03))
-  const maxCrew = Math.max(minCrew, Math.ceil(safePax * 0.05))
+  const { minCrew, maxCrew } = calculateGuestBasedEventStaffing(pax)
   return {
     minCrew,
     maxCrew,
@@ -610,8 +609,8 @@ export function buildAutoAssignPreview(input: {
 
   const guestRange = getOnsiteGuestRange(order.pax)
   const requiredOnsiteCount = Math.max(
-    guestRange.minCrew,
-    Math.min(guestRange.maxCrew, desiredOnsiteCount ?? guestRange.minCrew),
+    1,
+    Math.floor(desiredOnsiteCount ?? guestRange.minCrew),
   )
 
   const productionTeam = freePool.slice(0, requiredProductionCount)

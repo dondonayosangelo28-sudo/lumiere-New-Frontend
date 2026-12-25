@@ -17,6 +17,7 @@ import { Badge, Button, Field, Input, cx } from "../../../components/ui/ui"
 import { fieldCls, ghostBtn } from "../../../components/admin/AdminKit"
 import SearchableDropdown from "../../../components/ui/SearchableDropdown"
 import { getEventManagerVendorList, useOperationsStore } from "../../../operations/store"
+import { calculateGuestBasedEventStaffing } from "../../../operations/staffing-calculator"
 import { coverFromFile } from "../mood-board/theme-boards"
 import { validateAssetPhotoFile } from "../../warehouse/background-removal/studio-image"
 import {
@@ -372,8 +373,9 @@ export function AssetStep({
     (a) => !brief.requirements.some((r) => r.assetId === a.id),
   )
   const datesKnown = !!brief.start && !!brief.end
-  const pax = Math.max(0, brief.pax || 0)
-  const crew = [Math.max(2, Math.ceil(pax / 25)), Math.max(2, Math.ceil(pax / 15))]
+  const hasGuestCount = Number.isFinite(brief.pax) && brief.pax > 0
+  const pax = hasGuestCount ? Math.floor(brief.pax) : 0
+  const guestStaffing = calculateGuestBasedEventStaffing(pax)
 
   return (
     <div className="em-step-grid">
@@ -1120,12 +1122,13 @@ export function AssetStep({
             A little help bringing it to life.
           </p>
           <p className="em-crew-range tabular-nums">
-            {crew[0] === crew[1] ? crew[0] : `${crew[0]}–${crew[1]}`}
+            {hasGuestCount ? guestStaffing.rangeLabel : "—"}
           </p>
-          <p className="em-crew-label">estimated personnel</p>
+          <p className="em-crew-label">Estimated personnel</p>
           <p className="em-aside-card-meta">
-            For {pax} guests
-            {day ? ` on ${displayDate(brief.start)}` : ", date to be decided"}.
+            {hasGuestCount
+              ? `For ${pax} guests${day ? ` on ${displayDate(brief.start)}` : ", date to be decided"}.`
+              : "Add a guest count to estimate onsite crew."}
           </p>
           <hr className="em-crew-rule" />
           <p className="em-aside-card-meta">

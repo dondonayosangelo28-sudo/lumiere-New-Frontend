@@ -21,6 +21,8 @@ export type BoardProps = {
   compact?: boolean
   selected?: string | null
   onSelect?: (id: string | null) => void
+  selectedIds?: string[]
+  onSelectIds?: (ids: string[]) => void
   onChange?: (pins: Pin[]) => void
   onDropItem?: (key: string, x: number, y: number) => void
   onFiles?: (files: File[], x: number, y: number) => void
@@ -50,6 +52,7 @@ type Gesture = {
   cx: number
   cy: number
   moved: boolean
+  groupPins?: { id: string; x: number; y: number; w: number; h: number }[]
 }
 
 const corners = [
@@ -93,6 +96,8 @@ export default function Board({
   compact = false,
   selected,
   onSelect,
+  selectedIds,
+  onSelectIds,
   onChange,
   onDropItem,
   onFiles,
@@ -143,6 +148,13 @@ export default function Board({
       setGuides(null)
     }
   }, [editable])
+  const selectedSet = new Set(
+    selectedIds && selectedIds.length > 0
+      ? selectedIds
+      : selected
+        ? [selected]
+        : [],
+  )
   const palette = themeByName(theme)?.palette ?? []
   const patch = (id: string, changes: Partial<Pin>) =>
     onChange?.(pins.map((p) => (p.id === id ? { ...p, ...changes } : p)))
@@ -154,7 +166,14 @@ export default function Board({
     ]
   }
   const end = () => {
-    if (drag.current) onGesture?.(false)
+    const d = drag.current
+    if (d) {
+      if (!d.moved && d.mode === "move" && d.groupPins && d.groupPins.length > 1) {
+        if (onSelectIds) onSelectIds([d.id])
+        else onSelect?.(d.id)
+      }
+      onGesture?.(false)
+    }
     drag.current = null
     setGuides(null)
   }
@@ -168,13 +187,34 @@ export default function Board({
   ) => {
     if (!editable || draw || erase || e.button !== 0) return
     e.stopPropagation()
-    onSelect?.(pin.id)
+    const inGroup = mode === "move" && selectedSet.size > 1 && selectedSet.has(pin.id)
+    if (!inGroup) {
+      if (onSelectIds) onSelectIds([pin.id])
+      else onSelect?.(pin.id)
+    }
     if (pin.locked || (mode === "move" && editing === pin.id)) return
     const box = (e.currentTarget.closest("[data-pin],[data-sel]") ??
       e.currentTarget) as HTMLElement
     const r = box.getBoundingClientRect()
     onGesture?.(true)
     e.currentTarget.setPointerCapture(e.pointerId)
+    const groupPins = inGroup
+      ? pins
+          .filter(
+            (item) =>
+              !item.hidden &&
+              !item.locked &&
+              (item.page ?? 0) === (page ?? 0) &&
+              selectedSet.has(item.id),
+          )
+          .map((item) => ({
+            id: item.id,
+            x: item.x,
+            y: item.y,
+            w: pinWidthPct(item),
+            h: (pinHeight(item) / PAGE_H) * 100,
+          }))
+      : undefined
     drag.current = {
       id: pin.id,
       sx: e.clientX,
@@ -186,6 +226,7 @@ export default function Board({
       cx: r.left + r.width / 2,
       cy: r.top + r.height / 2,
       moved: false,
+      groupPins,
     }
   }
 
@@ -228,6 +269,24 @@ export default function Board({
     }
     const w = pinWidthPct(p),
       h = (pinHeight(p) / PAGE_H) * 100
+    if (d.groupPins && d.groupPins.length > 1) {
+      const dxPct = dx / 8
+      const dyPct = (dy / PAGE_H) * 100
+      const byId = new Map(d.groupPins.map((g) => [g.id, g]))
+      setGuides(null)
+      onChange?.(
+        pins.map((item) => {
+          const g = byId.get(item.id)
+          if (!g) return item
+          return {
+            ...item,
+            x: Math.round(clamp(g.x + dxPct, 0, 100 - g.w) * 100) / 100,
+            y: Math.round(clamp(g.y + dyPct, 0, Math.max(0, 100 - g.h)) * 100) / 100,
+          }
+        }),
+      )
+      return
+    }
     let nx = clamp(p.x + dx / 8, 0, 100 - w),
       ny = clamp(p.y + (dy / PAGE_H) * 100, 0, Math.max(0, 100 - h))
     // Smart guides: snap edges and centres to the page and other elements. Alt skips snapping.
@@ -296,8 +355,17 @@ export default function Board({
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault()
       e.stopPropagation()
-      onChange?.(pins.filter((v) => v.id !== p.id))
-      onSelect?.(null)
+      const deleteIds =
+        selectedSet.size > 1 && selectedSet.has(p.id)
+          ? new Set(
+              pins
+                .filter((v) => selectedSet.has(v.id) && !v.locked)
+                .map((v) => v.id),
+            )
+          : new Set([p.id])
+      onChange?.(pins.filter((v) => !deleteIds.has(v.id)))
+      if (onSelectIds) onSelectIds([])
+      else onSelect?.(null)
     }
   }
 
@@ -481,7 +549,7 @@ export default function Board({
         </p>
       )}
       {visible.map((p) => {
-        const active = editable && selected === p.id
+        const active = editable && selectedSet.has(p.id)
         const kind = p.kind ?? (p.image ? "image" : "sticky")
         const h = pinHeight(p)
         const textGradient = parseGradient(p.color ?? "")
@@ -509,6 +577,7 @@ export default function Board({
           <div
             key={p.id}
             data-pin=""
+            data-pin-id={p.id}
             tabIndex={editable && !erase ? 0 : undefined}
             role={editable ? "group" : undefined}
             aria-label={
@@ -678,9 +747,34 @@ export default function Board({
         <span className="mb-guide mb-guide--h" style={{ top: `${guides.y}%` }} aria-hidden="true" />
       )}
       {(() => {
-        const p =
-          editable && !draw ? visible.find((v) => v.id === selected) : undefined
-        if (!p) return null
+        const selectedVisible =
+          editable && !draw ? visible.filter((v) => selectedSet.has(v.id)) : []
+        if (selectedVisible.length === 0) return null
+        if (selectedVisible.length > 1) {
+          return selectedVisible.map((p) => (
+            <div
+              key={p.id}
+              data-sel=""
+              aria-hidden="true"
+              className="mb-sel-layer"
+              style={{
+                left: `${p.x}%`,
+                top: `${p.y}%`,
+                width: `${pinWidthPct(p)}%`,
+                height: `${(pinHeight(p) / PAGE_H) * 100}%`,
+                transform: `rotate(${p.rotation}deg)`,
+              }}
+            >
+              <span className="mb-sel" />
+              {p.locked && (
+                <span className="mb-lock">
+                  <Lock size={11} strokeWidth={2} />
+                </span>
+              )}
+            </div>
+          ))
+        }
+        const p = selectedVisible[0]
         return (
           <div
             data-sel=""

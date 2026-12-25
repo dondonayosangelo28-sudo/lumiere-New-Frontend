@@ -703,7 +703,7 @@ export default function OrderRequestsModule({
               <p className="text-xs text-muted-foreground">
                 {eventSummary?.readiness.awaitingVerificationJobs
                   ? `${eventSummary.readiness.awaitingVerificationJobs} awaiting verification`
-                  : `Guest staffing rec: ${guestStaffing.rangeLabel}`}
+                  : `Estimated onsite crew: ${guestStaffing.rangeLabel}`}
               </p>
               <button
                 type="button"
