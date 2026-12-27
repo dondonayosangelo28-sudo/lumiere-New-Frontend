@@ -1,4 +1,7 @@
-import { isOnsiteWorker } from "../../../operations/crew-plan"
+import {
+  isCrewPlanConfirmedForEmail,
+  isOnsiteWorker,
+} from "../../../operations/crew-plan"
 import { calculateGuestBasedEventStaffing } from "../../../operations/staffing-calculator"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import {
@@ -203,6 +206,176 @@ export function getInitials(name: string): string {
   if (parts.length === 0) return "?"
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
   return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase()
+}
+
+export type ConfirmedOnsiteLeaveOverlap = {
+  crewEmail: string
+  crewName: string
+  roleLabel: "Onsite lead" | "Onsite crew"
+  affectedDates: string[]
+  affectedDatesLabel: string
+  leaveStartDate: string
+  leaveEndDate: string
+}
+
+function enumerateManilaRange(startDate: string, endDate: string): string[] {
+  const s = extractManilaDateKey(startDate)
+  const e = extractManilaDateKey(endDate) || s
+  if (!s) return []
+  if (e < s) return [s]
+  const days: string[] = []
+  let cur = s
+  let guard = 0
+  while (cur <= e && guard < 366) {
+    days.push(cur)
+    const next = shiftManilaDateKey(cur, 1)
+    if (next === cur) break
+    cur = next
+    guard += 1
+  }
+  return days
+}
+
+function formatManilaOverlapDates(dates: ReadonlyArray<string>): string {
+  if (dates.length === 0) return ""
+  if (dates.length === 1) return formatManilaShortDate(dates[0])
+  const first = dates[0]
+  const last = dates[dates.length - 1]
+  if (inclusiveManilaDays(first, last) === dates.length) {
+    return `${formatManilaShortDate(first)} – ${formatManilaShortDate(last)}`
+  }
+  return dates.map((d) => formatManilaShortDate(d)).join(", ")
+}
+
+export function getConfirmedOnsiteLeaveOverlaps(
+  state: OperationsStoreState,
+  order: WarehouseOrderRequest | undefined,
+  availableCrew: ReadonlyArray<CrewAccountRef> = [],
+): ConfirmedOnsiteLeaveOverlap[] {
+  if (!order) return []
+  const approvedLeaves = getValidApprovedLeaves(
+    state.leaveLetters,
+    availableCrew.length > 0 ? availableCrew : undefined,
+  )
+  if (approvedLeaves.length === 0) return []
+
+  const crewNameByEmail = new Map<string, string>()
+  for (const c of availableCrew) {
+    const key = normalizeCrewEmail(c.email)
+    if (key && c.name) crewNameByEmail.set(key, c.name)
+  }
+  for (const r of order.eventRoster ?? []) {
+    const key = normalizeCrewEmail(r.crewEmail)
+    if (key && r.crewName && !crewNameByEmail.has(key)) {
+      crewNameByEmail.set(key, r.crewName)
+    }
+  }
+  if (order.teamLeadEmail && order.teamLeadName) {
+    const key = normalizeCrewEmail(order.teamLeadEmail)
+    if (key && !crewNameByEmail.has(key)) {
+      crewNameByEmail.set(key, order.teamLeadName)
+    }
+  }
+
+  const candidateEmails = new Set<string>()
+  for (const r of order.eventRoster ?? []) {
+    if (!r.removedAt) {
+      const key = normalizeCrewEmail(r.crewEmail)
+      if (key) candidateEmails.add(key)
+    }
+  }
+  if (order.teamLeadEmail) {
+    const key = normalizeCrewEmail(order.teamLeadEmail)
+    if (key) candidateEmails.add(key)
+  }
+  for (const a of order.eventAssignments ?? []) {
+    const key = normalizeCrewEmail(a.crewEmail)
+    if (key) candidateEmails.add(key)
+  }
+  for (const a of order.crewAssignments ?? []) {
+    const key = normalizeCrewEmail(a.crewEmail)
+    if (key) candidateEmails.add(key)
+  }
+  for (const s of order.eventSchedules ?? []) {
+    if (s.status === "scheduled") {
+      const key = normalizeCrewEmail(s.crewEmail)
+      if (key) candidateEmails.add(key)
+    }
+  }
+
+  const eventFallbackDays = enumerateManilaRange(
+    order.startDateTime,
+    order.endDateTime,
+  )
+  const leadEmail = normalizeCrewEmail(order.teamLeadEmail)
+  const overlaps: ConfirmedOnsiteLeaveOverlap[] = []
+
+  for (const email of candidateEmails) {
+    if (!isCrewPlanConfirmedForEmail(state, order, email)) continue
+    if (!isOnsiteWorker(order, email)) continue
+
+    const shifts = (order.eventSchedules ?? []).filter(
+      (s) => s.status === "scheduled" && normalizeCrewEmail(s.crewEmail) === email,
+    )
+    const assignedDateSet = new Set<string>()
+    if (shifts.length > 0) {
+      for (const s of shifts) {
+        const manilaKeys = Object.keys(s.dailyProductiveHoursByManilaDate ?? {})
+          .map((k) => extractManilaDateKey(k))
+          .filter(Boolean)
+        if (manilaKeys.length > 0) {
+          for (const d of manilaKeys) assignedDateSet.add(d)
+        } else {
+          for (const d of enumerateManilaRange(s.startDateTime, s.endDateTime)) {
+            assignedDateSet.add(d)
+          }
+        }
+      }
+    } else {
+      for (const d of eventFallbackDays) assignedDateSet.add(d)
+    }
+
+    if (assignedDateSet.size === 0) continue
+
+    const matchingLeaves = approvedLeaves.filter(
+      (l) => normalizeCrewEmail(l.crewEmail) === email,
+    )
+    if (matchingLeaves.length === 0) continue
+
+    const affectedSet = new Set<string>()
+    let leaveStartDate = ""
+    let leaveEndDate = ""
+    for (const leave of matchingLeaves) {
+      const lStart = extractManilaDateKey(leave.startDate)
+      const lEnd = extractManilaDateKey(leave.endDate)
+      if (!lStart || !lEnd) continue
+      let hitThisLeave = false
+      for (const d of assignedDateSet) {
+        if (d >= lStart && d <= lEnd) {
+          affectedSet.add(d)
+          hitThisLeave = true
+        }
+      }
+      if (hitThisLeave) {
+        if (!leaveStartDate || lStart < leaveStartDate) leaveStartDate = lStart
+        if (!leaveEndDate || lEnd > leaveEndDate) leaveEndDate = lEnd
+      }
+    }
+
+    if (affectedSet.size === 0) continue
+    const affectedDates = Array.from(affectedSet).sort()
+    overlaps.push({
+      crewEmail: email,
+      crewName: crewNameByEmail.get(email) ?? email,
+      roleLabel: email === leadEmail ? "Onsite lead" : "Onsite crew",
+      affectedDates,
+      affectedDatesLabel: formatManilaOverlapDates(affectedDates),
+      leaveStartDate,
+      leaveEndDate,
+    })
+  }
+
+  return overlaps.sort((a, b) => a.crewName.localeCompare(b.crewName))
 }
 
 export function isProductionWorkStarted(

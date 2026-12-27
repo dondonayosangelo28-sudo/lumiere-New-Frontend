@@ -34,14 +34,20 @@ import MoodBoardCanvas from "../../event-manager/mood-board/MoodBoardCanvas"
 import { resolveOrderMoodBoardId } from "../../event-manager/mood-board/board-comments"
 import {
   calculateGuestBasedEventStaffing,
+  computeEventStaffingAndReadinessSummary,
   computeWarehouseOverviewData,
+  getAvailableGroundCrewAccounts,
   getEventManifestLines,
+  getEventOutboundDepartureState,
   setOperationsNavigationContext,
   useOperationsStore,
   setWarehouseSelectedEventId,
+  type EventStaffingAndReadinessSummary,
   type OperationsNavigationContext,
   type OpsActor,
 } from "../../../operations/store"
+import { getConfirmedOnsiteLeaveOverlaps } from "./crewSchedulingUtils"
+import OnsiteLeaveOverlapAlert from "./OnsiteLeaveOverlapAlert"
 import type {
   WarehouseOrderRequest,
 } from "../../../operations/types"
@@ -163,6 +169,137 @@ export default function OrderRequestsModule({
   }, [initialEventId, state.orderRequests])
 
   const overviewData = useMemo(() => computeWarehouseOverviewData(state), [state])
+  const summaryByEventId = useMemo(() => {
+    const map = new Map<string, EventStaffingAndReadinessSummary>()
+    for (const summary of overviewData.eventSummaries) {
+      map.set(summary.eventId, summary)
+    }
+    for (const item of state.orderRequests) {
+      if (!map.has(item.eventId)) {
+        map.set(
+          item.eventId,
+          computeEventStaffingAndReadinessSummary(state, item),
+        )
+      }
+    }
+    return map
+  }, [overviewData.eventSummaries, state])
+
+  const getOrderDisplayStatus = (
+    item: WarehouseOrderRequest,
+    summary?: EventStaffingAndReadinessSummary,
+  ): {
+    label: string
+    tone: EventStaffingAndReadinessSummary["readiness"]["tone"]
+  } => {
+    if (item.warehouseClosed) {
+      return { label: "Completed", tone: "success" }
+    }
+    return {
+      label: summary?.readiness.statusLabel ?? "Configuration pending",
+      tone: summary?.readiness.tone ?? "warning",
+    }
+  }
+
+  const getOrderProgressDisplay = (
+    item: WarehouseOrderRequest,
+    summary?: EventStaffingAndReadinessSummary,
+  ): {
+    label: string
+    value: string
+    pct: number
+    isComplete: boolean
+    isNumeric: boolean
+  } => {
+    if (item.warehouseClosed) {
+      return {
+        label: "Event progress",
+        value: "Completed",
+        pct: 100,
+        isComplete: true,
+        isNumeric: false,
+      }
+    }
+
+    const readyJobs = summary?.readiness.readyToLoadJobs ?? 0
+    const totalJobs = summary?.readiness.totalJobs ?? 0
+    if (totalJobs > 0 && readyJobs < totalJobs) {
+      return {
+        label: "Custom builds ready",
+        value: `${readyJobs}/${totalJobs}`,
+        pct: Math.min(100, Math.round((readyJobs / totalJobs) * 100)),
+        isComplete: false,
+        isNumeric: true,
+      }
+    }
+
+    if (item.warehouseArrival || item.returnChecklist) {
+      return {
+        label: "Event progress",
+        value: "Warehouse return",
+        pct: 80,
+        isComplete: false,
+        isNumeric: false,
+      }
+    }
+    if (item.venueArrival) {
+      return {
+        label: "Event progress",
+        value: "Venue arrival",
+        pct: 60,
+        isComplete: false,
+        isNumeric: false,
+      }
+    }
+    const departureState = getEventOutboundDepartureState(item)
+    if (departureState.allDeparted) {
+      return {
+        label: "Event progress",
+        value: "Dispatched",
+        pct: 40,
+        isComplete: false,
+        isNumeric: false,
+      }
+    }
+    if (departureState.partiallyDeparted) {
+      const basePct = item.loadingChecklist ? 20 : 0
+      const partialPct = Math.min(
+        39,
+        basePct +
+          Math.round(
+            ((40 - basePct) * departureState.departedCount) /
+              departureState.totalOutbound,
+          ),
+      )
+      return {
+        label: "Event progress",
+        value:
+          departureState.progressLabel ??
+          `${departureState.departedCount} of ${departureState.totalOutbound} ${
+            departureState.totalOutbound === 1 ? "truck" : "trucks"
+          } dispatched`,
+        pct: partialPct,
+        isComplete: false,
+        isNumeric: false,
+      }
+    }
+    if (item.loadingChecklist) {
+      return {
+        label: "Event progress",
+        value: "Loaded",
+        pct: 20,
+        isComplete: false,
+        isNumeric: false,
+      }
+    }
+    return {
+      label: "Event progress",
+      value: "Preparing",
+      pct: 0,
+      isComplete: false,
+      isNumeric: false,
+    }
+  }
   const order = selectedEventId
     ? state.orderRequests.find((o) => o.eventId === selectedEventId)
     : undefined
@@ -202,15 +339,18 @@ export default function OrderRequestsModule({
     const statusOptions = [
       "All",
       ...Array.from(
-        new Set(overviewData.eventSummaries.map((s) => s.readiness.statusLabel)),
+        new Set(
+          state.orderRequests.map((item) =>
+            getOrderDisplayStatus(item, summaryByEventId.get(item.eventId))
+              .label,
+          ),
+        ),
       ),
     ]
     const q = listQuery.trim().toLowerCase()
     const filteredEvents = state.orderRequests.filter((item) => {
-      const summary = overviewData.eventSummaries.find(
-        (s) => s.eventId === item.eventId,
-      )
-      const statusLabel = summary?.readiness.statusLabel ?? "Configuration pending"
+      const summary = summaryByEventId.get(item.eventId)
+      const statusLabel = getOrderDisplayStatus(item, summary).label
       if (listStatusFilter !== "All" && statusLabel !== listStatusFilter) {
         return false
       }
@@ -236,12 +376,11 @@ export default function OrderRequestsModule({
             const count =
               opt === "All"
                 ? state.orderRequests.length
-                : state.orderRequests.filter((o) => {
-                  const s = overviewData.eventSummaries.find(
-                    (x) => x.eventId === o.eventId,
-                  )
-                  return (s?.readiness.statusLabel ?? "Configuration pending") === opt
-                }).length
+                : state.orderRequests.filter(
+                    (o) =>
+                      getOrderDisplayStatus(o, summaryByEventId.get(o.eventId))
+                        .label === opt,
+                  ).length
             const active = listStatusFilter === opt
             return (
               <button
@@ -301,17 +440,10 @@ export default function OrderRequestsModule({
         ) : (
           <div className="dashboard-surfaces grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
             {filteredEvents.map((item) => {
-              const summary = overviewData.eventSummaries.find(
-                (s) => s.eventId === item.eventId,
-              )
-              const statusLabel = summary?.readiness.statusLabel ?? "Configuration pending"
-              const statusTone = summary?.readiness.tone ?? "warning"
-              const readyJobs = summary?.readiness.readyToLoadJobs ?? 0
-              const totalJobs = summary?.readiness.totalJobs ?? 0
-              const progressPct =
-                totalJobs > 0
-                  ? Math.min(100, Math.round((readyJobs / totalJobs) * 100))
-                  : 0
+              const summary = summaryByEventId.get(item.eventId)
+              const { label: statusLabel, tone: statusTone } =
+                getOrderDisplayStatus(item, summary)
+              const progress = getOrderProgressDisplay(item, summary)
               const cover = resolveEventCover(item)
 
               return (
@@ -372,21 +504,26 @@ export default function OrderRequestsModule({
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-muted-foreground">
-                            Custom builds ready
+                            {progress.label}
                           </span>
-                          <span className="font-mono font-semibold tabular-nums text-foreground">
-                            {readyJobs}/{totalJobs}
+                          <span
+                            className={cx(
+                              "font-semibold text-foreground",
+                              progress.isNumeric && "font-mono tabular-nums",
+                            )}
+                          >
+                            {progress.value}
                           </span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-fg/10">
                           <div
                             className={cx(
                               "h-full rounded-full transition-[width] duration-300",
-                              totalJobs > 0 && readyJobs === totalJobs
+                              progress.isComplete
                                 ? "bg-success"
                                 : "bg-foreground/70",
                             )}
-                            style={{ width: `${progressPct}%` }}
+                            style={{ width: `${progress.pct}%` }}
                           />
                         </div>
                       </div>
@@ -421,6 +558,12 @@ export default function OrderRequestsModule({
   const eventDeficits = state.deficitQueue.filter((d) => d.eventId === order.eventId)
   const guestStaffing = calculateGuestBasedEventStaffing(order.pax)
   const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt)
+  const availableCrew = getAvailableGroundCrewAccounts()
+  const onsiteLeaveOverlaps = getConfirmedOnsiteLeaveOverlaps(
+    state,
+    order,
+    availableCrew,
+  )
   const explicitLeadLabel =
     order.teamLeadEmail && order.teamLeadExplicitlySelected !== false
       ? `${order.teamLeadName || order.teamLeadEmail} (${order.teamLeadEmail})`
@@ -428,9 +571,8 @@ export default function OrderRequestsModule({
         ? `${order.teamLeadName || order.teamLeadEmail} (Needs confirmation)`
         : "Not selected"
 
-  const eventSummary = overviewData.eventSummaries.find(
-    (s) => s.eventId === order.eventId,
-  )
+  const eventSummary = summaryByEventId.get(order.eventId)
+  const orderDisplayStatus = getOrderDisplayStatus(order, eventSummary)
   const totalRequestedUnits = order.stockLines.reduce(
     (s, l) => s + l.approvedRequestedQty,
     0,
@@ -563,8 +705,8 @@ export default function OrderRequestsModule({
                   <Badge tone="info">Theme: {order.theme}</Badge>
                 </span>
                 <span className="inline-flex [&>span]:px-[11px]! [&>span]:py-[4.5px]! [&>span]:text-[13.2px]! [&>span]:leading-[17.6px]!">
-                  <Badge tone={eventSummary?.readiness.tone ?? "warning"}>
-                    {eventSummary?.readiness.statusLabel ?? "Configuration pending"}
+                  <Badge tone={orderDisplayStatus.tone}>
+                    {orderDisplayStatus.label}
                   </Badge>
                 </span>
                 {openEventDeficits.length > 0 && (
@@ -640,6 +782,12 @@ export default function OrderRequestsModule({
       {/* TAB 1: EVENT OVERVIEW */}
       {workspaceTab === "overview" && (
         <div className="space-y-4">
+          <OnsiteLeaveOverlapAlert
+            overlaps={onsiteLeaveOverlaps}
+            onReassign={() =>
+              onNavigate("module-crew-scheduling", { eventId: order.eventId })
+            }
+          />
           <div className="dashboard-surfaces grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Card className="relative overflow-hidden p-4 space-y-2">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">

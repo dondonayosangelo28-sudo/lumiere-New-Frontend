@@ -3127,86 +3127,6 @@
   scroll-snap-align: start;
 }
 
-.crew-ui .reference-viewer {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 16px;
-  background: rgba(8, 8, 8, .96);
-}
-
-.crew-ui .reference-viewer-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.crew-ui .reference-viewer-count {
-  font-size: 14px;
-  color: light-dark(var(--muted-foreground), #d0d0d0);
-}
-
-.crew-ui .reference-viewer-close,
-.crew-ui .reference-viewer-nav {
-  width: 44px;
-  height: 44px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 1px solid light-dark(var(--line), #383838);
-  border-radius: 10px;
-  background: light-dark(var(--card), #202020);
-  color: light-dark(var(--foreground), #f0f0f0);
-  cursor: pointer;
-}
-
-.crew-ui .reference-viewer-nav:disabled {
-  opacity: .35;
-  cursor: default;
-}
-
-.crew-ui .reference-viewer-stage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.crew-ui .reference-viewer-image {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  box-shadow: none;
-  background: transparent;
-  color: light-dark(var(--muted-foreground), #d0d0d0);
-}
-
-.crew-ui .reference-viewer-image img {
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: 0;
-}
-
-.crew-ui .reference-viewer-image span {
-  font-size: 14px;
-}
-
 .crew-ui .home-event-group .task-state {
   flex: none;
 }
@@ -4032,14 +3952,6 @@
     content: '';
     position: absolute;
     inset: -12px;
-  }
-
-  .crew-ui .reference-viewer {
-    padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
-  }
-
-  .crew-ui .reference-viewer-image {
-    max-height: none;
   }
 
   .crew-ui :is(input:not([type='file']), select, textarea) {

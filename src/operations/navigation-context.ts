@@ -742,52 +742,14 @@ export type WarehouseOverviewComputedData = {
   actionCountsByCategory: Record<WarehouseActionQueueCategory, number>
 }
 
-export function computeWarehouseOverviewData(
+function buildEventStaffingAndReadinessSummary(
   state: OperationsStoreState,
-): WarehouseOverviewComputedData {
-  const activeOrders = state.orderRequests.filter((o) => !o.warehouseClosed)
-  const scheduleValidation = validateStoreSchedulesAndWorkload(state)
-
-  const productionJobsInProgress = state.fabricationJobs.filter(
-    (j) => j.status === "In Production" || j.status === "Assigned",
-  ).length
-
-  const jobsAwaitingVerification = state.fabricationJobs.filter(
-    (j) => j.status === "Awaiting Verification",
-  ).length
-
-  const scheduleAndWorkloadConflicts = scheduleValidation.conflicts.length
-
-  let legacyRecordsNeedingReview = 0
-  let unresolvedLegacyFlagsTotal = 0
-
-  for (const order of state.orderRequests) {
-    const unresolved = (order.migrationReviewFlags ?? []).filter(
-      (f) => !f.resolvedAt,
-    )
-    if (unresolved.length > 0) {
-      legacyRecordsNeedingReview++
-      unresolvedLegacyFlagsTotal += unresolved.length
-    }
-  }
-  for (const job of state.fabricationJobs) {
-    const unresolved = (job.migrationReviewFlags ?? []).filter(
-      (f) => !f.resolvedAt,
-    )
-    if (unresolved.length > 0) {
-      legacyRecordsNeedingReview++
-      unresolvedLegacyFlagsTotal += unresolved.length
-    }
-  }
-
-  const openStockDeficits = state.deficitQueue.filter(
-    (d) => d.status !== "Fulfilled",
-  ).length
-
-  const activeCrewBlockersAll: ActiveCrewBlocker[] = []
-
-  const eventSummaries: EventStaffingAndReadinessSummary[] = activeOrders.map(
-    (order) => {
+  order: WarehouseOrderRequest,
+  scheduleValidation: ReturnType<typeof validateStoreSchedulesAndWorkload>,
+): {
+  summary: EventStaffingAndReadinessSummary
+  crewBlockers: ActiveCrewBlocker[]
+} {
       const guestStaffing = calculateGuestBasedEventStaffing(order.pax)
       const eventJobs = state.fabricationJobs.filter(
         (j) => j.eventId === order.eventId,
@@ -1013,7 +975,6 @@ export function computeWarehouseOverviewData(
       ).length
 
       const eventCrewBlockers = getActiveCrewBlockersForEvent(order, eventJobs)
-      activeCrewBlockersAll.push(...eventCrewBlockers)
       const crewBlockersCount = eventCrewBlockers.length
 
       const unresolvedMigrationFlagsCount =
@@ -1107,38 +1068,105 @@ export function computeWarehouseOverviewData(
       }
 
       return {
-        eventId: order.eventId,
-        orderId: order.id,
-        eventTitle: order.eventTitle,
-        venue: order.venue,
-        startDateTime: order.startDateTime,
-        endDateTime: order.endDateTime,
-        pax: order.pax,
-        eventStaffingRecommendation: {
-          ...guestStaffing,
-          displayLabel: `${guestStaffing.rangeLabel} crew (${order.pax} guests)`,
+        summary: {
+          eventId: order.eventId,
+          orderId: order.id,
+          eventTitle: order.eventTitle,
+          venue: order.venue,
+          startDateTime: order.startDateTime,
+          endDateTime: order.endDateTime,
+          pax: order.pax,
+          eventStaffingRecommendation: {
+            ...guestStaffing,
+            displayLabel: `${guestStaffing.rangeLabel} crew (${order.pax} guests)`,
+          },
+          productionStaffingRecommendation: prodRec,
+          rosterSummary,
+          teamLeadSummary,
+          scheduledCapacitySummary,
+          crewPlanSummary,
+          readiness: {
+            totalJobs: eventJobs.length,
+            readyToLoadJobs,
+            awaitingVerificationJobs,
+            inProductionJobs,
+            unassignedOrAssignedJobs,
+            openDeficitsCount,
+            crewBlockersCount,
+            unresolvedMigrationFlagsCount,
+            openIncidentsCount,
+            scheduleConflictsCount,
+            statusLabel,
+            tone,
+            unmetRequirements,
+          },
         },
-        productionStaffingRecommendation: prodRec,
-        rosterSummary,
-        teamLeadSummary,
-        scheduledCapacitySummary,
-        crewPlanSummary,
-        readiness: {
-          totalJobs: eventJobs.length,
-          readyToLoadJobs,
-          awaitingVerificationJobs,
-          inProductionJobs,
-          unassignedOrAssignedJobs,
-          openDeficitsCount,
-          crewBlockersCount,
-          unresolvedMigrationFlagsCount,
-          openIncidentsCount,
-          scheduleConflictsCount,
-          statusLabel,
-          tone,
-          unmetRequirements,
-        },
+        crewBlockers: eventCrewBlockers,
       }
+}
+
+export function computeEventStaffingAndReadinessSummary(
+  state: OperationsStoreState,
+  order: WarehouseOrderRequest,
+): EventStaffingAndReadinessSummary {
+  const scheduleValidation = validateStoreSchedulesAndWorkload(state)
+  return buildEventStaffingAndReadinessSummary(state, order, scheduleValidation)
+    .summary
+}
+
+export function computeWarehouseOverviewData(
+  state: OperationsStoreState,
+): WarehouseOverviewComputedData {
+  const activeOrders = state.orderRequests.filter((o) => !o.warehouseClosed)
+  const scheduleValidation = validateStoreSchedulesAndWorkload(state)
+
+  const productionJobsInProgress = state.fabricationJobs.filter(
+    (j) => j.status === "In Production" || j.status === "Assigned",
+  ).length
+
+  const jobsAwaitingVerification = state.fabricationJobs.filter(
+    (j) => j.status === "Awaiting Verification",
+  ).length
+
+  const scheduleAndWorkloadConflicts = scheduleValidation.conflicts.length
+
+  let legacyRecordsNeedingReview = 0
+  let unresolvedLegacyFlagsTotal = 0
+
+  for (const order of state.orderRequests) {
+    const unresolved = (order.migrationReviewFlags ?? []).filter(
+      (f) => !f.resolvedAt,
+    )
+    if (unresolved.length > 0) {
+      legacyRecordsNeedingReview++
+      unresolvedLegacyFlagsTotal += unresolved.length
+    }
+  }
+  for (const job of state.fabricationJobs) {
+    const unresolved = (job.migrationReviewFlags ?? []).filter(
+      (f) => !f.resolvedAt,
+    )
+    if (unresolved.length > 0) {
+      legacyRecordsNeedingReview++
+      unresolvedLegacyFlagsTotal += unresolved.length
+    }
+  }
+
+  const openStockDeficits = state.deficitQueue.filter(
+    (d) => d.status !== "Fulfilled",
+  ).length
+
+  const activeCrewBlockersAll: ActiveCrewBlocker[] = []
+
+  const eventSummaries: EventStaffingAndReadinessSummary[] = activeOrders.map(
+    (order) => {
+      const built = buildEventStaffingAndReadinessSummary(
+        state,
+        order,
+        scheduleValidation,
+      )
+      activeCrewBlockersAll.push(...built.crewBlockers)
+      return built.summary
     },
   )
 

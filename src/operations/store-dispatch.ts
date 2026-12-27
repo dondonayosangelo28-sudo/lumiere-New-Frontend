@@ -10,6 +10,7 @@ import {
   type OpsActor,
 } from "./store-core"
 import type {
+  ArrivalConfirmation,
   CheckpointEvidence,
   DispatchBatchDirection,
   DispatchBatchItem,
@@ -121,23 +122,308 @@ export function updateManifestLoadedQuantity(
  * - Only the currently designated Team Lead for the event can submit.
  * - Any shortfall (`loadedQty < plannedQty`) on any planned line blocks submission and vehicle departure.
  */
+function isAuthorizedCheckpointActor(
+  actor: OpsActor,
+  order: Pick<WarehouseOrderRequest, "teamLeadEmail" | "teamLeadName">,
+): { authorized: boolean; isLead: boolean; isWarehouseBackup: boolean } {
+  const isLead =
+    Boolean(order.teamLeadEmail) &&
+    order.teamLeadEmail!.trim().toLowerCase() === actor.email.trim().toLowerCase()
+  const isWarehouseBackup =
+    actor.role === "Warehouse Operations Manager" ||
+    actor.role === "System Admin"
+  return {
+    authorized: isLead || isWarehouseBackup,
+    isLead,
+    isWarehouseBackup,
+  }
+}
+
+function applyBatchLoadingInDraft(
+  draft: OperationsStoreState,
+  order: OperationsStoreState["orderRequests"][number],
+  batch: DispatchBatchRecord,
+  actor: OpsActor,
+  now: string,
+  options?: {
+    counts?: Record<string, number>
+    evidence?: CheckpointEvidence
+    notes?: string
+  },
+): { ok: true; alreadyRecorded: boolean } | { ok: false; error: string } {
+  const auth = isAuthorizedCheckpointActor(actor, order)
+  if (!auth.authorized) {
+    return {
+      ok: false,
+      error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can record loading for this event.`,
+    }
+  }
+  if (order.warehouseClosed) {
+    return { ok: false, error: "Event accountability is closed." }
+  }
+  if (batch.stage === "Cancelled" || batch.deletedAt) {
+    return { ok: false, error: "Cancelled batches cannot be marked Loaded." }
+  }
+  if (batch.loadedAt || batch.stage === "Loaded" || isOutboundBatchDeparted(batch)) {
+    return { ok: true, alreadyRecorded: true }
+  }
+  if (batch.stage !== "Planned" || batch.departedAt) {
+    return {
+      ok: false,
+      error: "Only a planned batch that has not departed can be marked Loaded.",
+    }
+  }
+
+  const lines = getEventManifestLines(draft, order.eventId)
+  if (lines.length === 0) {
+    return {
+      ok: false,
+      error: "No manifest items have been released for loading yet.",
+    }
+  }
+  const legacyBlocked = lines.filter((l) => l.blockedByLegacyReview)
+  if (legacyBlocked.length > 0) {
+    const detail = legacyBlocked
+      .map((l) => `${l.name} (${l.legacyReviewReason || "Verification Required"})`)
+      .join("; ")
+    return {
+      ok: false,
+      error: `LOADING SIGN-OFF BLOCKED: Warehouse must complete Verification Required review before loading sign-off can proceed for: ${detail}.`,
+    }
+  }
+  if (
+    batch.direction === "outbound" &&
+    order.stockLines.some(
+      (line) =>
+        line.requiresWarehouseRelease &&
+        line.allocatedQty > line.releasedForLoadQty,
+    )
+  ) {
+    return {
+      ok: false,
+      error:
+        "Warehouse must release the remaining allocated stock before loading sign-off.",
+    }
+  }
+
+  const resolvedCounts = new Map<string, number>()
+  if (batch.direction === "outbound") {
+    for (const item of batch.items) {
+      const line = lines.find((l) => l.lineId === item.manifestLineId)
+      if (!line) {
+        return {
+          ok: false,
+          error: `Manifest line for ${item.name} not found.`,
+        }
+      }
+      const hasExplicitCounts = options?.counts !== undefined
+      const enteredQty = hasExplicitCounts
+        ? options.counts![item.manifestLineId]
+        : item.plannedQty
+      if (
+        typeof enteredQty !== "number" ||
+        !Number.isInteger(enteredQty) ||
+        enteredQty < 0
+      ) {
+        return {
+          ok: false,
+          error: `Enter a valid whole-number loaded quantity (0 or more) for "${item.name}".`,
+        }
+      }
+      if (enteredQty < item.plannedQty) {
+        return {
+          ok: false,
+          error: `Shortfall on "${item.name}": ${enteredQty} of ${item.plannedQty} planned entered. Match ${item.plannedQty} or update the truck plan before marking Loaded.`,
+        }
+      }
+      if (enteredQty > item.plannedQty) {
+        return {
+          ok: false,
+          error: `Entered quantity for "${item.name}" (${enteredQty}) exceeds the truck's planned quantity (${item.plannedQty}).`,
+        }
+      }
+      const assignedLoadedQty = (order.dispatchBatches ?? [])
+        .filter(
+          (other) =>
+            other.id !== batch.id &&
+            !other.deletedAt &&
+            other.stage !== "Cancelled" &&
+            other.direction === batch.direction &&
+            (other.stage === "Loaded" || isOutboundBatchDeparted(other)),
+        )
+        .reduce(
+          (sum, other) =>
+            sum +
+            other.items
+              .filter((otherItem) => otherItem.manifestLineId === item.manifestLineId)
+              .reduce((s, otherItem) => s + otherItem.actualQty, 0),
+          0,
+        )
+      const remainingManifestPlan = Math.max(0, line.plannedQty - assignedLoadedQty)
+      if (enteredQty > remainingManifestPlan) {
+        return {
+          ok: false,
+          error: `Insufficient remaining manifest quantity for "${item.name}": ${remainingManifestPlan} available (${assignedLoadedQty} already recorded on other trucks), ${enteredQty} requested.`,
+        }
+      }
+      if (!hasExplicitCounts) {
+        if (line.loadedQty <= 0) {
+          return {
+            ok: false,
+            error: `Record Team Lead loading count for "${item.name}" in Event Manifest before marking batch Loaded.`,
+          }
+        }
+        const availableLoaded = Math.max(0, line.loadedQty - assignedLoadedQty)
+        if (availableLoaded < item.plannedQty) {
+          return {
+            ok: false,
+            error: `Insufficient loaded quantity for "${item.name}": ${availableLoaded} available, ${item.plannedQty} required.`,
+          }
+        }
+      }
+      resolvedCounts.set(item.manifestLineId, enteredQty)
+    }
+
+    for (const item of batch.items) {
+      const qty = resolvedCounts.get(item.manifestLineId) ?? item.plannedQty
+      item.actualQty = qty
+    }
+    if (options?.counts !== undefined) {
+      for (const item of batch.items) {
+        const stockLine = order.stockLines.find(
+          (s) => s.assetId === (item.assetId ?? item.manifestLineId),
+        )
+        if (!stockLine) continue
+        const planned = getStockLinePlannedLoadQty(stockLine)
+        if (planned <= 0) continue
+        const totalBatchLoaded = (order.dispatchBatches ?? [])
+          .filter(
+            (b) =>
+              !b.deletedAt &&
+              b.stage !== "Cancelled" &&
+              b.direction === "outbound" &&
+              (b.id === batch.id || b.stage === "Loaded" || isOutboundBatchDeparted(b)),
+          )
+          .reduce(
+            (sum, b) =>
+              sum +
+              b.items
+                .filter((bi) => bi.manifestLineId === item.manifestLineId)
+                .reduce((s, bi) => s + bi.actualQty, 0),
+            0,
+          )
+        stockLine.loadedQty = Math.min(
+          planned,
+          Math.max(stockLine.loadedQty, totalBatchLoaded),
+        )
+        stockLine.loadingCounted = true
+        stockLine.loadingVerified = stockLine.loadedQty === planned
+      }
+    }
+  } else {
+    for (const item of batch.items) {
+      const line = lines.find((l) => l.lineId === item.manifestLineId)
+      const enteredQty =
+        options?.counts !== undefined
+          ? options.counts[item.manifestLineId]
+          : Math.min(item.plannedQty, line?.returnedQty ?? 0)
+      if (
+        typeof enteredQty !== "number" ||
+        !Number.isInteger(enteredQty) ||
+        enteredQty < 0 ||
+        enteredQty > item.plannedQty
+      ) {
+        return {
+          ok: false,
+          error: `Enter a valid whole-number loaded quantity (0 to ${item.plannedQty}) for "${item.name}".`,
+        }
+      }
+      resolvedCounts.set(item.manifestLineId, enteredQty)
+    }
+    for (const item of batch.items) {
+      item.actualQty = resolvedCounts.get(item.manifestLineId) ?? item.actualQty
+    }
+  }
+
+  batch.stage = "Loaded"
+  batch.loadedAt = batch.loadedAt || now
+  batch.loadedByEmail = batch.loadedByEmail ?? actor.email.toLowerCase()
+  batch.loadedByName = batch.loadedByName ?? actor.name
+  batch.updatedAt = now
+
+  if (batch.direction === "outbound" && !order.loadingChecklist) {
+    const updatedLines = getEventManifestLines(draft, order.eventId)
+    const hasShortfall = updatedLines.some((l) => l.loadedQty < l.plannedQty)
+    if (!hasShortfall) {
+      const submission = {
+        location: options?.evidence?.location,
+        submittedByEmail: actor.email.toLowerCase(),
+        submittedByName: actor.name,
+        submittedAt: now,
+        notes:
+          options?.notes?.trim() ||
+          "All planned manifest items physically counted and verified at full quantity.",
+      }
+      order.loadingChecklist = submission
+      void v51ContractApis.submitLoadingChecklist(order.eventId, submission)
+    }
+  }
+
+  return { ok: true, alreadyRecorded: false }
+}
+
 export function submitFinalLoadingChecklist(
   actor: OpsActor,
   eventId: string,
   notes: string,
-  evidence?:CheckpointEvidence,
-): { ok: true } | { ok: false; error: string } {
+  evidence?: CheckpointEvidence,
+  batchId?: string,
+): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
   let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
+  let onBehalfOfGroundCrew = false
+  const res = mutateOperationsStore<{ ok: true; alreadyRecorded: boolean } | { ok: false; error: string }>((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    const auth = isAuthorizedCheckpointActor(actor, order)
+    if (!auth.authorized) {
       return {
         ok: false,
-        error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) can submit the final Loading Checklist for this event.`,
+        error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can submit the final Loading Checklist for this event.`,
       }
+    }
+    onBehalfOfGroundCrew = auth.isWarehouseBackup && !auth.isLead
+
+    const now = new Date().toISOString()
+    if (batchId) {
+      const batch = (order.dispatchBatches ?? []).find(
+        (b) => b.id === batchId && !b.deletedAt && b.stage !== "Cancelled",
+      )
+      if (!batch) {
+        return { ok: false, error: "Selected dispatch batch not found." }
+      }
+      if (batch.direction !== "outbound") {
+        return { ok: false, error: "Only outbound batches can be marked loaded here." }
+      }
+      if (batch.loadedAt || batch.stage === "Loaded" || isOutboundBatchDeparted(batch)) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
+      const lines = getEventManifestLines(draft, eventId)
+      const shortfalls = lines.filter((l) => l.loadedQty < l.plannedQty)
+      if (shortfalls.length > 0) {
+        const detail = shortfalls
+          .map((s) => `${s.name} (${s.loadedQty}/${s.plannedQty} loaded, shortfall of ${s.shortfallQty})`)
+          .join("; ")
+        return {
+          ok: false,
+          error: `DISPATCH BLOCKED (D03): Vehicle cannot be cleared to leave while planned quantities have shortfalls: ${detail}. Resolve the shortfall with Warehouse and recheck the line.`,
+        }
+      }
+      return applyBatchLoadingInDraft(draft, order, batch, actor, now, {
+        evidence,
+        notes,
+      })
     }
 
     const lines = getEventManifestLines(draft, eventId)
@@ -174,29 +460,35 @@ export function submitFinalLoadingChecklist(
       }
     }
 
+    if (order.loadingChecklist) {
+      return { ok: true as const, alreadyRecorded: true }
+    }
+
     const submission = {
-      location:evidence?.location,
+      location: evidence?.location,
       submittedByEmail: actor.email.toLowerCase(),
       submittedByName: actor.name,
-      submittedAt: new Date().toISOString(),
+      submittedAt: now,
       notes: notes.trim() || "All planned manifest items physically counted and verified at full quantity.",
     }
     order.loadingChecklist = submission
 
     void v51ContractApis.submitLoadingChecklist(eventId, submission)
-    return { ok: true as const }
+    return { ok: true as const, alreadyRecorded: false }
   })
-  if (res.ok) {
+  if (res.ok && !res.alreadyRecorded) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Ground Crew",
+      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
       action: "Loading checklist submitted",
       target: { type: "order", id: eventId, label: eventLabel },
-      description: `Submitted final dispatch loading checklist for ${eventLabel}.`,
-      operationId: `gc-load-check:${eventId}:${Date.now()}`,
+      description: batchId
+        ? `Submitted loading verification for batch ${batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+        : `Submitted final dispatch loading checklist for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+      operationId: batchId ? `gc-load-check:${eventId}:${batchId}` : `gc-load-check:${eventId}`,
     })
   }
-  return res as { ok: true } | { ok: false; error: string }
+  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
 }
 
 /**
@@ -206,12 +498,233 @@ export function submitFinalLoadingChecklist(
  * - Idempotent: repeated confirmations preserve the existing departure confirmation and never re-decrement allocated
  *   stock or re-increment dispatched stock.
  */
+type PlannedInventoryTransfer = {
+  stockLine: OperationsStoreState["orderRequests"][number]["stockLines"][number]
+  inv: OperationsStoreState["inventory"][number]
+  alreadyTransferred: number
+  transferQty: number
+}
+
+function applyPlannedOutboundTransfers(transfers: PlannedInventoryTransfer[]) {
+  for (const { stockLine, inv, alreadyTransferred, transferQty } of transfers) {
+    if (transferQty <= 0) continue
+    inv.allocatedStock -= transferQty
+    inv.dispatchedStock += transferQty
+    inv.availableStock = Math.max(
+      0,
+      inv.totalStock - inv.allocatedStock - inv.dispatchedStock - inv.damagedCount - inv.missingCount,
+    )
+    stockLine.dispatchedQty = alreadyTransferred + transferQty
+  }
+}
+
+function isOutboundBatchDeparted(batch: DispatchBatchRecord): boolean {
+  return Boolean(
+    batch.departedAt ||
+    batch.stage === "Outbound in transit" ||
+    batch.stage === "In Transit" ||
+    batch.stage === "Delivered" ||
+    batch.stage === "Return loading" ||
+    batch.stage === "Return in transit" ||
+    batch.stage === "Returned",
+  )
+}
+
+function verifyOutboundBatchLoading(
+  order: OperationsStoreState["orderRequests"][number],
+  batch: DispatchBatchRecord,
+  lines: ReturnType<typeof getEventManifestLines>,
+): { ok: false; error: string } | { ok: true } {
+  for (const item of batch.items) {
+    const line = lines.find((l) => l.lineId === item.manifestLineId)
+    if (!line) return { ok: false, error: `Manifest line for ${item.name} not found.` }
+    if (line.blockedByLegacyReview) {
+      return {
+        ok: false,
+        error: `Item "${item.name}" is blocked by unresolved Warehouse Migration Review.`,
+      }
+    }
+    if (line.loadedQty <= 0) {
+      return {
+        ok: false,
+        error: `Record Team Lead loading count for "${item.name}" in Event Manifest before marking batch Loaded.`,
+      }
+    }
+    const assignedLoadedQty = (order.dispatchBatches ?? [])
+      .filter(
+        (other) =>
+          other.id !== batch.id &&
+          !other.deletedAt &&
+          other.direction === batch.direction &&
+          (other.stage === "Loaded" || isOutboundBatchDeparted(other)),
+      )
+      .reduce(
+        (sum, other) =>
+          sum +
+          other.items
+            .filter((otherItem) => otherItem.manifestLineId === item.manifestLineId)
+            .reduce((s, otherItem) => s + otherItem.actualQty, 0),
+        0,
+      )
+    const availableLoaded = Math.max(0, line.loadedQty - assignedLoadedQty)
+    if (availableLoaded < item.plannedQty) {
+      return {
+        ok: false,
+        error: `Insufficient loaded quantity for "${item.name}": ${availableLoaded} available, ${item.plannedQty} required.`,
+      }
+    }
+  }
+  return { ok: true }
+}
+
+function planOutboundBatchTransfers(
+  draft: OperationsStoreState,
+  order: OperationsStoreState["orderRequests"][number],
+  batch: DispatchBatchRecord,
+): { ok: true; transfers: PlannedInventoryTransfer[] } | { ok: false; error: string } {
+  if (batch.stockTransferredAt || order.outboundDeparture) {
+    return { ok: true, transfers: [] }
+  }
+  const plannedByAsset = new Map<string, PlannedInventoryTransfer>()
+  for (const item of batch.items) {
+    if (item.kind === "Custom Fabrication") continue
+    const stockLine = order.stockLines.find(
+      (l) => l.assetId === (item.assetId ?? item.manifestLineId),
+    )
+    if (!stockLine) {
+      return {
+        ok: false,
+        error: `Order stock line for "${item.name}" was not found.`,
+      }
+    }
+    const inv = draft.inventory.find((i) => i.assetId === stockLine.assetId)
+    if (!inv) {
+      return {
+        ok: false,
+        error: `Inventory asset "${item.name}" was not found.`,
+      }
+    }
+    const existing = plannedByAsset.get(stockLine.assetId)
+    const transferQty = (existing?.transferQty ?? 0) + item.plannedQty
+    const alreadyTransferred = stockLine.dispatchedQty ?? 0
+    const remainingLoaded = Math.max(0, stockLine.loadedQty - alreadyTransferred)
+    if (transferQty > 0) {
+      if (remainingLoaded < transferQty) {
+        return {
+          ok: false,
+          error: `Insufficient transferable loaded quantity for "${item.name}": ${remainingLoaded} available, ${transferQty} required.`,
+        }
+      }
+      if (inv.allocatedStock < transferQty) {
+        return {
+          ok: false,
+          error: `Insufficient allocated stock for "${item.name}": ${inv.allocatedStock} available, ${transferQty} required.`,
+        }
+      }
+      plannedByAsset.set(stockLine.assetId, {
+        stockLine,
+        inv,
+        alreadyTransferred,
+        transferQty,
+      })
+    }
+  }
+  return { ok: true, transfers: Array.from(plannedByAsset.values()) }
+}
+
+function transitionOutboundBatchToTransit(
+  draft: OperationsStoreState,
+  order: OperationsStoreState["orderRequests"][number],
+  batch: DispatchBatchRecord,
+  lines: ReturnType<typeof getEventManifestLines>,
+  now: string,
+  actor?: OpsActor,
+): { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string } {
+  if (isOutboundBatchDeparted(batch)) {
+    return { ok: true, alreadyConfirmed: true, alreadyRecorded: true }
+  }
+  const check = verifyOutboundBatchLoading(order, batch, lines)
+  if (!check.ok) return check
+  const transferPlan = planOutboundBatchTransfers(draft, order, batch)
+  if (!transferPlan.ok) return transferPlan
+
+  for (const item of batch.items) {
+    item.actualQty = item.plannedQty
+  }
+  applyPlannedOutboundTransfers(transferPlan.transfers)
+  if (!batch.stockTransferredAt) {
+    batch.stockTransferredAt = now
+  }
+  batch.stage = "Outbound in transit"
+  batch.departedAt = batch.departedAt || now
+  if (actor) {
+    batch.departedByEmail = batch.departedByEmail ?? actor.email.toLowerCase()
+    batch.departedByName = batch.departedByName ?? actor.name
+  }
+  batch.updatedAt = now
+  return { ok: true, alreadyConfirmed: false, alreadyRecorded: false }
+}
+
+export type EventOutboundDepartureState = {
+  hasActiveOutboundBatches: boolean
+  departedCount: number
+  totalOutbound: number
+  allDeparted: boolean
+  partiallyDeparted: boolean
+  departedAt?: string
+  progressLabel?: string
+}
+
+export function getEventOutboundDepartureState(
+  order: Pick<WarehouseOrderRequest, "dispatchBatches" | "outboundDeparture">,
+): EventOutboundDepartureState {
+  const activeOutbound = (order.dispatchBatches ?? []).filter(
+    (item) =>
+      !item.deletedAt &&
+      item.stage !== "Cancelled" &&
+      item.direction === "outbound",
+  )
+  if (activeOutbound.length === 0) {
+    return {
+      hasActiveOutboundBatches: false,
+      departedCount: 0,
+      totalOutbound: 0,
+      allDeparted: Boolean(order.outboundDeparture),
+      partiallyDeparted: false,
+      departedAt: order.outboundDeparture?.confirmedAt,
+    }
+  }
+  const departedOutbound = activeOutbound.filter((item) =>
+    isOutboundBatchDeparted(item),
+  )
+  const departedTimes = departedOutbound
+    .map((item) => item.departedAt ?? item.updatedAt)
+    .filter((time): time is string => Boolean(time))
+    .sort()
+  const totalOutbound = activeOutbound.length
+  const departedCount = departedOutbound.length
+  const allDeparted = departedCount === totalOutbound
+  return {
+    hasActiveOutboundBatches: true,
+    departedCount,
+    totalOutbound,
+    allDeparted,
+    partiallyDeparted: departedCount > 0 && !allDeparted,
+    departedAt: allDeparted
+      ? (order.outboundDeparture?.confirmedAt ??
+        departedTimes[departedTimes.length - 1])
+      : undefined,
+    progressLabel: `${departedCount} of ${totalOutbound} ${totalOutbound === 1 ? "truck" : "trucks"
+      } dispatched`,
+  }
+}
+
 export function confirmOutboundDeparture(
   actor: OpsActor,
   eventId: string,
-  payload: { vehiclePlate: string; driverName: string; notes: string },
+  payload: { vehiclePlate: string; driverName: string; notes: string; batchId?: string },
 ):
-  | { ok: true; alreadyConfirmed?: boolean }
+  | { ok: true; alreadyConfirmed?: boolean; batchId?: string }
   | { ok: false; error: string } {
   let eventLabel = eventId
   const res = mutateOperationsStore((draft) => {
@@ -219,15 +732,12 @@ export function confirmOutboundDeparture(
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    const auth = isAuthorizedCheckpointActor(actor, order)
+    if (!auth.authorized) {
       return {
         ok: false,
-        error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) can confirm outbound departure for this event.`,
+        error: `Only the designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can confirm outbound departure for this event.`,
       }
-    }
-
-    if (order.outboundDeparture) {
-      return { ok: true, alreadyConfirmed: true }
     }
 
     if (order.warehouseClosed) {
@@ -235,6 +745,70 @@ export function confirmOutboundDeparture(
         ok: false,
         error: "Cannot confirm outbound departure: event accountability is already closed.",
       }
+    }
+
+    if (payload.batchId) {
+      const targetBatch = (order.dispatchBatches ?? []).find(
+        (b) => b.id === payload.batchId && !b.deletedAt,
+      )
+      if (!targetBatch) {
+        return { ok: false, error: "Selected dispatch batch not found." }
+      }
+      if (targetBatch.direction !== "outbound") {
+        return { ok: false, error: "Only outbound batches can be dispatched." }
+      }
+      if (targetBatch.stage === "Cancelled") {
+        return { ok: false, error: "Cancelled batches cannot be dispatched." }
+      }
+      if (isOutboundBatchDeparted(targetBatch)) {
+        return { ok: true as const, alreadyConfirmed: true, alreadyRecorded: true, batchId: targetBatch.id }
+      }
+      if (!order.loadingChecklist) {
+        return {
+          ok: false,
+          error: "Cannot confirm outbound departure: Team Lead must submit the final Loading Checklist with zero shortfalls first.",
+        }
+      }
+      const lines = getEventManifestLines(draft, eventId)
+      if (lines.length === 0) {
+        return {
+          ok: false,
+          error: "Cannot confirm outbound departure: no manifest items have been released for loading yet.",
+        }
+      }
+      const legacyBlocked = lines.filter((l) => l.blockedByLegacyReview)
+      if (legacyBlocked.length > 0) {
+        const detail = legacyBlocked
+          .map((l) => `${l.name} (${l.legacyReviewReason || "Verification Required"})`)
+          .join("; ")
+        return {
+          ok: false,
+          error: `DISPATCH BLOCKED: Warehouse must complete Verification Required review before outbound departure can be confirmed for: ${detail}.`,
+        }
+      }
+      if (order.stockLines.some((line) => line.requiresWarehouseRelease && line.allocatedQty > line.releasedForLoadQty)) {
+        return { ok: false, error: "Warehouse must release the remaining allocated stock before departure." }
+      }
+      const shortfalls = lines.filter((l) => l.loadedQty < l.plannedQty)
+      if (shortfalls.length > 0) {
+        return {
+          ok: false,
+          error: "Cannot confirm outbound departure: one or more manifest lines have a physical loading shortfall.",
+        }
+      }
+      const now = new Date().toISOString()
+      const transition = transitionOutboundBatchToTransit(draft, order, targetBatch, lines, now, actor)
+      if (!transition.ok) return transition
+      return {
+        ok: true as const,
+        alreadyConfirmed: transition.alreadyConfirmed,
+        alreadyRecorded: transition.alreadyRecorded,
+        batchId: targetBatch.id,
+      }
+    }
+
+    if (order.outboundDeparture) {
+      return { ok: true, alreadyConfirmed: true, alreadyRecorded: true }
     }
 
     if (!order.loadingChecklist) {
@@ -276,12 +850,7 @@ export function confirmOutboundDeparture(
     }
 
     // Validate all un-transferred stock lines before mutating any state
-    const plannedTransfers: {
-      line: (typeof order.stockLines)[number]
-      inv: (typeof draft.inventory)[number]
-      alreadyTransferred: number
-      remainingToTransfer: number
-    }[] = []
+    const plannedTransfers: PlannedInventoryTransfer[] = []
     for (const line of order.stockLines) {
       // Custom builds are tracked on the event manifest, outside catalog inventory.
       if (line.category === "Custom Fabrication") continue
@@ -301,7 +870,12 @@ export function confirmOutboundDeparture(
             error: `Cannot confirm outbound departure: insufficient allocated stock for "${line.name}" (${inv.allocatedStock} available, ${remainingToTransfer} required).`,
           }
         }
-        plannedTransfers.push({ line, inv, alreadyTransferred, remainingToTransfer })
+        plannedTransfers.push({
+          stockLine: line,
+          inv,
+          alreadyTransferred,
+          transferQty: remainingToTransfer,
+        })
       }
     }
 
@@ -315,16 +889,7 @@ export function confirmOutboundDeparture(
     }
     order.outboundDeparture = departure
 
-    // Move remaining un-transferred allocated stock to dispatched stock in inventory
-    for (const { line, inv, alreadyTransferred, remainingToTransfer } of plannedTransfers) {
-      inv.allocatedStock -= remainingToTransfer
-      inv.dispatchedStock += remainingToTransfer
-      inv.availableStock = Math.max(
-        0,
-        inv.totalStock - inv.allocatedStock - inv.dispatchedStock - inv.damagedCount - inv.missingCount,
-      )
-      line.dispatchedQty = alreadyTransferred + remainingToTransfer
-    }
+    applyPlannedOutboundTransfers(plannedTransfers)
 
     void oldSystemApis.dispatch.dispatchAssets(eventId, departure.notes)
     void v51ContractApis.confirmOutboundDeparture(eventId, departure)
@@ -336,11 +901,17 @@ export function confirmOutboundDeparture(
       fallbackRole: "Ground Crew",
       action: "Dispatch batch stage updated",
       target: { type: "order", id: eventId, label: eventLabel },
-      description: `Confirmed outbound departure for ${eventLabel}.`,
-      operationId: `outbound-departure:${eventId}`,
+      description: res.batchId
+        ? `Confirmed outbound departure for batch ${res.batchId} (${eventLabel}).`
+        : `Confirmed outbound departure for ${eventLabel}.`,
+      operationId: res.batchId
+        ? `outbound-departure:${eventId}:${res.batchId}`
+        : `outbound-departure:${eventId}`,
     })
   }
-  return res as { ok: true } | { ok: false; error: string } as { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string }
+  return res as
+    | { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean; batchId?: string }
+    | { ok: false; error: string }
 }
 
 /**
@@ -349,17 +920,45 @@ export function confirmOutboundDeparture(
  * - Requires a mandatory checkpoint photo taken at the venue or warehouse.
  * - Stored distinctly from after-shift work photos and damage report photos.
  */
+function applyBatchVenueArrival(
+  order: OperationsStoreState["orderRequests"][number],
+  batch: DispatchBatchRecord,
+  record: ArrivalConfirmation,
+  actor: OpsActor,
+  now: string,
+) {
+  batch.venueArrival = record
+  batch.stage = "Delivered"
+  batch.deliveredAt = batch.deliveredAt || now
+  batch.deliveredByEmail = batch.deliveredByEmail ?? actor.email.toLowerCase()
+  batch.deliveredByName = batch.deliveredByName ?? actor.name
+  batch.updatedAt = now
+
+  const activeOutbound = (order.dispatchBatches ?? []).filter(
+    (b) => b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled",
+  )
+  const allArrived =
+    activeOutbound.length > 0 &&
+    activeOutbound.every(
+      (b) => Boolean(b.venueArrival) || b.stage === "Delivered" || isBatchReturnPhase(b),
+    )
+  if (allArrived && !order.venueArrival) {
+    order.venueArrival = record
+  }
+}
+
 export function submitArrivalCheckpoint(
   actor: OpsActor,
   payload: {
     eventId: string
+    batchId?: string
     checkpoint: "Venue Arrival" | "Warehouse Arrival"
-    location?:CheckpointEvidence["location"]
-    photoUrls?:string[]
+    location?: CheckpointEvidence["location"]
+    photoUrls?: string[]
     photoUrl: string
     notes: string
   },
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
   if (!payload.photoUrl.trim()) {
     return {
       ok: false,
@@ -368,21 +967,25 @@ export function submitArrivalCheckpoint(
   }
 
   let eventLabel = payload.eventId
+  let onBehalfOfGroundCrew = false
   const res = mutateOperationsStore((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    const auth = isAuthorizedCheckpointActor(actor, order)
+    if (!auth.authorized) {
       return {
         ok: false,
-        error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) can submit ${payload.checkpoint} confirmation.`,
+        error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can submit ${payload.checkpoint} confirmation.`,
       }
     }
+    onBehalfOfGroundCrew = auth.isWarehouseBackup && !auth.isLead
 
-    const record = {
-      location:payload.location,
-      photoUrls:payload.photoUrls,
+    const now = new Date().toISOString()
+    const record: ArrivalConfirmation = {
+      location: payload.location,
+      photoUrls: payload.photoUrls,
       checkpoint: payload.checkpoint,
       photoUrl: payload.photoUrl.trim(),
       notes:
@@ -390,28 +993,113 @@ export function submitArrivalCheckpoint(
         `Confirmed ${payload.checkpoint} with timestamped location photo.`,
       submittedByEmail: actor.email.toLowerCase(),
       submittedByName: actor.name,
-      submittedAt: new Date().toISOString(),
+      submittedAt: now,
+      ...(onBehalfOfGroundCrew ? { recordedOnBehalfOf: "Ground Crew" as const } : {}),
+    }
+
+    if (payload.batchId) {
+      const batch = (order.dispatchBatches ?? []).find(
+        (b) => b.id === payload.batchId && !b.deletedAt && b.stage !== "Cancelled",
+      )
+      if (!batch) {
+        return { ok: false, error: "Selected dispatch batch not found." }
+      }
+      if (payload.checkpoint === "Venue Arrival") {
+        if (batch.direction !== "outbound") {
+          return { ok: false, error: "Only outbound batches can record Venue Arrival." }
+        }
+        if (batch.venueArrival || batch.stage === "Delivered" || isBatchReturnPhase(batch)) {
+          return { ok: true as const, alreadyRecorded: true }
+        }
+        const departureState = getEventOutboundDepartureState(order)
+        if (!departureState.allDeparted) {
+          return {
+            ok: false,
+            error: departureState.hasActiveOutboundBatches
+              ? `All active outbound trucks must depart before confirming Venue Arrival (${departureState.progressLabel}).`
+              : "Outbound departure must be confirmed before Venue Arrival.",
+          }
+        }
+        if (!isOutboundBatchDeparted(batch)) {
+          return {
+            ok: false,
+            error: `Batch ${batch.id} must depart the warehouse before confirming Venue Arrival.`,
+          }
+        }
+        applyBatchVenueArrival(order, batch, record, actor, now)
+      } else {
+        if (batch.warehouseArrival || batch.stage === "Returned") {
+          return { ok: true as const, alreadyRecorded: true }
+        }
+        const canArriveWarehouse =
+          batch.stage === "Return loading" ||
+          batch.stage === "Return in transit" ||
+          (batch.direction === "return" && (batch.stage === "Loaded" || batch.stage === "In Transit"))
+        if (!canArriveWarehouse) {
+          return {
+            ok: false,
+            error: `Batch ${batch.id} must start return loading or transit before confirming Warehouse Arrival.`,
+          }
+        }
+        batch.warehouseArrival = record
+        if (batch.stage === "Return loading" || (batch.direction === "return" && batch.stage === "Loaded")) {
+          batch.stage = "Return in transit"
+          batch.returnDepartedAt = batch.returnDepartedAt || now
+          batch.returnDepartedByEmail = actor.email.toLowerCase()
+          batch.returnDepartedByName = actor.name
+        }
+        batch.updatedAt = now
+
+        const activeBatches = (order.dispatchBatches ?? []).filter(
+          (b) => !b.deletedAt && b.stage !== "Cancelled",
+        )
+        const allReturnedToWarehouse =
+          activeBatches.length > 0 &&
+          activeBatches.every((b) => Boolean(b.warehouseArrival) || b.stage === "Returned")
+        if (allReturnedToWarehouse && !order.warehouseArrival) {
+          order.warehouseArrival = record
+        }
+      }
+      void v51ContractApis.submitArrivalConfirmation(payload.eventId, record)
+      return { ok: true as const, alreadyRecorded: false }
     }
 
     if (payload.checkpoint === "Venue Arrival") {
+      if (order.venueArrival) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
+      const departureState = getEventOutboundDepartureState(order)
+      if (!departureState.allDeparted) {
+        return {
+          ok: false,
+          error: departureState.hasActiveOutboundBatches
+            ? `All active outbound trucks must depart before confirming Venue Arrival (${departureState.progressLabel}).`
+            : "Outbound departure must be confirmed before Venue Arrival.",
+        }
+      }
       order.venueArrival = record
     } else {
+      if (order.warehouseArrival) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
       order.warehouseArrival = record
     }
 
     void v51ContractApis.submitArrivalConfirmation(payload.eventId, record)
-    return { ok: true as const }
+    return { ok: true as const, alreadyRecorded: false }
   })
-  if (res.ok) {
+  if (res.ok && !res.alreadyRecorded) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Ground Crew",
+      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
       action: payload.checkpoint === "Venue Arrival" ? "Venue arrival confirmed" : "Warehouse arrival confirmed",
       target: { type: "order", id: payload.eventId, label: eventLabel },
-      description: `Confirmed ${payload.checkpoint} for ${eventLabel}.`,
+      description: payload.batchId
+        ? `Confirmed ${payload.checkpoint} for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+        : `Confirmed ${payload.checkpoint} for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
     })
   }
-  return res as { ok: true } | { ok: false; error: string }
+  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
 }
 
 export function isBatchReturnPhase(batch: Pick<DispatchBatchRecord, "direction" | "stage">): boolean {
@@ -973,8 +1661,10 @@ export function advanceDispatchBatchStage(
     eventId: string
     batchId: string
     nextStage: Exclude<DispatchBatchStage, "Cancelled" | "Planned">
+    evidence?: CheckpointEvidence & { photoUrl?: string; notes?: string }
+    counts?: Record<string, number>
   },
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
   let eventLabel = payload.eventId
   let batchLabel = payload.batchId
   let prevStage = ""
@@ -997,202 +1687,104 @@ export function advanceDispatchBatchStage(
     const lines = getEventManifestLines(draft, order.eventId)
     const now = new Date().toISOString()
 
-    const verifyOutboundBatchLoading = (): { ok: false; error: string } | { ok: true } => {
-      for (const item of batch.items) {
-        const line = lines.find((l) => l.lineId === item.manifestLineId)
-        if (!line) return { ok: false, error: `Manifest line for ${item.name} not found.` }
-        if (line.blockedByLegacyReview) {
-          return {
-            ok: false,
-            error: `Item "${item.name}" is blocked by unresolved Warehouse Migration Review.`,
-          }
-        }
-        if (line.loadedQty <= 0) {
-          return {
-            ok: false,
-            error: `Record Team Lead loading count for "${item.name}" in Event Manifest before marking batch Loaded.`,
-          }
-        }
-        const assignedLoadedQty = (order.dispatchBatches ?? [])
-          .filter(
-            (other) =>
-              other.id !== batch.id &&
-              !other.deletedAt &&
-              other.direction === batch.direction &&
-              (other.stage === "Loaded" ||
-                other.stage === "Outbound in transit" ||
-                other.stage === "In Transit" ||
-                other.stage === "Delivered" ||
-                other.stage === "Return loading" ||
-                other.stage === "Return in transit" ||
-                other.stage === "Returned" ||
-                Boolean(other.departedAt)),
-          )
-          .reduce(
-            (sum, other) =>
-              sum +
-              other.items
-                .filter((otherItem) => otherItem.manifestLineId === item.manifestLineId)
-                .reduce((s, otherItem) => s + otherItem.actualQty, 0),
-            0,
-          )
-        const availableLoaded = Math.max(0, line.loadedQty - assignedLoadedQty)
-        if (availableLoaded < item.plannedQty) {
-          return {
-            ok: false,
-            error: `Insufficient loaded quantity for "${item.name}": ${availableLoaded} available, ${item.plannedQty} required.`,
-          }
-        }
-      }
-      return { ok: true }
-    }
-
-    const planOutboundBatchTransfers = ():
-      | {
-          ok: true
-          transfers: {
-            stockLine: (typeof order.stockLines)[number]
-            inv: (typeof draft.inventory)[number]
-            alreadyTransferred: number
-            transferQty: number
-          }[]
-        }
-      | { ok: false; error: string } => {
-      if (batch.stockTransferredAt) return { ok: true, transfers: [] }
-      const transfers: {
-        stockLine: (typeof order.stockLines)[number]
-        inv: (typeof draft.inventory)[number]
-        alreadyTransferred: number
-        transferQty: number
-      }[] = []
-      for (const item of batch.items) {
-        if (item.kind === "Custom Fabrication") continue
-        const stockLine = order.stockLines.find(
-          (l) => l.assetId === (item.assetId ?? item.manifestLineId),
-        )
-        if (!stockLine) {
-          return {
-            ok: false,
-            error: `Order stock line for "${item.name}" was not found.`,
-          }
-        }
-        const inv = draft.inventory.find((i) => i.assetId === stockLine.assetId)
-        if (!inv) {
-          return {
-            ok: false,
-            error: `Inventory asset "${item.name}" was not found.`,
-          }
-        }
-        const alreadyTransferred = order.outboundDeparture
-          ? Math.max(stockLine.dispatchedQty ?? 0, stockLine.loadedQty)
-          : (stockLine.dispatchedQty ?? 0)
-        const remainingLoaded = Math.max(0, stockLine.loadedQty - alreadyTransferred)
-        const transferQty = order.outboundDeparture ? 0 : item.plannedQty
-        if (transferQty > 0) {
-          if (remainingLoaded < transferQty) {
-            return {
-              ok: false,
-              error: `Insufficient transferable loaded quantity for "${item.name}": ${remainingLoaded} available, ${transferQty} required.`,
-            }
-          }
-          if (inv.allocatedStock < transferQty) {
-            return {
-              ok: false,
-              error: `Insufficient allocated stock for "${item.name}": ${inv.allocatedStock} available, ${transferQty} required.`,
-            }
-          }
-          transfers.push({ stockLine, inv, alreadyTransferred, transferQty })
-        }
-      }
-      return { ok: true, transfers }
-    }
-
     if (payload.nextStage === "Loaded") {
-      if (batch.stage !== "Planned" || batch.departedAt) {
-        return { ok: false, error: "Only a planned batch that has not departed can be marked Loaded." }
-      }
-      if (batch.direction === "outbound") {
-        const check = verifyOutboundBatchLoading()
-        if (!check.ok) return check
-        for (const item of batch.items) {
-          item.actualQty = item.plannedQty
-        }
-      } else {
-        for (const item of batch.items) {
-          const line = lines.find((l) => l.lineId === item.manifestLineId)
-          item.actualQty = Math.min(item.plannedQty, line?.returnedQty ?? 0)
-        }
-      }
-      batch.stage = "Loaded"
-      batch.updatedAt = now
-      return { ok: true }
+      return applyBatchLoadingInDraft(draft, order, batch, actor, now, {
+        counts: payload.counts,
+        evidence: payload.evidence,
+        notes: payload.evidence?.notes,
+      })
     }
 
     if (payload.nextStage === "Outbound in transit" || (payload.nextStage === "In Transit" && batch.direction === "outbound")) {
+      if (isOutboundBatchDeparted(batch)) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
       if (batch.stage !== "Loaded") {
         return { ok: false, error: "Only a loaded batch can enter Outbound in transit." }
       }
       if (batch.direction === "outbound") {
-        const check = verifyOutboundBatchLoading()
-        if (!check.ok) return check
-        const transferPlan = planOutboundBatchTransfers()
-        if (!transferPlan.ok) return transferPlan
-        for (const item of batch.items) {
-          item.actualQty = item.plannedQty
-        }
-        for (const { stockLine, inv, alreadyTransferred, transferQty } of transferPlan.transfers) {
-          inv.allocatedStock -= transferQty
-          inv.dispatchedStock += transferQty
-          inv.availableStock = Math.max(
-            0,
-            inv.totalStock - inv.allocatedStock - inv.dispatchedStock - inv.damagedCount - inv.missingCount,
-          )
-          stockLine.dispatchedQty = alreadyTransferred + transferQty
-        }
-        if (!batch.stockTransferredAt) {
-          batch.stockTransferredAt = now
-        }
+        const transition = transitionOutboundBatchToTransit(draft, order, batch, lines, now, actor)
+        if (!transition.ok) return transition
+        return { ok: true as const, alreadyRecorded: transition.alreadyRecorded }
+      } else {
+        batch.stage = "Outbound in transit"
+        batch.departedAt = batch.departedAt || now
+        batch.departedByEmail = batch.departedByEmail ?? actor.email.toLowerCase()
+        batch.departedByName = batch.departedByName ?? actor.name
+        batch.updatedAt = now
       }
-      batch.stage = "Outbound in transit"
-      batch.departedAt = batch.departedAt || now
-      batch.updatedAt = now
-      return { ok: true }
+      return { ok: true as const, alreadyRecorded: false }
     }
 
     if (payload.nextStage === "Delivered") {
       if (batch.direction !== "outbound") {
         return { ok: false, error: "Only outbound trips transition to Delivered." }
       }
+      if (batch.stage === "Delivered" || isBatchReturnPhase(batch)) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
+      const departureState = getEventOutboundDepartureState(order)
+      if (!departureState.allDeparted) {
+        return {
+          ok: false,
+          error: departureState.hasActiveOutboundBatches
+            ? `All active outbound trucks must depart before confirming Venue Arrival (${departureState.progressLabel}).`
+            : "Outbound departure must be confirmed before Venue Arrival.",
+        }
+      }
       if (!isBatchOutboundInTransit(batch)) {
         return { ok: false, error: "Only an outbound in-transit trip can be marked Delivered." }
       }
-      if (!order.venueArrival) {
+      const evidencePhoto = payload.evidence?.photoUrl?.trim() || ""
+      if (!batch.venueArrival && !order.venueArrival && !evidencePhoto) {
         return {
           ok: false,
-          error: "Team Lead Venue Arrival confirmation photo is required before Delivered.",
+          error: "Venue Arrival confirmation photo is required before Delivered.",
         }
       }
-      batch.stage = "Delivered"
-      batch.departedAt = batch.departedAt || now
-      batch.deliveredAt = batch.deliveredAt || now
-      batch.updatedAt = now
-      return { ok: true }
+      const auth = isAuthorizedCheckpointActor(actor, order)
+      const venueRecord: ArrivalConfirmation = batch.venueArrival ?? order.venueArrival ?? {
+        location: payload.evidence?.location,
+        photoUrls: payload.evidence?.photoUrls ?? [evidencePhoto],
+        checkpoint: "Venue Arrival",
+        photoUrl: evidencePhoto,
+        notes:
+          payload.evidence?.notes?.trim() ||
+          "Confirmed Venue Arrival on behalf of Ground Crew.",
+        submittedByEmail: actor.email.toLowerCase(),
+        submittedByName: actor.name,
+        submittedAt: now,
+        ...(auth.isWarehouseBackup && !auth.isLead
+          ? { recordedOnBehalfOf: "Ground Crew" as const }
+          : {}),
+      }
+      applyBatchVenueArrival(order, batch, venueRecord, actor, now)
+      return { ok: true as const, alreadyRecorded: false }
     }
 
     if (payload.nextStage === "Return loading") {
+      if (
+        batch.stage === "Return loading" ||
+        batch.stage === "Return in transit" ||
+        batch.stage === "Returned"
+      ) {
+        return { ok: true as const, alreadyRecorded: true }
+      }
       const canStartReturn =
         (batch.direction === "outbound" && batch.stage === "Delivered") ||
         (batch.direction === "return" && batch.stage === "Planned")
       if (!canStartReturn) {
         return { ok: false, error: "Return loading can only start after delivery (or from a planned return batch)." }
       }
-      if (!order.venueArrival) {
+      if (!batch.venueArrival && !order.venueArrival) {
         return {
           ok: false,
           error: "Venue Arrival must be confirmed before starting return loading.",
         }
       }
       batch.returnStartedAt = batch.returnStartedAt || now
+      batch.returnStartedByEmail = batch.returnStartedByEmail ?? actor.email.toLowerCase()
+      batch.returnStartedByName = batch.returnStartedByName ?? actor.name
       batch.returnVehicleType = batch.returnVehicleType ?? batch.vehicleType
       batch.returnPlateNumber = batch.returnPlateNumber ?? batch.plateNumber
       batch.returnDriverName = batch.returnDriverName ?? batch.driverName
@@ -1204,16 +1796,19 @@ export function advanceDispatchBatchStage(
       }
       batch.stage = "Return loading"
       batch.updatedAt = now
-      return { ok: true }
+      return { ok: true as const, alreadyRecorded: false }
     }
 
     if (payload.nextStage === "Return in transit" || (payload.nextStage === "In Transit" && batch.direction === "return")) {
+      if (batch.stage === "Return in transit" || batch.stage === "Returned") {
+        return { ok: true as const, alreadyRecorded: true }
+      }
       const canEnterReturnTransit =
         batch.stage === "Return loading" || (batch.direction === "return" && batch.stage === "Loaded")
       if (!canEnterReturnTransit) {
         return { ok: false, error: "Only a return-loading batch can enter Return in transit." }
       }
-      if (!order.venueArrival) {
+      if (!batch.venueArrival && !order.venueArrival) {
         return {
           ok: false,
           error: "Venue Arrival must be confirmed before return transit.",
@@ -1221,18 +1816,24 @@ export function advanceDispatchBatchStage(
       }
       batch.stage = "Return in transit"
       batch.returnDepartedAt = batch.returnDepartedAt || now
+      batch.returnDepartedByEmail = batch.returnDepartedByEmail ?? actor.email.toLowerCase()
+      batch.returnDepartedByName = batch.returnDepartedByName ?? actor.name
       if (batch.direction === "return") {
         batch.departedAt = batch.departedAt || now
       }
       batch.updatedAt = now
-      return { ok: true }
+      return { ok: true as const, alreadyRecorded: false }
     }
 
     if (payload.nextStage === "Returned") {
+      if (batch.stage === "Returned") {
+        return { ok: true as const, alreadyRecorded: true }
+      }
       if (!isBatchReturnInTransit(batch)) {
         return { ok: false, error: "Only a return in-transit trip can be marked Returned." }
       }
-      if (!order.warehouseArrival || !order.warehouseArrival.photoUrl) {
+      const arrivalPhoto = batch.warehouseArrival?.photoUrl || order.warehouseArrival?.photoUrl
+      if (!arrivalPhoto) {
         return {
           ok: false,
           error: "Team Lead Warehouse Arrival confirmation photo is required before Returned.",
@@ -1315,10 +1916,10 @@ export function advanceDispatchBatchStage(
     void actor
     return { ok: false as const, error: "Unsupported stage transition." }
   })
-  if (res.ok) {
+  if (res.ok && !res.alreadyRecorded) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Ground Crew",
+      fallbackRole: actor.role === "Ground Crew" ? "Ground Crew" : "Warehouse Operations Manager",
       action: "Dispatch batch stage updated",
       target: { type: "dispatch", id: payload.batchId, label: batchLabel },
       description: `Moved dispatch batch ${batchLabel} from ${prevStage} to ${payload.nextStage}.`,
@@ -1326,7 +1927,7 @@ export function advanceDispatchBatchStage(
       operationId: `dispatch-stage:${payload.batchId}:${payload.nextStage}`,
     })
   }
-  return res as { ok: true } | { ok: false; error: string }
+  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
 }
 
 export function cancelDispatchBatch(
@@ -1433,10 +2034,21 @@ export type PostEventPullOutReadiness = {
  * Requires BOTH recorded Venue Arrival AND current time past the scheduled event end time.
  */
 export function getPostEventPullOutReadiness(
-  order: Pick<WarehouseOrderRequest, "venueArrival" | "endDateTime" | "warehouseClosed">,
+  order: Pick<WarehouseOrderRequest, "venueArrival" | "endDateTime" | "warehouseClosed" | "dispatchBatches">,
   nowMs = Date.now(),
+  batchId?: string,
 ): PostEventPullOutReadiness {
-  const venueArrivalRecorded = Boolean(order.venueArrival)
+  const targetBatch = batchId
+    ? (order.dispatchBatches ?? []).find((b) => b.id === batchId && !b.deletedAt && b.stage !== "Cancelled")
+    : undefined
+  const venueArrivalRecorded = Boolean(
+    targetBatch
+      ? targetBatch.venueArrival || targetBatch.stage === "Delivered" || isBatchReturnPhase(targetBatch) || order.venueArrival
+      : order.venueArrival ||
+      (order.dispatchBatches ?? []).some(
+        (b) => !b.deletedAt && b.stage !== "Cancelled" && (Boolean(b.venueArrival) || b.stage === "Delivered" || isBatchReturnPhase(b)),
+      ),
+  )
   const rawEnd = order.endDateTime?.trim() || ""
   const eventEndMs = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd)
     ? parseManilaDateTimeMs(`${rawEnd}T23:59:59`)
@@ -1477,9 +2089,10 @@ export function getPostEventPullOutReadiness(
 export function confirmPostEventPullOut(
   actor: OpsActor,
   eventId: string,
-  payload: CheckpointEvidence & { notes: string; photoUrl?: string },
-): { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string } {
+  payload: CheckpointEvidence & { notes: string; photoUrl?: string; batchId?: string },
+): { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string } {
   let eventLabel = eventId
+  let onBehalfOfGroundCrew = false
   const res = mutateOperationsStore((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
@@ -1492,15 +2105,86 @@ export function confirmPostEventPullOut(
       }
     }
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.trim().toLowerCase()) {
+    const auth = isAuthorizedCheckpointActor(actor, order)
+    if (!auth.authorized) {
       return {
         ok: false,
-        error: `Only the designated Onsite Event Lead (${order.teamLeadName || "Unassigned"}) can confirm Post-Event Pull-Out for this event.`,
+        error: `Only the designated Onsite Event Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can confirm Post-Event Pull-Out for this event.`,
       }
+    }
+    onBehalfOfGroundCrew = auth.isWarehouseBackup && !auth.isLead
+
+    const now = new Date().toISOString()
+    if (payload.batchId) {
+      const batch = (order.dispatchBatches ?? []).find(
+        (b) => b.id === payload.batchId && !b.deletedAt && b.stage !== "Cancelled",
+      )
+      if (!batch) {
+        return { ok: false, error: "Selected dispatch batch not found." }
+      }
+      if (batch.postEventPullOut || batch.returnStartedAt || isBatchReturnPhase(batch)) {
+        return { ok: true as const, alreadyConfirmed: true, alreadyRecorded: true }
+      }
+      const readiness = getPostEventPullOutReadiness(order, Date.now(), batch.id)
+      if (!readiness.canConfirmPullOut) {
+        return {
+          ok: false,
+          error: readiness.blockReason || "Post-Event Pull-Out requirements are not met yet.",
+        }
+      }
+      const cleanPhotoUrls = (payload.photoUrls ?? [])
+        .map((u) => u.trim())
+        .filter((u) => u.length > 0)
+      const primaryPhotoUrl = payload.photoUrl?.trim() || cleanPhotoUrls[0] || ""
+      if (!primaryPhotoUrl && cleanPhotoUrls.length === 0) {
+        return {
+          ok: false,
+          error: "At least one Post-Event Pull-Out photo is required before starting the return.",
+        }
+      }
+      const resolvedPhotoUrls =
+        cleanPhotoUrls.length > 0 ? cleanPhotoUrls : [primaryPhotoUrl]
+      const pullOutRecord = {
+        location: payload.location,
+        photoUrls: resolvedPhotoUrls,
+        confirmedByEmail: actor.email.trim().toLowerCase(),
+        confirmedByName: actor.name,
+        confirmedAt: now,
+        notes: payload.notes.trim() || "Confirmed Post-Event Pull-Out departure from the venue.",
+        photoUrl: primaryPhotoUrl,
+        ...(onBehalfOfGroundCrew ? { recordedOnBehalfOf: "Ground Crew" as const } : {}),
+      }
+      batch.postEventPullOut = pullOutRecord
+      batch.returnStartedAt = batch.returnStartedAt || now
+      batch.returnStartedByEmail = actor.email.trim().toLowerCase()
+      batch.returnStartedByName = actor.name
+      batch.returnVehicleType = batch.returnVehicleType ?? batch.vehicleType
+      batch.returnPlateNumber = batch.returnPlateNumber ?? batch.plateNumber
+      batch.returnDriverName = batch.returnDriverName ?? batch.driverName
+      batch.returnHandoffNotes = batch.returnHandoffNotes ?? batch.handoffNotes
+      for (const item of batch.items) {
+        item.returnPlannedQty =
+          item.returnPlannedQty ?? (batch.direction === "outbound" ? (item.actualQty || item.plannedQty) : item.plannedQty)
+        item.returnActualQty = item.returnActualQty ?? 0
+      }
+      batch.stage = "Return loading"
+      batch.updatedAt = now
+
+      const activeOutbound = (order.dispatchBatches ?? []).filter(
+        (b) => b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled",
+      )
+      if (
+        activeOutbound.length > 0 &&
+        activeOutbound.every((b) => Boolean(b.returnStartedAt) || isBatchReturnPhase(b)) &&
+        !order.postEventPullOut
+      ) {
+        order.postEventPullOut = pullOutRecord
+      }
+      return { ok: true as const, alreadyConfirmed: false, alreadyRecorded: false }
     }
 
     if (order.postEventPullOut) {
-      return { ok: true, alreadyConfirmed: true }
+      return { ok: true, alreadyConfirmed: true, alreadyRecorded: true }
     }
 
     const readiness = getPostEventPullOutReadiness(order)
@@ -1511,28 +2195,30 @@ export function confirmPostEventPullOut(
       }
     }
 
-    const now = new Date().toISOString()
     order.postEventPullOut = {
-      location:payload.location,
-      photoUrls:payload.photoUrls,
+      location: payload.location,
+      photoUrls: payload.photoUrls,
       confirmedByEmail: actor.email.trim().toLowerCase(),
       confirmedByName: actor.name,
       confirmedAt: now,
       notes: payload.notes.trim() || "Confirmed Post-Event Pull-Out departure from the venue.",
       photoUrl: payload.photoUrl?.trim() || undefined,
+      ...(onBehalfOfGroundCrew ? { recordedOnBehalfOf: "Ground Crew" as const } : {}),
     }
 
-    return { ok: true as const, alreadyConfirmed: false }
+    return { ok: true as const, alreadyConfirmed: false, alreadyRecorded: false }
   })
   if (res.ok && !res.alreadyConfirmed) {
     recordWorkflowAudit({
       actor,
-      fallbackRole: "Ground Crew",
+      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
       action: "Dispatch batch stage updated",
       target: { type: "order", id: eventId, label: eventLabel },
-      description: `Confirmed Post-Event Pull-Out for ${eventLabel}.`,
-      operationId: `post-event-pullout:${eventId}`,
+      description: payload.batchId
+        ? `Confirmed Post-Event Pull-Out for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+        : `Confirmed Post-Event Pull-Out for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+      operationId: payload.batchId ? `post-event-pullout:${eventId}:${payload.batchId}` : `post-event-pullout:${eventId}`,
     })
   }
-  return res as { ok: true; alreadyConfirmed?: boolean } | { ok: false; error: string }
+  return res as { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string }
 }

@@ -535,8 +535,14 @@
 }
 
 .dispatch-roster-venue {
-  align-items: baseline;
-  overflow-wrap: anywhere;
+  align-items: center;
+}
+
+.dispatch-roster-venue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dispatch-roster-venue svg,
@@ -587,8 +593,14 @@
 }
 
 .dispatch-roster-venue {
-  align-items: baseline;
-  overflow-wrap: anywhere;
+  align-items: center;
+}
+
+.dispatch-roster-venue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dispatch-roster-venue svg,

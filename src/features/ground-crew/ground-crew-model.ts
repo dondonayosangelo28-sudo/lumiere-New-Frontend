@@ -3,7 +3,10 @@ import {
   isOnsiteWorker,
 } from "../../operations/crew-plan"
 import { MANILA_TIME_ZONE } from "../../auth/manilaTime"
-import { getEventManifestLines } from "../../operations/store"
+import {
+  getEventManifestLines,
+  getEventOutboundDepartureState,
+} from "../../operations/store"
 import type {
   FabricationJob,
   LeaveLetterRecord,
@@ -268,20 +271,7 @@ export function getEventScope(
 
   if (!hasProduction && !hasOnsite) return null
 
-  const hasTransitBatch = (order.dispatchBatches ?? []).some(
-    (b) =>
-      !b.deletedAt &&
-      b.stage !== "Cancelled" &&
-      b.direction === "outbound" &&
-      [
-        "Outbound in transit",
-        "In Transit",
-        "Delivered",
-        "Return loading",
-        "Return in transit",
-        "Returned",
-      ].includes(b.stage),
-  )
+  const departureState = getEventOutboundDepartureState(order)
 
   return {
     order,
@@ -294,8 +284,8 @@ export function getEventScope(
     myLegacyAssignments,
     myOnsiteSchedules,
     stageStatus: {
-      loadingDone: Boolean(order.loadingChecklist && order.outboundDeparture),
-      departedWarehouse: Boolean(order.outboundDeparture || hasTransitBatch),
+      loadingDone: Boolean(order.loadingChecklist && departureState.allDeparted),
+      departedWarehouse: departureState.allDeparted,
       arrivalDone: Boolean(order.venueArrival),
       pulloutDone: Boolean(order.postEventPullOut),
       returnArrivalDone: Boolean(order.warehouseArrival),

@@ -5,7 +5,7 @@ import { MoreVertical, type LucideIcon } from 'lucide-react'
 import { cx } from './ui'
 import { dropdownItem, dropdownSurface } from './Dropdown'
 
-export default function RowMenu({ items, menuClassName, label = "Row actions" }: { label?: string; items: { label: string; icon: LucideIcon; danger?: boolean; disabled?: string; onClick: () => void }[]; menuClassName?: string }) {
+export default function RowMenu({ items, menuClassName, label = "Row actions" }: { label?: string; items: { label: string; icon: LucideIcon; danger?: boolean; disabled?: string; description?: string; onClick: () => void }[]; menuClassName?: string }) {
   const container = useOverlayContainer()
   const [open, setOpen] = useState(false)
   useCloseOnOverlay(() => setOpen(false))
@@ -22,6 +22,11 @@ export default function RowMenu({ items, menuClassName, label = "Row actions" }:
               <span className="flex min-w-0 flex-col">
                 {it.label}
                 {it.disabled && <span className="max-w-52 whitespace-normal text-[11px] leading-4">{it.disabled}</span>}
+                {!it.disabled && it.description && (
+                  <span className="max-w-52 whitespace-normal text-[11px] leading-4 text-muted-foreground">
+                    {it.description}
+                  </span>
+                )}
               </span>
             </Menu.Item>)}
           </Menu.Popup>

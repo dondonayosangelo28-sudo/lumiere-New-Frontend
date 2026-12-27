@@ -43,8 +43,8 @@ export function SearchField({ label, value, onChange, placeholder }: { label: st
 
 export function SelectField({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode }) {
   return (
-    <div className="relative">
-      <Dropdown aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={cx(fieldCls, 'filter-control appearance-none pr-9')}>
+    <div className="relative min-w-0">
+      <Dropdown aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={cx(fieldCls, 'filter-control min-w-0 max-w-full appearance-none truncate pr-9')}>
         {children}
       </Dropdown>
       <ChevronDown size={16} aria-hidden className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />

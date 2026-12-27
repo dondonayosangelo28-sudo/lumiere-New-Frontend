@@ -8,6 +8,7 @@ import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../comp
 import {
   advanceDispatchBatchStage,
   cancelDispatchBatch,
+  confirmPostEventPullOut,
   createDispatchBatch,
   getEventDispatchBatchBalances,
   getEventManifestLines,
@@ -20,6 +21,7 @@ import {
   retryPersistOperationsStore,
   setOperationsNavigationContext,
   setWarehouseSelectedEventId,
+  submitArrivalCheckpoint,
   updateDispatchBatchDetails,
   useOperationsStore,
   type OperationsNavigationContext,
@@ -377,21 +379,58 @@ export default function DispatchReturnsModule({
       onSelectBatch={setWorkspaceBatchId}
       manifest={manifestLines}
       readOnly={embedded}
-      onMarkLoaded={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Loaded" })
+      onMarkLoaded={(batch, counts) => {
+        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Loaded", counts })
         notifyMutationResult(notify, res, "Batch " + batch.id + " marked as loaded.")
+        return res
       }}
       onMarkInTransit={(batch) => {
         const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Outbound in transit" })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as outbound in transit.")
       }}
-      onMarkDelivered={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Delivered" })
+      onMarkDelivered={(batch, evidence) => {
+        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Delivered", evidence })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as delivered.")
       }}
-      onStartReturn={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Return loading" })
+      onRecordArrival={(batch, checkpoint, evidence) => {
+        const res = submitArrivalCheckpoint(actor, {
+          eventId: batch.eventId,
+          batchId: batch.id,
+          checkpoint,
+          photoUrl: evidence.photoUrl,
+          photoUrls: [evidence.photoUrl],
+          notes: evidence.notes,
+        })
+        notifyMutationResult(notify, res, `${checkpoint} recorded for ${batch.id}.`)
+        return res
+      }}
+      onRetryPersistArrival={(batch, checkpoint) => {
+        const res = retryPersistOperationsStore()
+        if (!res.ok) {
+          notify(res.error, "error")
+          return { status: "pending", error: res.error }
+        }
+        notify(`${checkpoint} recorded for ${batch.id}.`, "success")
+        return { status: "saved" }
+      }}
+      onStartReturn={(batch, evidence) => {
+        const res = confirmPostEventPullOut(actor, batch.eventId, {
+          batchId: batch.id,
+          photoUrl: evidence.photoUrls[0],
+          photoUrls: evidence.photoUrls,
+          notes: evidence.notes,
+        })
         notifyMutationResult(notify, res, "Return loading started for trip " + batch.id + ".")
+        return res
+      }}
+      onRetryPersistPullOut={(batch) => {
+        const res = retryPersistOperationsStore()
+        if (!res.ok) {
+          notify(res.error, "error")
+          return { status: "pending", error: res.error }
+        }
+        notify(`Return loading started for trip ${batch.id}.`, "success")
+        return { status: "saved" }
       }}
       onMarkReturnInTransit={(batch) => {
         const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Return in transit" })

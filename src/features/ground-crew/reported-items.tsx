@@ -29,12 +29,20 @@ export function ReportedItems({
   reports,
   setReports,
   disabled,
+  trucks = [],
+  defaultTruckId = "",
 }: {
   stage: "arrival" | "pullout"
   item: ReportItem
   reports: CrewReport[]
-  setReports: (reports: CrewReport[], photos: File[]) => Promise<boolean>
+  setReports: (
+    reports: CrewReport[],
+    photos: File[],
+    batchId?: string,
+  ) => Promise<boolean>
   disabled: boolean
+  trucks?: { id: string; label: string }[]
+  defaultTruckId?: string
 }) {
   const emptyForm = (): ReportForm => ({
     item: item.name,
@@ -44,6 +52,10 @@ export function ReportedItems({
   })
   const [form, setForm] = useState<ReportForm>(emptyForm)
   const [photos, setPhotos] = useState<File[]>([])
+  const [selectedTruckId, setSelectedTruckId] = useState(
+    defaultTruckId || trucks[0]?.id || "",
+  )
+  const [confirmTruck, setConfirmTruck] = useState(false)
   const [open, setOpen] = useState(false)
   const [closingSheet, setClosingSheet] = useState(false)
   const closeTimer = useRef<number | undefined>(undefined)
@@ -145,6 +157,8 @@ export function ReportedItems({
   function startReport() {
     setForm(emptyForm())
     setPhotos([])
+    setSelectedTruckId(defaultTruckId || trucks[0]?.id || "")
+    setConfirmTruck(false)
     submitLock.current = false
     setClosingSheet(false)
     setOpen(true)
@@ -164,6 +178,13 @@ export function ReportedItems({
           : "",
     }
     const nextId = Math.max(0, ...reports.map((report) => report.id)) + 1
+    const confirmedBatchId =
+      stage === "arrival" &&
+      form.type === "Damaged" &&
+      confirmTruck &&
+      selectedTruckId
+        ? selectedTruckId
+        : undefined
     if (
       !(await setReports(
         [
@@ -171,6 +192,7 @@ export function ReportedItems({
           { ...data, id: nextId, stage, status: "Waiting for checking" },
         ],
         form.type === "Damaged" ? photos : [],
+        confirmedBatchId,
       ))
     ) {
       submitLock.current = false
@@ -319,6 +341,49 @@ export function ReportedItems({
                       }
                     />
                   </div>
+                  {stage === "arrival" &&
+                    form.type === "Damaged" &&
+                    trucks.length > 0 && (
+                      <div>
+                        <label
+                          className="field-label"
+                          htmlFor={`report-truck-${stage}-${item.name}`}
+                        >
+                          Truck
+                        </label>
+                        <select
+                          id={`report-truck-${stage}-${item.name}`}
+                          value={selectedTruckId}
+                          onChange={(event) =>
+                            setSelectedTruckId(event.target.value)
+                          }
+                          className="h-10 w-full rounded-lg border border-line bg-card px-2.5 text-sm text-foreground"
+                        >
+                          {trucks.map((truck) => (
+                            <option key={truck.id} value={truck.id}>
+                              {truck.label}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="mt-2.5 flex items-start gap-2 text-xs text-foreground/90">
+                          <input
+                            type="checkbox"
+                            checked={confirmTruck}
+                            onChange={(event) =>
+                              setConfirmTruck(event.target.checked)
+                            }
+                            className="mt-0.5 size-4 shrink-0 rounded border-line accent-primary"
+                          />
+                          <span>
+                            Confirm this truck carried the affected item
+                          </span>
+                        </label>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          Not sure? Leave unchecked to submit without a truck
+                          for Warehouse follow-up.
+                        </p>
+                      </div>
+                    )}
                   {form.type === "Damaged" && (
                     <ProofUpload
                       id={`report-photo-${stage}-${item.name}`}

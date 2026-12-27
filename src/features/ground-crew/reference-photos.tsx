@@ -6,10 +6,23 @@ import {
   type TouchEvent,
 } from "react"
 import { createPortal } from "react-dom"
-import { ChevronLeft, ChevronRight, Image as ImageIcon, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, X } from "lucide-react"
 import { lockModalScroll } from "./modal-scroll"
+import "./reference-viewer.css"
 
 export type ReferencePhoto = { id: string; label: string; src?: string }
+
+export function getCheckpointPhotos(
+  record?: { photoUrl?: string; photoUrls?: string[] } | null,
+): string[] {
+  if (!record) return []
+  if (record.photoUrls && record.photoUrls.length > 0) {
+    return record.photoUrls.filter((url) => url.trim().length > 0)
+  }
+  return record.photoUrl && record.photoUrl.trim().length > 0
+    ? [record.photoUrl]
+    : []
+}
 export const maxReferencePhotos = 5
 const swipeDistance = 40
 
@@ -58,11 +71,15 @@ export function ReferencePhotoViewer({
   index,
   onIndexChange,
   onClose,
+  ariaLabel = "Reference photos",
+  getDownloadFilename,
 }: {
   photos: ReferencePhoto[]
   index: number
   onIndexChange: (index: number) => void
   onClose: () => void
+  ariaLabel?: string
+  getDownloadFilename?: (photo: ReferencePhoto, index: number) => string
 }) {
   const closeButton = useRef<HTMLButtonElement>(null)
   const touchStartX = useRef<number | null>(null)
@@ -93,7 +110,7 @@ export function ReferencePhotoViewer({
         const focusable = dialog
           ? Array.from(
               dialog.querySelectorAll<HTMLElement>(
-                'button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+                'a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])',
               ),
             )
           : []
@@ -133,12 +150,18 @@ export function ReferencePhotoViewer({
     if (distance >= swipeDistance && index > 0) onIndexChange(index - 1)
   }
 
+  const downloadFilename =
+    photo?.src && getDownloadFilename
+      ? getDownloadFilename(photo, index)
+      : undefined
+  const portalTarget = document.getElementById("crew-overlays") ?? document.body
+
   return createPortal(
     <div
       className="reference-viewer"
       role="dialog"
       aria-modal="true"
-      aria-label="Reference photos"
+      aria-label={ariaLabel}
       onClick={closeOnBackdrop}
       onTouchStart={(event) => {
         touchStartX.current = event.touches[0].clientX
@@ -149,15 +172,28 @@ export function ReferencePhotoViewer({
         <span className="reference-viewer-count" aria-live="polite">
           {index + 1} of {photos.length}
         </span>
-        <button
-          ref={closeButton}
-          type="button"
-          className="reference-viewer-close"
-          aria-label="Close photo viewer"
-          onClick={onClose}
-        >
-          <X size={20} aria-hidden="true" />
-        </button>
+        <div className="reference-viewer-actions">
+          {downloadFilename && photo?.src && (
+            <a
+              href={photo.src}
+              download={downloadFilename}
+              className="reference-viewer-download"
+              aria-label="Download photo"
+            >
+              <Download size={16} aria-hidden="true" />
+              <span>Download</span>
+            </a>
+          )}
+          <button
+            ref={closeButton}
+            type="button"
+            className="reference-viewer-close"
+            aria-label="Close photo viewer"
+            onClick={onClose}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
       </div>
       <div className="reference-viewer-stage" onClick={closeOnBackdrop}>
         <button
@@ -195,6 +231,6 @@ export function ReferencePhotoViewer({
         </button>
       </div>
     </div>,
-    document.getElementById("crew-overlays")!,
+    portalTarget,
   )
 }

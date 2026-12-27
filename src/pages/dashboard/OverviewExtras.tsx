@@ -34,6 +34,53 @@ const fmtYmd = (ymd: string) => {
     year: 'numeric',
   })
 }
+const MONTHS: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+}
+const buildValidYmd = (y: number, m: number, d: number): string | null => {
+  if (!Number.isInteger(y) || y < 1900 || y > 2100) return null
+  if (!Number.isInteger(m) || m < 0 || m > 11) return null
+  if (!Number.isInteger(d) || d < 1 || d > 31) return null
+  const dt = new Date(Date.UTC(y, m, d))
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m ||
+    dt.getUTCDate() !== d
+  ) {
+    return null
+  }
+  return toYmd(y, m, d)
+}
+const parseDateInput = (raw: string): string | null => {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed)
+  if (iso) {
+    return buildValidYmd(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+  }
+  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(trimmed)
+  if (slash) {
+    return buildValidYmd(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]))
+  }
+  const named = /^([A-Za-z]+)\s+(\d{1,2})(?:,|\s)\s*(\d{4})$/.exec(trimmed)
+  if (named) {
+    const m = MONTHS[named[1].toLowerCase()]
+    if (m === undefined) return null
+    return buildValidYmd(Number(named[3]), m, Number(named[2]))
+  }
+  return null
+}
 const monthLabel = (y: number, m: number) =>
   new Date(Date.UTC(y, m, 1)).toLocaleDateString('en-US', {
     timeZone: 'UTC',
@@ -137,6 +184,9 @@ export function DateRangePicker({
   const [draftSel, setDraftSel] = useState(value.preset)
   const [draftFrom, setDraftFrom] = useState(value.fromYmd)
   const [draftTo, setDraftTo] = useState(value.toYmd)
+  const [fromText, setFromText] = useState(() => fmtYmd(value.fromYmd))
+  const [toText, setToText] = useState(() => fmtYmd(value.toYmd))
+  const [dateError, setDateError] = useState('')
   const [view, setView] = useState(() => {
     const p = parseYmd(value.fromYmd)
     return { y: p.y, m: p.m }
@@ -146,6 +196,9 @@ export function DateRangePicker({
     setDraftSel(value.preset)
     setDraftFrom(value.fromYmd)
     setDraftTo(value.toYmd)
+    setFromText(fmtYmd(value.fromYmd))
+    setToText(fmtYmd(value.toYmd))
+    setDateError('')
     const p = parseYmd(value.fromYmd)
     setView({ y: p.y, m: p.m })
   }
@@ -160,13 +213,75 @@ export function DateRangePicker({
 
   const pick = (ymd: string) => {
     setDraftSel('Custom')
+    setDateError('')
     if (draftFrom !== draftTo || ymd < draftFrom) {
       setDraftFrom(ymd)
       setDraftTo(ymd)
+      setFromText(fmtYmd(ymd))
+      setToText(fmtYmd(ymd))
     } else {
       setDraftTo(ymd)
+      setToText(fmtYmd(ymd))
     }
   }
+
+  const handleTypedDate = (which: 'from' | 'to', raw: string) => {
+    if (which === 'from') setFromText(raw)
+    else setToText(raw)
+    setDraftSel('Custom')
+    const nextFromRaw = which === 'from' ? raw : fromText
+    const nextToRaw = which === 'to' ? raw : toText
+    const parsedFrom = parseDateInput(nextFromRaw)
+    const parsedTo = parseDateInput(nextToRaw)
+    if (which === 'from' && parsedFrom) {
+      setDraftFrom(parsedFrom)
+      const p = parseYmd(parsedFrom)
+      setView({ y: p.y, m: p.m })
+    }
+    if (which === 'to' && parsedTo) {
+      setDraftTo(parsedTo)
+    }
+    if (parsedFrom && parsedTo) {
+      if (parsedTo < parsedFrom) {
+        setDateError('To date cannot precede From date.')
+      } else {
+        setDateError('')
+      }
+    } else {
+      setDateError('')
+    }
+  }
+
+  const handleBlurDate = (which: 'from' | 'to') => {
+    const raw = which === 'from' ? fromText : toText
+    const parsed = parseDateInput(raw)
+    if (!parsed) {
+      setDateError(
+        which === 'from'
+          ? 'Enter a valid From date (e.g. Dec 01, 2026).'
+          : 'Enter a valid To date (e.g. Dec 01, 2026).',
+      )
+      return
+    }
+    if (which === 'from') setFromText(fmtYmd(parsed))
+    else setToText(fmtYmd(parsed))
+    const otherParsed = parseDateInput(which === 'from' ? toText : fromText)
+    if (!otherParsed) {
+      setDateError(
+        which === 'from'
+          ? 'Enter a valid To date (e.g. Dec 01, 2026).'
+          : 'Enter a valid From date (e.g. Dec 01, 2026).',
+      )
+      return
+    }
+    const f = which === 'from' ? parsed : otherParsed
+    const t = which === 'to' ? parsed : otherParsed
+    setDateError(t < f ? 'To date cannot precede From date.' : '')
+  }
+
+  const parsedFrom = parseDateInput(fromText)
+  const parsedTo = parseDateInput(toText)
+  const canApply = Boolean(parsedFrom && parsedTo && parsedTo >= parsedFrom)
 
   const nextView = view.m === 11 ? { y: view.y + 1, m: 0 } : { y: view.y, m: view.m + 1 }
   const prevView = view.m === 0 ? { y: view.y - 1, m: 11 } : { y: view.y, m: view.m - 1 }
@@ -206,6 +321,9 @@ export function DateRangePicker({
                       const [f, t] = presetRange(p, todayYmd)
                       setDraftFrom(f)
                       setDraftTo(t)
+                      setFromText(fmtYmd(f))
+                      setToText(fmtYmd(t))
+                      setDateError('')
                       const parsed = parseYmd(f)
                       setView({ y: parsed.y, m: parsed.m })
                     }}
@@ -217,14 +335,36 @@ export function DateRangePicker({
               </div>
             </div>
             <div className="flex-1 bg-bg">
-              <div className="flex items-end gap-3 border-b border-line bg-card p-4">
-                {[['From', draftFrom], ['To', draftTo]].map(([l, d], i) => (
-                  <div key={l} className={cx('flex-1', i === 1 && 'order-3')}>
-                    <p className="mb-1.5 text-[12px] font-semibold uppercase text-muted-foreground">{l}</p>
-                    <div className="flex h-9 items-center rounded-md bg-field px-3 text-[13px] font-semibold text-foreground sm:text-[14px]">{fmtYmd(d)}</div>
-                  </div>
-                ))}
-                <div className="order-2 flex h-9 items-center gap-1 text-muted-foreground"><span className="h-px w-3 bg-line sm:w-5" /><ArrowRight size={14} /><span className="h-px w-3 bg-line sm:w-5" /></div>
+              <div className="border-b border-line bg-card p-4">
+                <div className="flex items-end gap-3">
+                  {([
+                    ['from', 'From', fromText],
+                    ['to', 'To', toText],
+                  ] as const).map(([key, label, text], i) => (
+                    <div key={key} className={cx('flex-1', i === 1 && 'order-3')}>
+                      <p className="mb-1.5 text-[12px] font-semibold uppercase text-muted-foreground">{label}</p>
+                      <input
+                        type="text"
+                        aria-label={`${label} date`}
+                        value={text}
+                        onChange={(e) => handleTypedDate(key, e.target.value)}
+                        onBlur={() => handleBlurDate(key)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleBlurDate(key)
+                          }
+                        }}
+                        aria-invalid={Boolean(dateError) || undefined}
+                        className="h-9 w-full rounded-md bg-field px-3 text-[13px] font-semibold text-foreground outline-none transition-colors focus:ring-1 focus:ring-ring sm:text-[14px]"
+                      />
+                    </div>
+                  ))}
+                  <div className="order-2 flex h-9 items-center gap-1 text-muted-foreground"><span className="h-px w-3 bg-line sm:w-5" /><ArrowRight size={14} /><span className="h-px w-3 bg-line sm:w-5" /></div>
+                </div>
+                {dateError && (
+                  <p className="mt-2 text-[12px] text-red-500" role="alert">{dateError}</p>
+                )}
               </div>
               <div className="grid grid-cols-1 gap-6 p-4 sm:grid-cols-2 sm:gap-8">
                 {[view, nextView].map((v, i) => (
@@ -244,12 +384,25 @@ export function DateRangePicker({
                   <button type="button" onClick={discardAndClose} className="h-8 rounded-full border border-line px-4 text-[13px] text-foreground hover:bg-elev">Cancel</button>
                   <button
                     type="button"
+                    disabled={!canApply}
                     onClick={() => {
-                      const nextLabel = draftSel === 'Custom' ? `${fmtYmd(draftFrom)} – ${fmtYmd(draftTo)}` : draftSel
-                      onApply({ preset: draftSel, fromYmd: draftFrom, toYmd: draftTo, label: nextLabel })
+                      if (!parsedFrom) {
+                        setDateError('Enter a valid From date (e.g. Dec 01, 2026).')
+                        return
+                      }
+                      if (!parsedTo) {
+                        setDateError('Enter a valid To date (e.g. Dec 01, 2026).')
+                        return
+                      }
+                      if (parsedTo < parsedFrom) {
+                        setDateError('To date cannot precede From date.')
+                        return
+                      }
+                      const nextLabel = draftSel === 'Custom' ? `${fmtYmd(parsedFrom)} – ${fmtYmd(parsedTo)}` : draftSel
+                      onApply({ preset: draftSel, fromYmd: parsedFrom, toYmd: parsedTo, label: nextLabel })
                       setOpen(false)
                     }}
-                    className="h-8 rounded-full bg-invert px-4 text-[13px] font-semibold text-invert-fg hover:opacity-90"
+                    className="h-8 rounded-full bg-invert px-4 text-[13px] font-semibold text-invert-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     Apply
                   </button>

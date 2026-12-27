@@ -23,6 +23,7 @@ import { Badge, Button, Card, PageHeader, cx } from "../../components/ui/ui"
 import { currentSession as summarySession } from "../../auth/session"
 import { fmtStamp } from "../event-manager/shared"
 import {
+  computeEventStaffingAndReadinessSummary,
   computeWarehouseOverviewData,
   getEventManifestLines,
   useOperationsStore,
@@ -1055,8 +1056,10 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
         const selectedOrder = summaryEventId
           ? state.orderRequests.find((o) => o.eventId === summaryEventId)
           : undefined
-        const selectedSummary = summaryEventId
-          ? overviewData.eventSummaries.find((s) => s.eventId === summaryEventId)
+        const selectedSummary = selectedOrder
+          ? overviewData.eventSummaries.find(
+              (s) => s.eventId === selectedOrder.eventId,
+            ) ?? computeEventStaffingAndReadinessSummary(state, selectedOrder)
           : undefined
         if (!selectedOrder || !selectedSummary) return null
 
@@ -1111,8 +1114,16 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                     <span className="font-mono text-xs text-muted-foreground">
                       {selectedOrder.id}
                     </span>
-                    <Badge tone={selectedSummary.readiness.tone}>
-                      {selectedSummary.readiness.statusLabel}
+                    <Badge
+                      tone={
+                        selectedOrder.warehouseClosed
+                          ? "success"
+                          : selectedSummary.readiness.tone
+                      }
+                    >
+                      {selectedOrder.warehouseClosed
+                        ? "Completed"
+                        : selectedSummary.readiness.statusLabel}
                     </Badge>
                   </div>
                   <h2 className="text-xl font-semibold tracking-tight text-foreground">

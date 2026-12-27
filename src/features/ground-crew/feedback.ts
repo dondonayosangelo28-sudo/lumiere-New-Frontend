@@ -17,7 +17,13 @@ export function useGroundCrewNotify() {
 
 export function notifyGroundCrewResult(
   notify: (text: string, tone?: "error" | "success") => void,
-  res: { ok: boolean; error?: string; savedToStorage?: boolean },
+  res: {
+    ok: boolean
+    error?: string
+    savedToStorage?: boolean
+    alreadyRecorded?: boolean
+    alreadyConfirmed?: boolean
+  },
   successText = "Saved.",
 ): boolean {
   if (!res.ok) {
@@ -27,6 +33,10 @@ export function notifyGroundCrewResult(
   if (res.savedToStorage === false || getOperationsPersistenceWarning()) {
     notify(OPERATIONS_PERSISTENCE_WARNING_TEXT)
     return false
+  }
+  if (res.alreadyRecorded || res.alreadyConfirmed) {
+    notify("Already recorded.", "success")
+    return true
   }
   if (successText) notify(successText, "success")
   return true

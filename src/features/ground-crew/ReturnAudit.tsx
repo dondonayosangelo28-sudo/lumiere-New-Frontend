@@ -11,6 +11,7 @@ import {
 } from "../../operations/store"
 import { compressImageToDataUrl } from "./ground-crew-model"
 import { ProofUpload } from "./proof-upload"
+import { getCheckpointPhotos, ReferencePhotoViewer } from "./reference-photos"
 import type { CrewEntry } from "./workspace"
 
 export default function ReturnAudit({
@@ -29,9 +30,47 @@ export default function ReturnAudit({
   const [photos, setPhotos] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
   const [counts, setCounts] = useState<Record<string, string>>({})
+  const [selectedBatchId, setSelectedBatchId] = useState("")
+  const [proofViewer, setProofViewer] = useState<{
+    label: string
+    photos: string[]
+    index: number
+  } | null>(null)
   const trips = (order.dispatchBatches ?? []).filter(
     (b) => !b.deletedAt && b.stage !== "Cancelled",
   )
+  const pendingArrivalTrips = trips.filter(
+    (t) =>
+      !t.warehouseArrival &&
+      t.stage !== "Returned" &&
+      (t.stage === "Return loading" ||
+        t.stage === "Return in transit" ||
+        (t.direction === "return" &&
+          (t.stage === "Loaded" || t.stage === "In Transit"))),
+  )
+  const effectiveBatchId = pendingArrivalTrips.some(
+    (t) => t.id === selectedBatchId,
+  )
+    ? selectedBatchId
+    : (pendingArrivalTrips[0]?.id ?? "")
+  const arrivedReturnTrips = trips.filter((t) => Boolean(t.warehouseArrival))
+  const submittedProofGroups = (
+    arrivedReturnTrips.length > 0
+      ? arrivedReturnTrips.map((t) => ({
+          key: t.id,
+          title: `${t.id} · ${t.returnPlateNumber ?? t.plateNumber}`,
+          photos: getCheckpointPhotos(t.warehouseArrival),
+        }))
+      : order.warehouseArrival
+        ? [
+            {
+              key: "event",
+              title: "Warehouse Arrival",
+              photos: getCheckpointPhotos(order.warehouseArrival),
+            },
+          ]
+        : []
+  ).filter((group) => group.photos.length > 0)
   const pending = trips.filter((t) => t.stage !== "Returned")
   const rows = pending.flatMap((t) =>
     t.items.map((i) => ({
@@ -83,6 +122,7 @@ export default function ReturnAudit({
         notify,
         submitArrivalCheckpoint(actor, {
           eventId: order.eventId,
+          batchId: trips.length > 0 ? effectiveBatchId || undefined : undefined,
           checkpoint: "Warehouse Arrival",
           photoUrl,
           notes: "",
@@ -129,8 +169,26 @@ export default function ReturnAudit({
       </div>
       {order.returnChecklist || order.warehouseClosed ? (
         <p>Return audit complete.</p>
-      ) : !order.warehouseArrival ? (
+      ) : (trips.length > 0 ? pendingArrivalTrips.length > 0 : !order.warehouseArrival) ? (
         <>
+          {trips.length > 0 && (
+            <label className="block text-xs font-medium">
+              <span>Select returning truck</span>
+              <select
+                aria-label="Select returning truck"
+                value={effectiveBatchId}
+                onChange={(e) => setSelectedBatchId(e.target.value)}
+                className="mt-1 h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
+              >
+                {pendingArrivalTrips.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.id} · {t.returnVehicleType ?? t.vehicleType} (
+                    {t.returnPlateNumber ?? t.plateNumber})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <ProofUpload
             id="warehouse-proof"
             files={photos}
@@ -173,6 +231,58 @@ export default function ReturnAudit({
             {pending.length ? "Save return counts" : "Submit return audit"}
           </Button>
         </>
+      )}
+      {submittedProofGroups.length > 0 && (
+        <div className="space-y-3 rounded-xl border border-edge bg-card p-4">
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Submitted Warehouse Arrival Proof
+          </div>
+          {submittedProofGroups.map((group) => (
+            <div key={group.key} className="space-y-2">
+              <div className="text-xs font-medium">{group.title}</div>
+              <div className="flex flex-wrap gap-2">
+                {group.photos.map((src, i) => (
+                  <button
+                    type="button"
+                    key={i}
+                    onClick={() =>
+                      setProofViewer({
+                        label: `${group.title} proof`,
+                        photos: group.photos,
+                        index: i,
+                      })
+                    }
+                    aria-label={`Open ${group.title} proof ${i + 1}`}
+                    className="cursor-pointer overflow-hidden rounded-lg border border-edge/60 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <img
+                      src={src}
+                      alt={`${group.title} proof ${i + 1}`}
+                      className="block size-20 rounded-lg object-cover"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {proofViewer && (
+        <ReferencePhotoViewer
+          photos={proofViewer.photos.map((src, i) => ({
+            id: `${proofViewer.label}-${i}`,
+            label: `${proofViewer.label} ${i + 1}`,
+            src,
+          }))}
+          index={proofViewer.index}
+          onIndexChange={(nextIndex) =>
+            setProofViewer((prev) =>
+              prev ? { ...prev, index: nextIndex } : null,
+            )
+          }
+          onClose={() => setProofViewer(null)}
+          ariaLabel={`${proofViewer.label}s`}
+        />
       )}
     </section>
   )

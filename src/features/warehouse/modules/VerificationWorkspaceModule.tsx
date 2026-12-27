@@ -1542,24 +1542,23 @@ function VerificationDetailBody({
                             {photos.length === 1 ? "photo" : "photos"}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-muted-foreground">
-                            Media signature
-                          </span>
-                          {showIntegrity?.signatureStatus === "match" ? (
-                            <span className="font-semibold text-emerald-500 dark:text-emerald-400">
-                              Signature matches
-                            </span>
-                          ) : showIntegrity?.signatureStatus === "mismatch" ? (
-                            <span className="font-semibold text-rose-500 dark:text-rose-400">
-                              Signature mismatch
-                            </span>
-                          ) : (
+                        {(showIntegrity?.signatureStatus === "match" ||
+                          showIntegrity?.signatureStatus === "mismatch") && (
+                          <div className="flex items-center justify-between gap-3">
                             <span className="text-muted-foreground">
-                              Signature metadata unavailable
+                              Media signature
                             </span>
-                          )}
-                        </div>
+                            {showIntegrity.signatureStatus === "match" ? (
+                              <span className="font-semibold text-emerald-500 dark:text-emerald-400">
+                                Signature matches
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-rose-500 dark:text-rose-400">
+                                Signature mismatch
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )
                   })()}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   CheckCircle2,
@@ -27,9 +27,12 @@ import {
 } from "../../../components/ui/ui"
 import {
   allocateIncidentToTrip,
+  getOperationsPersistenceWarning,
   getTripItemDamageSummary,
+  OPERATIONS_PERSISTENCE_WARNING_TEXT,
   reconcileLegacyIncidentInventory,
   resolveFieldIncidentReport,
+  retryPersistOperationsStore,
   useOperationsStore,
   type FieldIncidentReport,
   type LegacyInventoryReconciliationDecision,
@@ -556,9 +559,19 @@ export default function DamageMissingReportsModule({
     : ""
 
   const [rejectModalOpen, setRejectModalOpen] = useState(false)
+  const [validateModalOpen, setValidateModalOpen] = useState(false)
+  const [validateError, setValidateError] = useState<string | null>(null)
+  const [validatePendingSave, setValidatePendingSave] = useState(false)
+  const [validateSaving, setValidateSaving] = useState(false)
+  const validateLock = useRef(false)
 
   useEffect(() => {
     setRejectModalOpen(false)
+    setValidateModalOpen(false)
+    setValidateError(null)
+    setValidatePendingSave(false)
+    setValidateSaving(false)
+    validateLock.current = false
   }, [detailId])
 
   const canValidateDetail =
@@ -569,21 +582,78 @@ export default function DamageMissingReportsModule({
     (detailStatus === "Waiting for validation" ||
       detailStatus === "Reported")
 
-  const handleValidateDetail = () => {
-    if (!detailReport || !canValidateDetail) return
-    const res = resolveFieldIncidentReport(actor, detailReport.id, {
-      resolutionType: "Approved Write-off",
-      resolutionNotes: `Validated ${displayReportType(detailReport.reportType).toLowerCase()} report.`,
-    })
-    notifyMutationResult(
-      notify,
-      res,
-      res.ok && res.alreadyResolved
-        ? `${detailReport.itemName} was already validated.`
-        : `${detailReport.itemName} validated.`,
-    )
-    if (res.ok) {
+  const closeValidateModal = () => {
+    if (validateSaving) return
+    setValidateModalOpen(false)
+    setValidateError(null)
+    setValidatePendingSave(false)
+  }
+
+  const handleConfirmValidate = () => {
+    if (!detailReport || validateLock.current) return
+    if (!validatePendingSave && !canValidateDetail) return
+    validateLock.current = true
+    setValidateSaving(true)
+    setValidateError(null)
+    try {
+      if (validatePendingSave) {
+        const retryRes = retryPersistOperationsStore()
+        if (!retryRes.ok) {
+          setValidateError(retryRes.error)
+          notify(retryRes.error, "error")
+          return
+        }
+        notify(`${detailReport.itemName} validated.`, "success")
+        setValidateModalOpen(false)
+        setValidatePendingSave(false)
+        setValidateError(null)
+        setDetailId(null)
+        return
+      }
+
+      const res = resolveFieldIncidentReport(actor, detailReport.id, {
+        resolutionType: "Approved Write-off",
+        resolutionNotes: `Validated ${displayReportType(detailReport.reportType).toLowerCase()} report.`,
+      }) as {
+        ok: boolean
+        error?: string
+        alreadyResolved?: boolean
+        savedToStorage?: boolean
+        persistenceWarning?: string
+      }
+
+      if (!res.ok) {
+        const errMsg = res.error || "Could not validate report."
+        setValidateError(errMsg)
+        notifyMutationResult(notify, res)
+        return
+      }
+
+      if (res.savedToStorage === false || getOperationsPersistenceWarning()) {
+        const warnMsg =
+          res.persistenceWarning ||
+          getOperationsPersistenceWarning() ||
+          OPERATIONS_PERSISTENCE_WARNING_TEXT
+        setValidatePendingSave(true)
+        setValidateError(warnMsg)
+        notify(warnMsg, "error")
+        return
+      }
+
+      notifyMutationResult(
+        notify,
+        res,
+        res.alreadyResolved
+          ? `${detailReport.itemName} was already validated.`
+          : `${detailReport.itemName} validated.`,
+      )
+      setValidateModalOpen(false)
+      setValidatePendingSave(false)
+      setValidateError(null)
       setDetailId(null)
+    } finally {
+      validateLock.current = false
+      setValidateSaving(false)
     }
   }
 
@@ -1207,7 +1277,11 @@ export default function DamageMissingReportsModule({
                 </Button>
                 <Button
                   disabled={!canValidateDetail}
-                  onClick={handleValidateDetail}
+                  onClick={() => {
+                    setValidateError(null)
+                    setValidatePendingSave(false)
+                    setValidateModalOpen(true)
+                  }}
                   className="bg-success! text-white! hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-success/30 disabled:bg-success/15! disabled:text-foreground/45! disabled:opacity-100"
                 >
                   <CheckCircle2 size={14} />
@@ -1244,6 +1318,65 @@ export default function DamageMissingReportsModule({
           />
         )}
       </Drawer>
+
+      <Modal
+        open={validateModalOpen && Boolean(detailReport)}
+        onClose={closeValidateModal}
+        title="Validate report?"
+        compact
+      >
+        {detailReport && (
+          <div className="space-y-4">
+            <p className="text-xs text-muted-foreground">
+              Confirm the details below before approving this report.
+            </p>
+            <div className="space-y-2 rounded-lg border border-edge bg-elev/50 p-3 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">Item</span>
+                <span className="font-semibold text-foreground">{detailReport.itemName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">Reported quantity</span>
+                <span className="font-semibold tabular-nums text-foreground">
+                  {detailReport.quantity} {detailReport.quantity === 1 ? "unit" : "units"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">Report type</span>
+                <span className="font-semibold text-foreground">
+                  {displayReportType(detailReport.reportType)}
+                </span>
+              </div>
+            </div>
+            {validateError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                {validateError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={validateSaving}
+                onClick={closeValidateModal}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={validateSaving}
+                onClick={handleConfirmValidate}
+                className="bg-success! text-white! hover:brightness-110 disabled:opacity-60"
+              >
+                Confirm validation
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }
@@ -1462,10 +1595,15 @@ function ReportDrawerBody({
     setAllocQty(String(remainingAllocQty || 1))
   }, [eligibleTrips, remainingAllocQty, report.id])
 
+  const isOtherRejectReason = rejectReason === "Other"
+  const trimmedRejectNote = rejectNote.trim()
+  const canSaveRejection =
+    Boolean(rejectReason) && (!isOtherRejectReason || Boolean(trimmedRejectNote))
+
   const handleReject = () => {
-    if (!rejectReason) return
-    const combinedNote = rejectNote.trim()
-      ? `${rejectReason} — ${rejectNote.trim()}`
+    if (!canSaveRejection) return
+    const combinedNote = trimmedRejectNote
+      ? `${rejectReason} — ${trimmedRejectNote}`
       : rejectReason
     const res = resolveFieldIncidentReport(actor, report.id, {
       resolutionType: "Recovered",
@@ -1484,17 +1622,54 @@ function ReportDrawerBody({
     }
   }
 
-  const unitsLabel = report.quantity === 1 ? "unit" : "units"
-  const stockEffectText =
-    status === "Validated"
-      ? `${report.quantity} ${unitsLabel} moved to Out of circulation. ${stillToOrder} still to order for replacement; ${onTheWay} on the way.`
-      : status === "Rejected"
-        ? returnedAtIso
-          ? `${report.quantity} ${unitsLabel} returned to On hand. No replacement is created.`
-          : "This report did not change stock. No replacement is created."
-        : status === "Waiting for validation"
-          ? `${heldQuantity || report.quantity} ${unitsLabel} set aside in stock until validated or rejected.`
-          : "This report does not change stock until the crew marks the items as returned."
+  const linkedTruckEntries = useMemo(() => {
+    const raw =
+      existingAllocations.length > 0
+        ? existingAllocations.map((a) => ({
+            batchId: a.batchId,
+            quantity: a.quantity,
+          }))
+        : report.batchId
+          ? [{ batchId: report.batchId, quantity: report.quantity }]
+          : []
+    return raw.map((entry) => {
+      const batch = order?.dispatchBatches?.find((b) => b.id === entry.batchId)
+      const baseLabel = batch
+        ? `${batch.returnVehicleType ?? batch.vehicleType}${batch.plateNumber ? ` · ${batch.plateNumber}` : ""} (${batch.driverName || batch.id})`
+        : entry.batchId
+      const showQty = raw.length > 1 || entry.quantity < report.quantity
+      return {
+        batchId: entry.batchId,
+        label: showQty ? `${baseLabel} × ${entry.quantity}` : baseLabel,
+      }
+    })
+  }, [existingAllocations, order?.dispatchBatches, report.batchId, report.quantity])
+
+  const stockAdjustmentText = (() => {
+    if (typeof report.inventoryAdjustedQty !== "number") {
+      return "Stock adjustment not recorded"
+    }
+    if (report.inventoryRecoveryApplied) {
+      return "Adjustment reversed — returned to On hand (0 units adjusted)"
+    }
+    if (report.inventoryAdjustedQty > 0) {
+      const adjUnitsLabel =
+        report.inventoryAdjustedQty === 1 ? "unit" : "units"
+      const bucketLabel =
+        report.reportType === "Damage" ? "Damaged" : "Missing"
+      return `Adjusted by ${report.inventoryAdjustedQty} ${adjUnitsLabel} (${bucketLabel})`
+    }
+    return "No inventory adjustment (0 units)"
+  })()
+
+  const validationGuidanceText =
+    status === "Reported"
+      ? "Validate becomes available after return arrival or the return checklist is recorded."
+      : status === "Waiting for validation"
+        ? "Ready for Warehouse Operations Manager to Validate or Reject."
+        : status === "Validated"
+          ? `Validated report. ${stillToOrder} still to order for replacement; ${onTheWay} on the way.`
+          : "Rejected (marked as recovered)."
 
   const parsedRejection =
     status === "Rejected"
@@ -1574,6 +1749,25 @@ function ReportDrawerBody({
               {report.description || "No note provided."}
             </dd>
           </div>
+          {(linkedTruckEntries.length > 0 ||
+            (report.reportType === "Damage" && eligibleTrips.length > 0)) && (
+            <div className="col-span-2">
+              <dt className="text-[11px] text-muted-foreground">
+                {linkedTruckEntries.length > 1
+                  ? "Linked trucks"
+                  : "Linked truck"}
+              </dt>
+              <dd className="mt-0.5 break-words font-medium text-foreground">
+                {linkedTruckEntries.length > 0 ? (
+                  linkedTruckEntries.map((entry, idx) => (
+                    <div key={`${entry.batchId}-${idx}`}>{entry.label}</div>
+                  ))
+                ) : (
+                  <span className="text-muted-foreground">Not linked</span>
+                )}
+              </dd>
+            </div>
+          )}
           <div className="col-span-2">
             <dt className="text-[11px] text-muted-foreground">Return status</dt>
             <dd className="mt-0.5 break-words font-medium text-foreground">
@@ -1712,32 +1906,42 @@ function ReportDrawerBody({
         )
       })()}
 
-      {/* 5. Stock Effect */}
-      <section className="space-y-1.5 rounded-xl border border-line bg-elev/25 p-3.5">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          STOCK EFFECT
-        </p>
-        <p className="break-words text-foreground/95">{stockEffectText}</p>
-        {status === "Validated" &&
-          hasRelatedReplenishment &&
-          onOpenReplenishment && (
-            <button
-              type="button"
-              onClick={onOpenReplenishment}
-              className="inline-flex items-center gap-1 pt-1 text-xs font-medium text-primary hover:underline"
-            >
-              View in Replenishment
-              <ChevronRight size={13} />
-            </button>
-          )}
+      {/* 5. Stock Adjustment & Warehouse Validation */}
+      <section className="divide-y divide-line/60 rounded-xl border border-line bg-elev/25">
+        <div className="space-y-1 p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            STOCK ADJUSTMENT
+          </p>
+          <p className="break-words text-foreground/95">
+            {stockAdjustmentText}
+          </p>
+        </div>
+        <div className="space-y-1.5 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              WAREHOUSE VALIDATION
+            </p>
+            <ReportStatusBadge status={status} />
+          </div>
+          <p className="break-words text-foreground/95">
+            {validationGuidanceText}
+          </p>
+          {status === "Validated" &&
+            hasRelatedReplenishment &&
+            onOpenReplenishment && (
+              <button
+                type="button"
+                onClick={onOpenReplenishment}
+                className="inline-flex items-center gap-1 pt-0.5 text-xs font-medium text-primary hover:underline"
+              >
+                View in Replenishment
+                <ChevronRight size={13} />
+              </button>
+            )}
+        </div>
       </section>
 
-      {/* 6. Waiting hint or Saved Rejection Reason */}
-      {status === "Reported" && !returnedAtIso && (
-        <div className="rounded-xl border border-line bg-elev/25 px-3.5 py-2.5 text-muted-foreground">
-          Waiting for the crew to mark the items as returned
-        </div>
-      )}
+      {/* 6. Saved Rejection Reason */}
 
       {parsedRejection && (
         <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
@@ -1855,7 +2059,7 @@ function ReportDrawerBody({
           )}
 
           {hasTripAttribution && (
-            <section className="space-y-3 rounded-xl border border-line bg-elev/30 p-4">
+            <section className="@container space-y-3 rounded-xl border border-line bg-elev/30 p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-foreground">
                   Trip damage attribution
@@ -1888,51 +2092,58 @@ function ReportDrawerBody({
                     one or more trips.
                   </p>
                 )}
-              <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[1fr_84px_auto]">
-                <Field label="Dispatch trip">
-                  <SelectField
-                    label="Dispatch trip"
-                    value={allocBatchId}
-                    onChange={setAllocBatchId}
+              <div className="grid grid-cols-1 items-end gap-2 @[280px]:grid-cols-[minmax(0,1fr)_84px] @[410px]:grid-cols-[minmax(0,1fr)_84px_auto]">
+                <div className="min-w-0">
+                  <Field label="Dispatch trip">
+                    <SelectField
+                      label="Dispatch trip"
+                      value={allocBatchId}
+                      onChange={setAllocBatchId}
+                    >
+                      {eligibleTrips.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.returnVehicleType ?? b.vehicleType}
+                          {b.plateNumber ? ` · ${b.plateNumber}` : ""} (
+                          {b.driverName || b.id})
+                        </option>
+                      ))}
+                    </SelectField>
+                  </Field>
+                </div>
+                <div className="min-w-0">
+                  <Field label="Qty">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={remainingAllocQty}
+                      value={allocQty}
+                      onChange={(e) => setAllocQty(e.target.value)}
+                    />
+                  </Field>
+                </div>
+                <div className="@[280px]:col-span-2 @[280px]:flex @[280px]:justify-end @[410px]:col-span-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full @[280px]:w-auto"
+                    onClick={() => {
+                      const res = allocateIncidentToTrip(actor, report.id, {
+                        batchId: allocBatchId,
+                        quantity: Number(allocQty),
+                      })
+                      notifyMutationResult(
+                        notify,
+                        res,
+                        `Allocated ×${allocQty} damage to dispatch trip.`,
+                      )
+                      if (res.ok && remainingAllocQty - Number(allocQty) <= 0 && !hasLegacyReconciliation) {
+                        setFollowUpOpen(false)
+                      }
+                    }}
                   >
-                    {eligibleTrips.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.returnVehicleType ?? b.vehicleType}
-                        {b.plateNumber ? ` · ${b.plateNumber}` : ""} (
-                        {b.driverName || b.id})
-                      </option>
-                    ))}
-                  </SelectField>
-                </Field>
-                <Field label="Qty">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={remainingAllocQty}
-                    value={allocQty}
-                    onChange={(e) => setAllocQty(e.target.value)}
-                  />
-                </Field>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    const res = allocateIncidentToTrip(actor, report.id, {
-                      batchId: allocBatchId,
-                      quantity: Number(allocQty),
-                    })
-                    notifyMutationResult(
-                      notify,
-                      res,
-                      `Allocated ×${allocQty} damage to dispatch trip.`,
-                    )
-                    if (res.ok && remainingAllocQty - Number(allocQty) <= 0 && !hasLegacyReconciliation) {
-                      setFollowUpOpen(false)
-                    }
-                  }}
-                >
-                  Allocate
-                </Button>
+                    Allocate
+                  </Button>
+                </div>
               </div>
             </section>
           )}
@@ -1970,14 +2181,19 @@ function ReportDrawerBody({
               ))}
             </SelectField>
           </Field>
-          <Field label="Note (Optional)">
+          <Field label={isOtherRejectReason ? "Note (Required)" : "Note (Optional)"}>
             <textarea
               className={textareaCls}
               rows={3}
               maxLength={240}
+              required={isOtherRejectReason}
               value={rejectNote}
               onChange={(e) => setRejectNote(e.target.value)}
-              placeholder="Optional note for crew and audit log…"
+              placeholder={
+                isOtherRejectReason
+                  ? "Required note for crew and audit log…"
+                  : "Optional note for crew and audit log…"
+              }
             />
           </Field>
           <div className="flex justify-end gap-2">
@@ -1989,7 +2205,7 @@ function ReportDrawerBody({
             </Button>
             <Button
               variant="danger"
-              disabled={!rejectReason}
+              disabled={!canSaveRejection}
               onClick={handleReject}
             >
               Save rejection

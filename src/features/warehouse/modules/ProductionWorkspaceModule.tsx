@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ChevronDown,
@@ -8,9 +7,7 @@ import {
   Clock3,
   ExternalLink,
   Flag,
-  Info,
   Search,
-  SlidersHorizontal,
   Star,
 } from "lucide-react"
 import Drawer from "../../../components/overlay/Drawer"
@@ -45,7 +42,6 @@ import {
   getAssetStatusTone,
   getEventCrewDisplayStatus,
   getEventProductionBounds,
-  getEventTeamCapacitySize,
   getEventWeightedProgress,
   getExpectedProgress,
   getJobLaborMetrics,
@@ -142,7 +138,6 @@ type EventBundle = {
   crewStatus: ReturnType<typeof getEventCrewDisplayStatus>
   weightedProgress: { submitted: number; verified: number }
   totalEventHours: number
-  teamCapacitySize: number
   accentClass: string
 }
 
@@ -175,7 +170,6 @@ export default function ProductionWorkspaceModule({
   const [expandedIds, setExpandedIds] = useState<string[]>(() =>
     initialEventId ? [initialEventId] : [],
   )
-  const [capacityOpen, setCapacityOpen] = useState(false)
   const [detailJobId, setDetailJobId] = useState<string | null>(
     () => initialJobId || null,
   )
@@ -190,7 +184,6 @@ export default function ProductionWorkspaceModule({
       setDetailJobId(initialJobId || null)
       setQuery("")
       setStatusFilter("All")
-      setCapacityOpen(false)
     }
   }, [embedded, initialEventId, initialJobId])
 
@@ -262,11 +255,6 @@ export default function ProductionWorkspaceModule({
         (sum, j) => sum + getJobLaborMetrics(j, bounds.days).totalHours,
         0,
       )
-      const teamCapacitySize = getEventTeamCapacitySize(
-        order,
-        jobs,
-        bounds.days,
-      )
       bundles.push({
         eventId: eid,
         eventName: order?.eventTitle ?? jobs[0].eventTitle,
@@ -277,7 +265,6 @@ export default function ProductionWorkspaceModule({
         crewStatus,
         weightedProgress,
         totalEventHours,
-        teamCapacitySize,
         accentClass: EVENT_ACCENTS[idx % EVENT_ACCENTS.length],
       })
       idx += 1
@@ -336,69 +323,6 @@ export default function ProductionWorkspaceModule({
       a.bundle.bounds.deadlineDate.localeCompare(b.bundle.bounds.deadlineDate),
     )
   }, [filteredBundles])
-
-  const dailyCapacity = useMemo(() => {
-    return dayKeys.map((dk) => {
-      const activeBundles = eventBundles.filter((b) => {
-        const hasPlan =
-          b.bounds.hasConfirmedPlan ||
-          b.jobs.some(
-            (j) =>
-              (j.participantEmails?.length ?? j.assignedCrewEmails.length) > 0,
-          )
-        return (
-          hasPlan &&
-          b.bounds.startDate &&
-          b.bounds.startDate <= dk &&
-          b.bounds.deadlineDate >= dk
-        )
-      })
-      const needed = activeBundles.reduce(
-        (sum, b) => sum + b.totalEventHours / Math.max(1, b.bounds.days),
-        0,
-      )
-      const capacity = activeBundles.reduce(
-        (sum, b) => sum + b.teamCapacitySize * 8,
-        0,
-      )
-      const activeCrewEmails = new Set<string>()
-      for (const b of activeBundles) {
-        if (!b.bounds.hasConfirmedPlan) continue
-        for (const j of b.jobs) {
-          for (const email of j.participantEmails ?? j.assignedCrewEmails) {
-            activeCrewEmails.add(email.toLowerCase())
-          }
-        }
-      }
-      return {
-        dateKey: dk,
-        needed,
-        capacity,
-        overloaded: needed > capacity,
-        overBy: Math.max(0, needed - capacity),
-        peopleAssigned: activeCrewEmails.size,
-      }
-    })
-  }, [dayKeys, eventBundles])
-
-  const overloadedDays = dailyCapacity.filter((d) => d.overloaded)
-  const overloadMessage = useMemo(() => {
-    if (overloadedDays.length === 0) return ""
-    const labels = overloadedDays.map((d) => formatManilaMonthDay(d.dateKey))
-    if (labels.length > 3) {
-      return `Crew is overloaded on ${overloadedDays.length} days between ${labels[0]} and ${labels[labels.length - 1]}.`
-    }
-    if (labels.length === 1) return `Crew is overloaded on ${labels[0]}.`
-    if (labels.length === 2) {
-      return `Crew is overloaded on ${labels[0]} and ${labels[1]}.`
-    }
-    return `Crew is overloaded on ${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}.`
-  }, [overloadedDays])
-
-  const totalNeedHours = useMemo(
-    () => eventBundles.reduce((sum, b) => sum + b.totalEventHours, 0),
-    [eventBundles],
-  )
 
   const getBarBounds = (
     startDate: string | null,
@@ -490,15 +414,6 @@ export default function ProductionWorkspaceModule({
                       className="h-9! pl-9! text-xs!"
                     />
                   </div>
-
-                  <Button
-                    variant="outline"
-                    className="h-9 shrink-0 whitespace-nowrap px-3.5 text-xs"
-                    onClick={() => setCapacityOpen(true)}
-                  >
-                    <SlidersHorizontal size={14} />
-                    Crew capacity
-                  </Button>
                 </div>
               </div>
 
@@ -691,26 +606,6 @@ export default function ProductionWorkspaceModule({
             )}
           </div>
 
-          {/* Overload Alert */}
-          {overloadedDays.length > 0 && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs"
-            >
-              <div className="flex items-center gap-2 text-amber-200">
-                <AlertTriangle size={14} className="shrink-0 text-amber-400" />
-                <span>{overloadMessage}</span>
-              </div>
-              <Button
-                variant="outline"
-                className="h-7 px-2.5 text-xs"
-                onClick={() => setCapacityOpen(true)}
-              >
-                View in Crew capacity
-              </Button>
-            </div>
-          )}
-
           {/* Timeline Grid */}
           {filteredBundles.length === 0 ? (
             <div className="px-6 py-12 text-center">
@@ -785,13 +680,13 @@ export default function ProductionWorkspaceModule({
                         gridTemplateColumns: `repeat(${dayCount}, minmax(38px, 1fr))`,
                       }}
                     >
-                      {dailyCapacity.map((day) => {
-                        const parts = getDayHeaderParts(day.dateKey)
-                        const isToday = day.dateKey === todayKey
-                        const weekend = isManilaWeekend(day.dateKey)
+                      {dayKeys.map((dateKey) => {
+                        const parts = getDayHeaderParts(dateKey)
+                        const isToday = dateKey === todayKey
+                        const weekend = isManilaWeekend(dateKey)
                         return (
                           <div
-                            key={day.dateKey}
+                            key={dateKey}
                             className={cx(
                               "flex flex-col items-center justify-center border-r border-line/40 py-2 text-center",
                               isToday
@@ -807,13 +702,6 @@ export default function ProductionWorkspaceModule({
                               <span className="mt-0.5 rounded-full bg-amber-500/25 px-1.5 text-[9px] font-semibold text-amber-200">
                                 Today
                               </span>
-                            )}
-                            {day.overloaded && (
-                              <span
-                                title="Crew overloaded this day"
-                                aria-label="Crew overloaded this day"
-                                className="mt-0.5 size-1.5 rounded-full bg-rose-500"
-                              />
                             )}
                           </div>
                         )
@@ -1110,130 +998,6 @@ export default function ProductionWorkspaceModule({
           )}
         </Card>
       </div>
-
-      {/* Crew Capacity Drawer (Image 4) */}
-      <Drawer
-        open={capacityOpen}
-        collapseSidebar={false}
-        onClose={() => setCapacityOpen(false)}
-        title="Crew capacity"
-        subtitle="Work needed compared with what the crew can do each day"
-        eyebrow="DAILY CREW PLAN"
-        footer={
-          <div className="flex items-start gap-2 text-xs text-muted-foreground">
-            <Info size={14} className="mt-0.5 shrink-0" />
-            <span>
-              Crew can do equals assigned people × 8 hours each day. Includes
-              events that have a crew plan but are not confirmed yet.
-            </span>
-          </div>
-        }
-      >
-        <div className="space-y-5">
-          <div className="flex items-center justify-between rounded-xl border border-line bg-elev/40 px-4 py-3.5">
-            <span className="text-xs text-muted-foreground">
-              Total event labor hours
-            </span>
-            <strong className="text-2xl font-semibold tabular-nums text-foreground">
-              {totalNeedHours.toLocaleString()}
-              <span className="ml-0.5 text-sm font-normal text-muted-foreground">
-                h
-              </span>
-            </strong>
-          </div>
-
-          <div className="space-y-3">
-            {dailyCapacity.map((day) => {
-              const pct = day.capacity
-                ? Math.max(
-                  4,
-                  Math.min(100, Math.round((day.needed / day.capacity) * 100)),
-                )
-                : day.needed > 0
-                  ? 100
-                  : 0
-              return (
-                <div
-                  key={day.dateKey}
-                  className="rounded-xl border border-line bg-elev/30 p-3.5 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-semibold text-foreground">
-                      {formatManilaMonthDay(day.dateKey)}
-                    </p>
-                    <span className="text-[11px] text-muted-foreground">
-                      {day.peopleAssigned === 1
-                        ? "1 person assigned"
-                        : `${day.peopleAssigned} people assigned`}
-                    </span>
-                  </div>
-
-                  <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full border border-line bg-elev/50">
-                    {pct > 0 && (
-                      <div
-                        className={cx(
-                          "h-full rounded-full transition-all",
-                          day.overloaded ? "bg-rose-500" : "bg-amber-300/85",
-                        )}
-                        style={{ width: `${pct}%` }}
-                      />
-                    )}
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-3 gap-3 border-t border-line/60 pt-2.5 text-[11px]">
-                    <div>
-                      <span className="block text-muted-foreground">
-                        Work needed
-                      </span>
-                      <strong className="tabular-nums text-foreground">
-                        {day.needed.toFixed(1)}h
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="block text-muted-foreground">
-                        Crew can do
-                      </span>
-                      <strong className="tabular-nums text-foreground">
-                        {day.capacity.toFixed(1)}h
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="block text-muted-foreground">
-                        Over by
-                      </span>
-                      <strong
-                        className={cx(
-                          "tabular-nums",
-                          day.overBy > 0
-                            ? "text-rose-400"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {day.overBy.toFixed(1)}h
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm bg-amber-300/85" />
-              Work needed
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm border border-line bg-elev/50" />
-              Crew can do
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm bg-rose-500" />
-              Over by
-            </span>
-          </div>
-        </div>
-      </Drawer>
 
       {/* Asset Detail Drawer (Image 3) */}
       <Drawer

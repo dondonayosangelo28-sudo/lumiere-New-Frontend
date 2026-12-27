@@ -238,7 +238,7 @@ export default function WarehouseModulePage({
 
   return (
     <div className="space-y-4">
-      <OperationsPersistenceBanner />
+      {effectiveKey !== "dispatch-returns" && <OperationsPersistenceBanner />}
       {renderModule()}
     </div>
   )

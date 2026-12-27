@@ -7,7 +7,7 @@ import type { IssueResolutionType } from "../../operations/types"
 
 export function useNotify() {
   const raw = useRawNotify()
-  return (text: string) => {
+  return (text: string, tone?: "success" | "error") => {
     const persistenceWarning = getOperationsPersistenceWarning()
     const isErr =
       Boolean(persistenceWarning) ||
@@ -21,24 +21,34 @@ export function useNotify() {
       })
       return
     }
-    raw({ tone: isErr ? "error" : "success", text })
+    raw({ tone: tone ?? (isErr ? "error" : "success"), text })
   }
 }
 
 export function notifyMutationResult(
-  notify: (text: string) => void,
-  res: { ok: boolean; error?: string; savedToStorage?: boolean },
+  notify: (text: string, tone?: "success" | "error") => void,
+  res: {
+    ok: boolean
+    error?: string
+    savedToStorage?: boolean
+    alreadyRecorded?: boolean
+    alreadyConfirmed?: boolean
+  },
   successMessage?: string,
 ) {
   if (!res.ok) {
-    notify(res.error || "Operation could not be completed.")
+    notify(res.error || "Operation could not be completed.", "error")
     return
   }
   if (res.savedToStorage === false || getOperationsPersistenceWarning()) {
-    notify(OPERATIONS_PERSISTENCE_WARNING_TEXT)
+    notify(OPERATIONS_PERSISTENCE_WARNING_TEXT, "error")
     return
   }
-  if (successMessage) notify(successMessage)
+  if (res.alreadyRecorded || res.alreadyConfirmed) {
+    notify("Already recorded.", "success")
+    return
+  }
+  if (successMessage) notify(successMessage, "success")
 }
 
 export const RESOLUTION_OPTIONS: IssueResolutionType[] = [

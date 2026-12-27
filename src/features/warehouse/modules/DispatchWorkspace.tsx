@@ -1,4 +1,4 @@
-import { Component, Fragment, lazy, Suspense, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
+import { Component, Fragment, lazy, Suspense, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import {
   AlertTriangle,
   ArrowRight,
@@ -12,13 +12,17 @@ import {
   Search,
   Trash2,
   Truck,
+  UserRound,
+  X,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
 import Dropdown from "../../../components/ui/Dropdown"
 import ExportMenu from "../../../components/ui/ExportMenu"
 import RowMenu from "../../../components/ui/RowMenu"
 import { Badge, Button, Field, Input } from "../../../components/ui/ui"
-import { fmtStamp, textareaCls } from "../../event-manager/shared"
+import { compressImageToDataUrl } from "../../ground-crew/ground-crew-model"
+import { getCheckpointPhotos, ReferencePhotoViewer } from "../../ground-crew/reference-photos"
+import { fmtStamp } from "../../event-manager/shared"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
 import { findSavedProjectVenueLocation } from "../../event-manager/preview-data"
 import type {
@@ -31,6 +35,7 @@ import type {
 import { hasFernbrookSampleRoute } from "./fernbrook-sample-route"
 import { isVenueLocation, type VenueLocation } from "../../../operations/venue-location"
 import {
+  getEventOutboundDepartureState,
   isBatchOutboundInTransit,
   isBatchReturnInTransit,
   isBatchReturnPhase,
@@ -66,15 +71,45 @@ type Props = {
   onSelectBatch: (id: string | null) => void
   manifest: ManifestLineItem[]
   onOpenEvent?: (tab: "overview" | "items" | "requests") => void
-  onMarkLoaded: (batch: DispatchBatchRecord) => void
+  onMarkLoaded: (
+    batch: DispatchBatchRecord,
+    counts?: Record<string, number>,
+  ) => { ok: boolean; error?: string; alreadyRecorded?: boolean } | void
   onMarkInTransit: (batch: DispatchBatchRecord) => void
-  onMarkDelivered: (batch: DispatchBatchRecord) => void
-  onStartReturn: (batch: DispatchBatchRecord) => void
+  onMarkDelivered: (batch: DispatchBatchRecord, evidence?: { photoUrl?: string; notes?: string }) => void
+  onRecordArrival?: (
+    batch: DispatchBatchRecord,
+    checkpoint: "Venue Arrival" | "Warehouse Arrival",
+    evidence: { photoUrl: string; notes: string },
+  ) => {
+    ok: boolean
+    error?: string
+    savedToStorage?: boolean
+    persistenceWarning?: string
+  } | void
+  onRetryPersistArrival?: (
+    batch: DispatchBatchRecord,
+    checkpoint: "Venue Arrival" | "Warehouse Arrival",
+  ) => { status: "saved" | "pending" | "error"; error?: string }
+  onStartReturn: (
+    batch: DispatchBatchRecord,
+    evidence: { photoUrls: string[]; notes: string },
+  ) => {
+    ok: boolean
+    error?: string
+    alreadyRecorded?: boolean
+    alreadyConfirmed?: boolean
+    savedToStorage?: boolean
+    persistenceWarning?: string
+  } | void
+  onRetryPersistPullOut?: (
+    batch: DispatchBatchRecord,
+  ) => { status: "saved" | "pending" | "error"; error?: string }
   onMarkReturnInTransit: (batch: DispatchBatchRecord) => void
   onMarkReturned: (batch: DispatchBatchRecord) => void
   onUpdateBatch: (
     batch: DispatchBatchRecord,
-    patch: { vehicleType: string; plateNumber: string; driverName: string; handoffNotes: string },
+    patch: { vehicleType: string; plateNumber: string; driverName: string; handoffNotes?: string },
   ) => BatchUpdateResult
   onRetryPersistBatch: (batch: DispatchBatchRecord) => BatchUpdateResult
   onDeleteBatch: (batch: DispatchBatchRecord) => void
@@ -93,30 +128,6 @@ const outboundStages: DispatchBatchStage[] = [
   "Returned",
 ]
 const returnStages: DispatchBatchStage[] = ["Planned", "Loaded", "Return in transit", "Returned"]
-
-function getEventDepartureState(order: WarehouseOrderRequest) {
-  const departedOutbound = (order.dispatchBatches ?? []).filter(
-    (item) =>
-      !item.deletedAt &&
-      item.stage !== "Cancelled" &&
-      item.direction === "outbound" &&
-      (item.stage === "Outbound in transit" ||
-        item.stage === "In Transit" ||
-        item.stage === "Delivered" ||
-        item.stage === "Return loading" ||
-        item.stage === "Return in transit" ||
-        item.stage === "Returned" ||
-        Boolean(item.departedAt)),
-  )
-  const departedTimes = departedOutbound
-    .map((item) => item.departedAt ?? item.updatedAt)
-    .filter((time): time is string => Boolean(time))
-    .sort()
-  return {
-    departed: Boolean(order.outboundDeparture) || departedOutbound.length > 0,
-    departedAt: order.outboundDeparture?.confirmedAt ?? departedTimes[0],
-  }
-}
 
 function StageBadge({ order, batch }: DispatchSelection) {
   if (batch) {
@@ -148,7 +159,17 @@ function StageBadge({ order, batch }: DispatchSelection) {
   if (order.warehouseClosed) return <Badge tone="success">Closed</Badge>
   if (order.warehouseArrival) return <Badge tone="warning">Return review</Badge>
   if (order.venueArrival) return <Badge tone="success">At venue</Badge>
-  if (getEventDepartureState(order).departed) {
+  const departure = getEventOutboundDepartureState(order)
+  if (departure.hasActiveOutboundBatches && departure.departedCount > 0) {
+    return (
+      <span className="dispatch-stage-badge" data-stage="Outbound in transit">
+        <Badge tone={departure.allDeparted ? "info" : "warning"}>
+          {departure.progressLabel}
+        </Badge>
+      </span>
+    )
+  }
+  if (departure.allDeparted) {
     return (
       <span className="dispatch-stage-badge" data-stage="Outbound in transit">
         <Badge tone="info">In transit</Badge>
@@ -174,6 +195,16 @@ class RouteMapBoundary extends Component<{ children: ReactNode }, { unavailable:
   }
 }
 
+function getReturnPrerequisite(order: WarehouseOrderRequest, batch: DispatchBatchRecord) {
+  if (!batch.warehouseArrival || (!batch.warehouseArrival.photoUrl && !order.warehouseArrival?.photoUrl)) {
+    return "Record Warehouse Arrival"
+  }
+  if (batch.items.some((item) => !item.returnCounted)) {
+    return "Save return counts"
+  }
+  return null
+}
+
 function getCheckpoints({ order, batch }: DispatchSelection) {
   const stages = batch?.direction === "return" ? returnStages : outboundStages
   const normalizedStage: DispatchBatchStage | undefined =
@@ -183,7 +214,7 @@ function getCheckpoints({ order, batch }: DispatchSelection) {
         : "Outbound in transit"
       : batch?.stage
   const current = normalizedStage ? stages.indexOf(normalizedStage) : -1
-  const departureState = batch ? undefined : getEventDepartureState(order)
+  const departureState = batch ? undefined : getEventOutboundDepartureState(order)
   const checkpoints = batch
     ? stages.map((name, index) => ({
       name,
@@ -195,27 +226,49 @@ function getCheckpoints({ order, batch }: DispatchSelection) {
       time:
         name === "Planned"
           ? batch.createdAt
-          : name === "Outbound in transit"
-            ? batch.departedAt
-            : name === "Delivered"
-              ? batch.deliveredAt
-              : name === "Return loading"
-                ? batch.returnStartedAt
-                : name === "Return in transit"
-                  ? (batch.returnDepartedAt ?? (batch.direction === "return" ? batch.departedAt : undefined))
-                  : name === "Returned"
-                    ? batch.returnedAt
+          : name === "Loaded"
+            ? batch.loadedAt
+            : name === "Outbound in transit"
+              ? batch.departedAt
+              : name === "Delivered"
+                ? (batch.deliveredAt ?? batch.venueArrival?.submittedAt)
+                : name === "Return loading"
+                  ? (batch.returnStartedAt ?? batch.postEventPullOut?.confirmedAt)
+                  : name === "Return in transit"
+                    ? (batch.returnDepartedAt ?? batch.warehouseArrival?.submittedAt ?? (batch.direction === "return" ? batch.departedAt : undefined))
+                    : name === "Returned"
+                      ? batch.returnedAt
+                      : undefined,
+      recordedBy:
+        name === "Planned"
+          ? batch.createdByName
+          : name === "Loaded"
+            ? batch.loadedByName
+            : name === "Outbound in transit"
+              ? batch.departedByName
+              : name === "Delivered"
+                ? (batch.deliveredByName ?? batch.venueArrival?.submittedByName)
+                : name === "Return loading"
+                  ? (batch.returnStartedByName ?? batch.postEventPullOut?.confirmedByName)
+                  : name === "Return in transit"
+                    ? (batch.returnDepartedByName ?? batch.warehouseArrival?.submittedByName)
                     : undefined,
     }))
     : [
-      { name: "Loading checklist", done: Boolean(order.loadingChecklist), time: order.loadingChecklist?.submittedAt },
-      { name: "Warehouse departure", done: Boolean(departureState?.departed), time: departureState?.departedAt },
-      { name: "Venue arrival", done: Boolean(order.venueArrival), time: order.venueArrival?.submittedAt },
-      { name: "Warehouse return", done: Boolean(order.warehouseArrival), time: order.warehouseArrival?.submittedAt },
-      { name: "Accountability closeout", done: order.warehouseClosed, time: order.closedAt },
+      { name: "Loading checklist", done: Boolean(order.loadingChecklist), time: order.loadingChecklist?.submittedAt, recordedBy: order.loadingChecklist?.submittedByName },
+      { name: "Warehouse departure", done: Boolean(departureState?.allDeparted), time: departureState?.departedAt, recordedBy: order.outboundDeparture?.confirmedByName },
+      { name: "Venue arrival", done: Boolean(order.venueArrival), time: order.venueArrival?.submittedAt, recordedBy: order.venueArrival?.submittedByName },
+      { name: "Warehouse return", done: Boolean(order.warehouseArrival), time: order.warehouseArrival?.submittedAt, recordedBy: order.warehouseArrival?.submittedByName },
+      { name: "Accountability closeout", done: order.warehouseClosed, time: order.closedAt, recordedBy: order.closedByName },
     ]
   const next = batch?.stage === "Cancelled" ? -1 : checkpoints.findIndex((point) => !point.done)
-  return checkpoints.map((point, index) => ({ ...point, status: point.done ? "done" : index === next ? "next" : "pending" }))
+  return checkpoints.map((point, index) => ({
+    ...point,
+    status: point.done ? "done" : index === next ? "next" : "pending",
+    nextAction: batch && point.name === "Returned"
+      ? getReturnPrerequisite(order, batch) ?? "Mark as returned"
+      : undefined,
+  }))
 }
 
 type Checkpoint = ReturnType<typeof getCheckpoints>[number]
@@ -224,13 +277,27 @@ function RecordedCheckpoints({ checkpoints }: { checkpoints: Checkpoint[] }) {
 
   return (
     <ol className="dispatch-track" aria-label="Recorded checkpoints">
-      {checkpoints.map((point) => (
-        <li key={point.name} aria-current={point.status === "next" ? "step" : undefined} data-point={point.status}>
-          <span className="dispatch-track-dot" aria-hidden="true">{point.done && <Check size={10} />}</span>
-          <span>{point.name}<span className="sr-only">, {point.done ? "recorded" : "pending"}</span></span>
-          {point.time && <time dateTime={point.time}>{fmtStamp(point.time)}</time>}
-        </li>
-      ))}
+      {checkpoints.map((point) => {
+        const displayLabel =
+          point.status === "next" && point.name === "Loaded"
+            ? "Next: Load truck"
+            : point.status === "next" && point.name === "Return in transit"
+              ? "Next: Mark as return in transit"
+              : point.status === "next" && point.nextAction
+                ? `Next: ${point.nextAction}`
+                : point.name
+        return (
+          <li key={point.name} aria-current={point.status === "next" ? "step" : undefined} data-point={point.status}>
+            <span className="dispatch-track-dot" aria-hidden="true">{point.done && <Check size={10} />}</span>
+            <span>
+              {displayLabel}
+              {point.recordedBy ? ` · ${point.recordedBy}` : ""}
+              <span className="sr-only">, {point.done ? "recorded" : "pending"}</span>
+            </span>
+            {point.time && <time dateTime={point.time}>{fmtStamp(point.time)}</time>}
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -278,6 +345,40 @@ type CargoRow = {
   onHold?: boolean
 }
 
+function CheckpointPhotoCard({ src, name, typeLabel, disabled, onReplace, replaceLabel = "Replace", onRemove }: {
+  src: string
+  name: string
+  typeLabel: string
+  disabled: boolean
+  onReplace?: () => void
+  replaceLabel?: string
+  onRemove: () => void
+}) {
+  return (
+    <div className="rounded-xl border border-line bg-elev/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <img src={src} alt="" className="size-12 shrink-0 rounded-lg border border-line object-cover" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-medium text-foreground" title={name}>{name}</div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">{typeLabel} · Ready to upload</div>
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {onReplace && (
+            <Button type="button" variant="outline" disabled={disabled} onClick={onReplace} className="h-8 px-3 text-xs">
+              {replaceLabel}
+            </Button>
+          )}
+          <Button type="button" variant="outline" disabled={disabled} aria-label={`Remove ${name}`} onClick={onRemove} className="h-8 px-2.5">
+            <Trash2 size={14} aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function CargoBalance({ checkpoints, rows, actualLabel, returnCounted }: { checkpoints: Checkpoint[]; rows: CargoRow[]; actualLabel: string; returnCounted?: string }) {
   const planned = rows.reduce((sum, row) => sum + row.expected, 0)
   const actual = rows.reduce((sum, row) => sum + row.actual, 0)
@@ -303,6 +404,117 @@ function DispatchVehicleImage() {
   return <img className="dispatch-vehicle-image" src="/dispatch-vehicle-cutout.png" alt="" width={1130} height={631} decoding="async" />
 }
 
+function formatCompactTripAddress(venue?: string, venueLocation?: VenueLocation): string {
+  const rawVenue = venue?.trim() || ""
+  const fallbackAddr = venueLocation?.address?.trim() || ""
+  const fallbackName = venueLocation?.name?.trim() || ""
+  if (!rawVenue && !fallbackAddr && !fallbackName) return "Venue pending"
+
+  const dashMatch = rawVenue.match(/^(.+?)\s+[—–]\s+(.+)$/)
+  const left = dashMatch ? dashMatch[1].trim() : fallbackName
+  const right = dashMatch ? dashMatch[2].trim() : (fallbackAddr || rawVenue)
+
+  const leftParts = left.split(",").map((s) => s.trim()).filter(Boolean)
+  const rightParts = right.split(",").map((s) => s.trim()).filter(Boolean)
+
+  const isNoise = (part: string) =>
+    /^(philippines|ph)$/i.test(part) ||
+    /^\d{4,6}$/.test(part) ||
+    /^(metro manila|ncr|national capital region)$/i.test(part) ||
+    /\b(district|province|region)\b$/i.test(part) ||
+    /\b(block|blk|lot|zone|phase|purok)\b/i.test(part)
+
+  const filteredRight = rightParts.filter((p) => !isNoise(p))
+  const primary = leftParts[0] || filteredRight[0] || rawVenue
+  const city =
+    filteredRight.length > 0
+      ? filteredRight[filteredRight.length - 1]
+      : leftParts.length > 1
+        ? leftParts[leftParts.length - 1]
+        : ""
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const part of [primary, city]) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out.join(", ") || rawVenue || "Venue pending"
+}
+
+function formatDetailedTripAddress(venue?: string, venueLocation?: VenueLocation): string {
+  const rawVenue = venue?.trim() || ""
+  const fallbackAddr = venueLocation?.address?.trim() || ""
+  const fallbackName = venueLocation?.name?.trim() || ""
+  if (!rawVenue && !fallbackAddr && !fallbackName) return "Venue pending"
+
+  const dashMatch = rawVenue.match(/^(.+?)\s+[—–]\s+(.+)$/)
+  const left = dashMatch ? dashMatch[1].trim() : fallbackName
+  const right = dashMatch ? dashMatch[2].trim() : (fallbackAddr || rawVenue)
+
+  const leftParts = left.split(",").map((s) => s.trim()).filter(Boolean)
+  const rightParts = right.split(",").map((s) => s.trim()).filter(Boolean)
+
+  const isMacroNoise = (part: string) =>
+    /^(philippines|ph)$/i.test(part) ||
+    /^\d{4,6}$/.test(part) ||
+    /^(metro manila|ncr|national capital region)$/i.test(part) ||
+    /\b(district|province|region)\b$/i.test(part)
+
+  const isBlockOrZone = (part: string) =>
+    /\b(block|blk|lot|zone|phase|purok)\b/i.test(part)
+
+  const filteredRight = rightParts.filter((p) => !isMacroNoise(p))
+  const primary = leftParts[0] || filteredRight.find((p) => !isBlockOrZone(p)) || rawVenue
+  const nonBlockRight = filteredRight.filter((p) => !isBlockOrZone(p))
+  const city =
+    nonBlockRight.length > 0
+      ? nonBlockRight[nonBlockRight.length - 1]
+      : leftParts.length > 1
+        ? leftParts[leftParts.length - 1]
+        : ""
+
+  const blockOrZone = filteredRight.find((p) => isBlockOrZone(p)) || ""
+  const isStreetLike = (s: string) =>
+    /\b(st\.?|street|ave\.?|avenue|rd\.?|road|blvd\.?|boulevard|dr\.?|drive|ln\.?|lane|ext\.?|hwy|highway)\b/i.test(s)
+
+  let barangay = ""
+  const primaryNorm = primary.toLowerCase()
+  const cityNorm = city.toLowerCase()
+  for (let i = 0; i < nonBlockRight.length - 1; i++) {
+    const part = nonBlockRight[i]
+    const norm = part.toLowerCase()
+    if (norm === primaryNorm || norm === cityNorm) continue
+    if (/^(brgy\.?|barangay)\b/i.test(part)) {
+      barangay = part.replace(/^barangay\b/i, "Brgy.")
+      break
+    }
+    if (
+      i > 0 &&
+      (Boolean(blockOrZone) || isStreetLike(primary) || nonBlockRight[0].toLowerCase() === primaryNorm)
+    ) {
+      barangay = `Brgy. ${part}`
+      break
+    }
+  }
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const part of [primary, blockOrZone, barangay, city]) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out.join(", ") || rawVenue || "Venue pending"
+}
+
 function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: DispatchSelection; selected?: boolean; showChevron?: boolean; onClick: () => void }) {
   const { order, batch } = entry
   const activeBatches = (order.dispatchBatches ?? []).filter((item) => item.stage !== "Cancelled")
@@ -310,8 +522,17 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
   const plate = batch ? (inReturn ? (batch.returnPlateNumber ?? batch.plateNumber) : batch.plateNumber) : undefined
   const driver = batch ? (inReturn ? (batch.returnDriverName ?? batch.driverName) : batch.driverName) : undefined
   const vehicle = batch ? (inReturn ? (batch.returnVehicleType ?? batch.vehicleType) : batch.vehicleType) : undefined
-  const batchMeta = batch ? [plate, driver].filter((value): value is string => Boolean(value)) : []
+  const batchMeta = [plate, driver].filter((value): value is string => Boolean(value))
+  if (batch?.direction === "outbound" && inReturn) {
+    const returnedCount = batch.items.reduce((sum, item) => sum + (item.returnActualQty ?? 0), 0)
+    const plannedReturnCount = batch.items.reduce(
+      (sum, item) => sum + (item.returnPlannedQty ?? item.actualQty ?? item.plannedQty),
+      0,
+    )
+    batchMeta.push(`${returnedCount}/${plannedReturnCount} returned`)
+  }
   const secondary = batch ? "" : fmtStamp(order.startDateTime)
+  const compactVenue = formatCompactTripAddress(order.venue, order.venueLocation)
   return (
     <button type="button" className="dispatch-roster-card" aria-pressed={selected} onClick={onClick}>
       <span className="dispatch-roster-preview">
@@ -328,7 +549,10 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
         <DispatchVehicleImage />
         {showChevron && <ChevronRight className="dispatch-roster-chevron" size={15} aria-hidden="true" />}
       </span>
-      <span className="dispatch-roster-venue"><MapPin size={13} aria-hidden="true" />{order.venue || "Venue pending"}</span>
+      <span className="dispatch-roster-venue" title={order.venue || "Venue pending"}>
+        <MapPin size={13} aria-hidden="true" />
+        <span className="dispatch-roster-venue-text">{compactVenue}</span>
+      </span>
       <span className="dispatch-roster-foot" data-kind={batch ? "batch" : "event"}>
         {batch ? (
           <>
@@ -351,12 +575,14 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
   )
 }
 
-function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onEditBatch, onDeleteBatch }: Pick<Props, "onMarkLoaded" | "onMarkInTransit" | "onMarkDelivered" | "onStartReturn" | "onMarkReturnInTransit" | "onMarkReturned" | "onDeleteBatch" | "readOnly"> & { entry: DispatchSelection; onEditBatch: (batch: DispatchBatchRecord) => void }) {
+function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTransit, onMarkDelivered, onRecordWarehouseArrival, onStartReturn, onMarkReturnInTransit, onMarkReturned, onEditBatch, onDeleteBatch }: Pick<Props, "onMarkLoaded" | "onMarkInTransit" | "onMarkDelivered" | "onMarkReturnInTransit" | "onMarkReturned" | "onDeleteBatch" | "readOnly"> & { entry: DispatchSelection; onEditBatch: (batch: DispatchBatchRecord) => void; onRecordWarehouseArrival?: (batch: DispatchBatchRecord) => void; onStartReturn: (batch: DispatchBatchRecord) => void }) {
   const { batch, order } = entry
   const inReturnPhase = batch ? isBatchReturnPhase(batch) : false
   const fromWarehouse = !inReturnPhase
-  const venue = order.venue || "Venue pending"
+  const venue = formatDetailedTripAddress(order.venue, order.venueLocation)
   const scheduledAt = batch ? (inReturnPhase ? (batch.returnStartedAt ?? batch.createdAt) : batch.createdAt) : order.startDateTime
+  const departureState = getEventOutboundDepartureState(order)
+  const returnPrerequisite = batch ? getReturnPrerequisite(order, batch) : null
   const batchLocked = Boolean(
     order.warehouseClosed ||
     batch?.departedAt ||
@@ -393,7 +619,11 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: "Mark as delivered",
                 icon: Check,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed
+                  ? "Event accountability is closed."
+                  : !departureState.allDeparted
+                    ? "All active outbound trucks must depart before confirming Venue Arrival."
+                    : undefined,
                 onClick: () => onMarkDelivered(batch),
               }]
               : []),
@@ -413,7 +643,17 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
                 onClick: () => onMarkReturnInTransit(batch),
               }]
               : []),
-            ...(isBatchReturnInTransit(batch)
+            ...(!batch.warehouseArrival &&
+              isBatchReturnInTransit(batch) &&
+              onRecordWarehouseArrival
+              ? [{
+                label: "Record Warehouse Arrival",
+                icon: Check,
+                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                onClick: () => onRecordWarehouseArrival(batch),
+              }]
+              : []),
+            ...(isBatchReturnInTransit(batch) && batch.warehouseArrival && !returnPrerequisite
               ? [{
                 label: "Mark as returned",
                 icon: Check,
@@ -594,6 +834,7 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
   } = entry
   const batches = (order.dispatchBatches ?? []).filter((batch) => batch.stage !== "Cancelled")
   const outbound = batches.filter((batch) => batch.direction === "outbound").length
+  const departureState = getEventOutboundDepartureState(order)
   return (
     <button type="button" className="dispatch-panel dispatch-summary" onClick={onClick}>
       <span className="dispatch-summary-top">
@@ -631,8 +872,14 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
       <span className="dispatch-summary-footer">
         <span className="dispatch-summary-counts">
           <strong><Truck size={14.42} aria-hidden="true" /> {batches.length} {batches.length === 1 ? "batch" : "batches"}</strong>
-          <span>{outbound} outbound</span>
-          <span>{batches.length - outbound} return</span>
+          {departureState.hasActiveOutboundBatches ? (
+            <span>{departureState.progressLabel}</span>
+          ) : (
+            <>
+              <span>{outbound} outbound</span>
+              <span>{batches.length - outbound} return</span>
+            </>
+          )}
         </span>
         <span className="dispatch-summary-progress">
           <progress className="dispatch-progress" aria-label="Cargo loaded" value={loadingPercent} max={100} />
@@ -698,7 +945,7 @@ function matchesBatchStageFilter(batch: DispatchBatchRecord, filter: BatchStageF
 }
 
 export default function DispatchWorkspace({
-  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onStartReturn, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExportPdf, onExportCsv, readOnly = false,
+  order, batches, batch, onSelectBatch, manifest, onMarkLoaded, onMarkInTransit, onMarkDelivered, onRecordArrival, onRetryPersistArrival, onStartReturn, onRetryPersistPullOut, onMarkReturnInTransit, onMarkReturned, onUpdateBatch, onRetryPersistBatch, onDeleteBatch, onExportPdf, onExportCsv, readOnly = false,
 }: Props) {
   const [batchQuery, setBatchQuery] = useState("")
   const [batchStageFilter, setBatchStageFilter] = useState<BatchStageFilter>("all")
@@ -707,9 +954,51 @@ export default function DispatchWorkspace({
   const [editVehicle, setEditVehicle] = useState("")
   const [editPlate, setEditPlate] = useState("")
   const [editDriver, setEditDriver] = useState("")
-  const [editHandoff, setEditHandoff] = useState("")
   const [editPendingSave, setEditPendingSave] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
+  const [deliveryPrompt, setDeliveryPrompt] = useState<{
+    batch: DispatchBatchRecord
+    checkpoint: "Venue Arrival" | "Warehouse Arrival"
+  } | null>(null)
+  const [deliveryPhotoUrl, setDeliveryPhotoUrl] = useState("")
+  const [deliveryNotes, setDeliveryNotes] = useState("")
+  const [deliveryError, setDeliveryError] = useState<string | null>(null)
+  const [deliveryCompressing, setDeliveryCompressing] = useState(false)
+  const [deliveryPendingSave, setDeliveryPendingSave] = useState(false)
+  const [deliveryFileMeta, setDeliveryFileMeta] = useState<{
+    name: string
+    typeLabel: string
+  } | null>(null)
+  const deliveryFileInputRef = useRef<HTMLInputElement | null>(null)
+  const [pullOutPromptBatch, setPullOutPromptBatch] = useState<DispatchBatchRecord | null>(null)
+  const [pullOutPhotos, setPullOutPhotos] = useState<{ src: string; name: string; typeLabel: string }[]>([])
+  const pullOutFileInputRef = useRef<HTMLInputElement>(null)
+  const replacePullOutPhotos = useRef(false)
+  const [pullOutNotes, setPullOutNotes] = useState("")
+  const [pullOutError, setPullOutError] = useState<string | null>(null)
+  const [pullOutCompressing, setPullOutCompressing] = useState(false)
+  const [pullOutPendingSave, setPullOutPendingSave] = useState(false)
+  const [loadingPromptBatch, setLoadingPromptBatch] = useState<DispatchBatchRecord | null>(null)
+  const [loadingCounts, setLoadingCounts] = useState<Record<string, string>>({})
+  const [loadingError, setLoadingError] = useState<string | null>(null)
+  const [activeProofViewer, setActiveProofViewer] = useState<{
+    checkpointName: string
+    photos: string[]
+    index: number
+  } | null>(null)
+
+  const openLoadingModal = (target: DispatchBatchRecord) => {
+    const initial: Record<string, string> = {}
+    for (const item of target.items) {
+      initial[item.manifestLineId] =
+        target.loadedAt || item.actualQty > 0
+          ? String(item.actualQty)
+          : String(item.plannedQty)
+    }
+    setLoadingPromptBatch(target)
+    setLoadingCounts(initial)
+    setLoadingError(null)
+  }
 
   const openEditModal = (target: DispatchBatchRecord) => {
     const inReturn = isBatchReturnPhase(target) && target.direction === "outbound"
@@ -717,7 +1006,6 @@ export default function DispatchWorkspace({
     setEditVehicle(inReturn ? (target.returnVehicleType ?? target.vehicleType) : target.vehicleType)
     setEditPlate(inReturn ? (target.returnPlateNumber ?? target.plateNumber) : target.plateNumber)
     setEditDriver(inReturn ? (target.returnDriverName ?? target.driverName) : target.driverName)
-    setEditHandoff(inReturn ? (target.returnHandoffNotes ?? target.handoffNotes ?? "") : (target.handoffNotes ?? ""))
     setEditPendingSave(false)
     setEditError(null)
   }
@@ -735,20 +1023,17 @@ export default function DispatchWorkspace({
     const currentVehicle = inReturn ? (latestBatch.returnVehicleType ?? latestBatch.vehicleType) : latestBatch.vehicleType
     const currentPlate = inReturn ? (latestBatch.returnPlateNumber ?? latestBatch.plateNumber) : latestBatch.plateNumber
     const currentDriver = inReturn ? (latestBatch.returnDriverName ?? latestBatch.driverName) : latestBatch.driverName
-    const currentHandoff = inReturn ? (latestBatch.returnHandoffNotes ?? latestBatch.handoffNotes ?? "") : (latestBatch.handoffNotes ?? "")
     const isUnchangedInMemory =
       editPendingSave &&
       currentVehicle === editVehicle.trim() &&
       currentPlate === editPlate.trim() &&
-      currentDriver === (editDriver.trim() || "Unassigned") &&
-      currentHandoff === editHandoff.trim()
+      currentDriver === (editDriver.trim() || "Unassigned")
     const outcome = isUnchangedInMemory
       ? onRetryPersistBatch(latestBatch)
       : onUpdateBatch(latestBatch, {
         vehicleType: editVehicle,
         plateNumber: editPlate,
         driverName: editDriver,
-        handoffNotes: editHandoff,
       })
     if (outcome.status === "saved") {
       closeEditModal()
@@ -757,6 +1042,7 @@ export default function DispatchWorkspace({
     setEditPendingSave(outcome.status === "pending")
     setEditError(outcome.error)
   }
+  const proofSectionGroup = useId()
   const normalizedBatchQuery = batchQuery.trim().toLowerCase()
   const filteredBatches = batches.filter((item) => {
     if (!matchesBatchStageFilter(item, batchStageFilter)) return false
@@ -817,40 +1103,40 @@ export default function DispatchWorkspace({
       }
     })
     : [
-        ...manifest.map((item) => ({
-          id: item.lineId,
-          name: item.name,
-          code: item.code,
-          kind: item.sourceType === "stock" ? "Stock" : "Custom",
-          expected: item.plannedQty,
-          missingQty: item.missingQty,
-          actual: item.loadedQty,
-          returned:
-            item.returnCounted && !item.legacyReturnUncertain
-              ? item.returnedQty
-              : null,
-          onHold: item.blockedByLegacyReview,
+      ...manifest.map((item) => ({
+        id: item.lineId,
+        name: item.name,
+        code: item.code,
+        kind: item.sourceType === "stock" ? "Stock" : "Custom",
+        expected: item.plannedQty,
+        missingQty: item.missingQty,
+        actual: item.loadedQty,
+        returned:
+          item.returnCounted && !item.legacyReturnUncertain
+            ? item.returnedQty
+            : null,
+        onHold: item.blockedByLegacyReview,
+      })),
+      ...order.stockLines
+        .filter(
+          (s) =>
+            s.category !== "Custom Fabrication" &&
+            s.deficitQty > 0 &&
+            !manifest.some(
+              (m) => m.sourceType === "stock" && m.sourceId === s.assetId,
+            ),
+        )
+        .map((s) => ({
+          id: `stk-deficit-${s.assetId}`,
+          name: s.name,
+          code: s.assetCode,
+          kind: "Stock",
+          expected: 0,
+          missingQty: s.deficitQty,
+          actual: s.loadedQty,
+          returned: null,
         })),
-        ...order.stockLines
-          .filter(
-            (s) =>
-              s.category !== "Custom Fabrication" &&
-              s.deficitQty > 0 &&
-              !manifest.some(
-                (m) => m.sourceType === "stock" && m.sourceId === s.assetId,
-              ),
-          )
-          .map((s) => ({
-            id: `stk-deficit-${s.assetId}`,
-            name: s.name,
-            code: s.assetCode,
-            kind: "Stock",
-            expected: 0,
-            missingQty: s.deficitQty,
-            actual: s.loadedQty,
-            returned: null,
-          })),
-      ]
+    ]
   const actualLabel = batchInReturn ? "Returned" : "Loaded"
   const returnLines = batch ? [] : manifest.filter((line) => line.loadedQty > 0)
   const counted = returnLines.filter((line) => line.returnCounted && !line.legacyReturnUncertain).length
@@ -924,25 +1210,697 @@ export default function DispatchWorkspace({
           <RouteMapCard direction={batchInReturn ? "return" : "outbound"} order={order} />
           <CargoBalance checkpoints={checkpoints} rows={rows} actualLabel={actualLabel} returnCounted={returnLines.length ? String(counted) + " / " + String(returnLines.length) : undefined} />
         </div>
-        {[{name:'Venue arrival',record:order.venueArrival},{name:'Post-Event Pull-Out',record:order.postEventPullOut},{name:'Warehouse arrival',record:order.warehouseArrival}].map(({name,record})=>{
-          if(!record)return null
-          const photos=record.photoUrls?.length?record.photoUrls:record.photoUrl?[record.photoUrl]:[]
-          const time='submittedAt' in record?record.submittedAt:record.confirmedAt
-          const by='submittedByName' in record?record.submittedByName:record.confirmedByName
-          return <details className="rounded-xl border border-edge bg-card p-4 text-sm" key={name}>
-          <summary className="cursor-pointer font-semibold">{name} · {by}</summary>
-          <p className="mt-2 text-xs text-muted-foreground">{new Date(time).toLocaleString('en-PH',{timeZone:'Asia/Manila'})}{record.location?.status==='captured'&&' · '+record.location.latitude.toFixed(5)+', '+record.location.longitude.toFixed(5)}</p>
-          <div className="mt-2 flex flex-wrap gap-2">{photos.map((src,i)=><a href={src} key={i} download={name+'-'+(i+1)+'.jpg'}><img src={src} alt={name+' proof '+(i+1)} className="size-24 rounded-lg object-cover"/></a>)}</div>
-          </details>
-        })}
-        <OperationDetails entry={entry} readOnly={readOnly} onMarkLoaded={onMarkLoaded} onMarkInTransit={onMarkInTransit} onMarkDelivered={onMarkDelivered} onStartReturn={onStartReturn} onMarkReturnInTransit={onMarkReturnInTransit} onMarkReturned={onMarkReturned} onEditBatch={openEditModal} onDeleteBatch={onDeleteBatch} />
+        <OperationDetails
+          entry={entry}
+          readOnly={readOnly}
+          onMarkLoaded={openLoadingModal}
+          onMarkInTransit={onMarkInTransit}
+          onMarkDelivered={(targetBatch) => {
+            if (targetBatch.venueArrival || order.venueArrival) {
+              onMarkDelivered(targetBatch)
+            } else {
+              setDeliveryPrompt({ batch: targetBatch, checkpoint: "Venue Arrival" })
+              setDeliveryPhotoUrl("")
+              setDeliveryFileMeta(null)
+              setDeliveryNotes("")
+              setDeliveryError(null)
+              setDeliveryPendingSave(false)
+              setDeliveryCompressing(false)
+            }
+          }}
+          onRecordWarehouseArrival={(targetBatch) => {
+            setDeliveryPrompt({ batch: targetBatch, checkpoint: "Warehouse Arrival" })
+            setDeliveryPhotoUrl("")
+            setDeliveryFileMeta(null)
+            setDeliveryNotes("")
+            setDeliveryError(null)
+            setDeliveryPendingSave(false)
+            setDeliveryCompressing(false)
+          }}
+          onStartReturn={(targetBatch) => {
+            setPullOutPromptBatch(targetBatch)
+            setPullOutPhotos([])
+            setPullOutNotes("")
+            setPullOutError(null)
+            setPullOutCompressing(false)
+            setPullOutPendingSave(false)
+          }}
+          onMarkReturnInTransit={onMarkReturnInTransit}
+          onMarkReturned={onMarkReturned}
+          onEditBatch={openEditModal}
+          onDeleteBatch={onDeleteBatch}
+        />
         <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExportPdf={onExportPdf} onExportCsv={onExportCsv} />
+        {[
+          { name: "Venue arrival", record: (batch ?? order).venueArrival },
+          { name: "Post-Event Pull-Out", record: (batch ?? order).postEventPullOut },
+          { name: "Warehouse arrival", record: (batch ?? order).warehouseArrival },
+        ].map(({ name, record }) => {
+          if (!record) return null
+          const photos = getCheckpointPhotos(record)
+          const time = "submittedAt" in record ? record.submittedAt : record.confirmedAt
+          const by = "submittedByName" in record ? record.submittedByName : record.confirmedByName
+          return (
+            <details
+              name={proofSectionGroup}
+              className="rounded-xl border border-edge bg-card p-4 text-sm"
+              key={`${batch?.id ?? "event"}-${name}`}
+            >
+              <summary className="cursor-pointer font-semibold">
+                {name} · {by}
+              </summary>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {new Date(time).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}
+                {record.location?.status === "captured" &&
+                  ` · ${record.location.latitude.toFixed(5)}, ${record.location.longitude.toFixed(5)}`}
+              </p>
+              {photos.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {photos.map((src, i) => (
+                    <button
+                      type="button"
+                      key={i}
+                      onClick={() =>
+                        setActiveProofViewer({
+                          checkpointName: name,
+                          photos,
+                          index: i,
+                        })
+                      }
+                      aria-label={`Open ${name} proof ${i + 1}`}
+                      className="cursor-pointer overflow-hidden rounded-lg border border-edge/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <img
+                        src={src}
+                        alt={`${name} proof ${i + 1}`}
+                        className="block size-24 rounded-lg object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </details>
+          )
+        })}
+        {activeProofViewer && (
+          <ReferencePhotoViewer
+            photos={activeProofViewer.photos.map((src, i) => ({
+              id: `${activeProofViewer.checkpointName}-${i}`,
+              label: `${activeProofViewer.checkpointName} proof ${i + 1}`,
+              src,
+            }))}
+            index={activeProofViewer.index}
+            onIndexChange={(nextIndex) =>
+              setActiveProofViewer((prev) =>
+                prev ? { ...prev, index: nextIndex } : null,
+              )
+            }
+            onClose={() => setActiveProofViewer(null)}
+            ariaLabel={`${activeProofViewer.checkpointName} proof photos`}
+            getDownloadFilename={(_photo, i) => {
+              const slug = activeProofViewer.checkpointName
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-|-$/g, "")
+              return `${slug}-${i + 1}.jpg`
+            }}
+          />
+        )}
       </div>
+      <Modal
+        open={Boolean(loadingPromptBatch)}
+        onClose={() => {
+          setLoadingPromptBatch(null)
+          setLoadingError(null)
+        }}
+        title={loadingPromptBatch ? `Mark ${loadingPromptBatch.id} as loaded` : "Mark as loaded"}
+        compact
+      >
+        {loadingPromptBatch && (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const parsedCounts: Record<string, number> = {}
+              for (const item of loadingPromptBatch.items) {
+                const raw = (loadingCounts[item.manifestLineId] ?? "").trim()
+                const num = raw === "" ? Number.NaN : Number(raw)
+                if (!Number.isInteger(num) || num < 0) {
+                  setLoadingError(
+                    `Enter a valid whole-number loaded quantity (0 or more) for "${item.name}".`,
+                  )
+                  return
+                }
+                parsedCounts[item.manifestLineId] = num
+              }
+              setLoadingError(null)
+              const res = onMarkLoaded(loadingPromptBatch, parsedCounts)
+              if (res && !res.ok) {
+                setLoadingError(res.error || "Could not mark truck as loaded.")
+                return
+              }
+              setLoadingPromptBatch(null)
+              setLoadingError(null)
+            }}
+          >
+            <p className="text-xs text-muted-foreground">
+              {loadingPromptBatch.vehicleType} ({loadingPromptBatch.plateNumber || "No plate"}) · Enter the actual quantity loaded per cargo line before marking this truck Loaded.
+            </p>
+            {loadingError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                {loadingError}
+              </div>
+            )}
+            <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+              {loadingPromptBatch.items.map((item) => {
+                const manifestLine = manifest.find((m) => m.lineId === item.manifestLineId)
+                const savedCount =
+                  loadingPromptBatch.loadedAt || item.actualQty > 0
+                    ? item.actualQty
+                    : manifestLine?.loadingCounted
+                      ? manifestLine.loadedQty
+                      : 0
+                const raw = (loadingCounts[item.manifestLineId] ?? "").trim()
+                const num = raw === "" ? Number.NaN : Number(raw)
+                const isShort = Number.isInteger(num) && num >= 0 && num < item.plannedQty
+                const isOver = Number.isInteger(num) && num > item.plannedQty
+                return (
+                  <div
+                    key={item.manifestLineId}
+                    className="rounded-lg border border-edge bg-elev/50 p-3 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-foreground">{item.name}</div>
+                        <div className="mt-0.5 text-muted-foreground">
+                          {item.itemCode} · Planned: {item.plannedQty} · Saved: {savedCount}
+                        </div>
+                      </div>
+                      <label className="flex shrink-0 flex-col items-end gap-1">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          Loaded qty
+                        </span>
+                        <Input
+                          type="number"
+                          min={0}
+                          step={1}
+                          aria-label={`Actual loaded quantity for ${item.name}`}
+                          value={loadingCounts[item.manifestLineId] ?? ""}
+                          onChange={(e) =>
+                            setLoadingCounts((prev) => ({
+                              ...prev,
+                              [item.manifestLineId]: e.target.value,
+                            }))
+                          }
+                          className="h-8 w-24 text-right tabular-nums"
+                        />
+                      </label>
+                    </div>
+                    {isShort && (
+                      <p className="mt-2 text-[11px] text-warning">
+                        Short by {item.plannedQty - num} — enter {item.plannedQty} or update the truck plan before marking Loaded.
+                      </p>
+                    )}
+                    {isOver && (
+                      <p className="mt-2 text-[11px] text-danger">
+                        Exceeds this truck&apos;s planned quantity ({item.plannedQty}).
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setLoadingPromptBatch(null)
+                  setLoadingError(null)
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit">Mark as loaded</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+      <Modal
+        open={Boolean(pullOutPromptBatch)}
+        onClose={() => {
+          setPullOutPromptBatch(null)
+          setPullOutError(null)
+          setPullOutPendingSave(false)
+          setPullOutCompressing(false)
+        }}
+        title="Start return"
+        hideHeader
+        compact
+        panelClassName="pb-3"
+      >
+        {pullOutPromptBatch && (
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (pullOutCompressing || pullOutPhotos.length === 0) return
+              if (pullOutPendingSave) {
+                if (onRetryPersistPullOut) {
+                  const retryRes = onRetryPersistPullOut(pullOutPromptBatch)
+                  if (retryRes.status !== "saved") {
+                    setPullOutError(
+                      retryRes.error ||
+                      "Changes are kept in memory, but saving to browser storage failed. Please retry.",
+                    )
+                    return
+                  }
+                }
+                setPullOutPromptBatch(null)
+                setPullOutError(null)
+                setPullOutPendingSave(false)
+                return
+              }
+              setPullOutError(null)
+              const res = onStartReturn(pullOutPromptBatch, {
+                photoUrls: pullOutPhotos.map((photo) => photo.src),
+                notes: pullOutNotes,
+              })
+              if (res && !res.ok) {
+                setPullOutError(
+                  res.error || "Could not confirm Post-Event Pull-Out.",
+                )
+                return
+              }
+              if (res && res.savedToStorage === false) {
+                setPullOutPendingSave(true)
+                setPullOutError(
+                  res.persistenceWarning ||
+                  "Post-Event Pull-Out recorded in memory, but saving to browser storage failed. Click Retry save to persist.",
+                )
+                return
+              }
+              setPullOutPromptBatch(null)
+              setPullOutError(null)
+              setPullOutPendingSave(false)
+            }}
+          >
+            <div className="-mx-5 flex items-start justify-between gap-3 border-b border-line px-5 pb-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-base font-semibold text-foreground">Start return</h2>
+                  <span className="rounded-full border border-line bg-elev px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                    {pullOutPromptBatch.id}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Recording on behalf of Ground Crew · Photo required
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setPullOutPromptBatch(null)
+                  setPullOutError(null)
+                  setPullOutPendingSave(false)
+                  setPullOutCompressing(false)
+                }}
+                className="grid size-8 shrink-0 place-items-center rounded-full border border-line bg-elev/60 text-muted-foreground hover:bg-elev hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {pullOutError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              >
+                {pullOutError}
+              </div>
+            )}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-foreground">Post-Event Pull-Out Photos</span>
+                {pullOutPhotos.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-8 px-3 text-xs"
+                    disabled={pullOutCompressing || pullOutPendingSave}
+                    onClick={() => {
+                      replacePullOutPhotos.current = false
+                      pullOutFileInputRef.current?.click()
+                    }}
+                  >
+                    {pullOutCompressing ? "Compressing photos…" : "Add photos"}
+                  </Button>
+                )}
+              </div>
+              <input
+                ref={pullOutFileInputRef}
+                type="file"
+                accept="image/*"
+                aria-label="Post-Event Pull-Out Photos"
+                multiple
+                disabled={pullOutCompressing || pullOutPendingSave}
+                className="sr-only"
+                onChange={async (e) => {
+                  const input = e.currentTarget
+                  const files = Array.from(input.files ?? [])
+                  const replace = replacePullOutPhotos.current
+                  replacePullOutPhotos.current = false
+                  if (files.length === 0) return
+                  setPullOutCompressing(true)
+                  setPullOutError(null)
+                  try {
+                    const compressed = await Promise.all(
+                      files.map(async (file) => ({
+                        src: await compressImageToDataUrl(file),
+                        name: file.name,
+                        typeLabel: (file.type.split("/")[1] || "Image").toUpperCase(),
+                      })),
+                    )
+                    setPullOutPhotos((photos) => replace ? compressed : [...photos, ...compressed])
+                  } catch {
+                    setPullOutError(
+                      "Could not compress the selected image. Choose another photo.",
+                    )
+                  } finally {
+                    input.value = ""
+                    setPullOutCompressing(false)
+                  }
+                }}
+              />
+              {pullOutPhotos.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-line bg-elev/30 p-3.5">
+                  <span className="text-xs text-muted-foreground">
+                    {pullOutCompressing ? "Compressing photos…" : "Select at least one photo."}
+                  </span>
+                  <Button type="button" variant="outline" className="h-8 px-3 text-xs"
+                    disabled={pullOutCompressing || pullOutPendingSave}
+                    onClick={() => {
+                      replacePullOutPhotos.current = false
+                      pullOutFileInputRef.current?.click()
+                    }}
+                  >
+                    Choose photos
+                  </Button>
+                </div>
+              ) : pullOutPhotos.map((photo, index) => (
+                <CheckpointPhotoCard
+                  key={`${photo.name}-${index}`}
+                  {...photo}
+                  disabled={pullOutCompressing || pullOutPendingSave}
+                  onReplace={index === 0 ? () => {
+                    replacePullOutPhotos.current = true
+                    pullOutFileInputRef.current?.click()
+                  } : undefined}
+                  replaceLabel={pullOutPhotos.length > 1 ? "Replace all" : "Replace"}
+                  onRemove={() => setPullOutPhotos((photos) => photos.filter((_, i) => i !== index))}
+                />
+              ))}
+            </div>
+            <label className="block space-y-2">
+              <div className="flex items-center justify-between gap-2 text-sm font-semibold text-foreground">
+                <span>Notes</span>
+                <span className="text-xs font-normal text-muted-foreground">Optional</span>
+              </div>
+              <textarea
+                rows={3}
+                value={pullOutNotes}
+                disabled={pullOutPendingSave}
+                onChange={(e) => setPullOutNotes(e.target.value)}
+                placeholder="Pull-out confirmation note…"
+                className="w-full resize-y rounded-xl border border-line bg-elev/40 px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              />
+            </label>
+            <div className="-mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setPullOutPromptBatch(null)
+                  setPullOutError(null)
+                  setPullOutPendingSave(false)
+                  setPullOutCompressing(false)
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={pullOutCompressing || pullOutPhotos.length === 0}
+              >
+                {pullOutError || pullOutPendingSave
+                  ? "Retry save"
+                  : "Confirm pull-out"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+      <Modal
+        open={Boolean(deliveryPrompt)}
+        onClose={() => {
+          setDeliveryPrompt(null)
+          setDeliveryError(null)
+          setDeliveryPendingSave(false)
+          setDeliveryCompressing(false)
+          setDeliveryFileMeta(null)
+        }}
+        title={deliveryPrompt ? `Record ${deliveryPrompt.checkpoint}` : "Record Arrival"}
+        hideHeader
+        compact
+        panelClassName="pb-3"
+      >
+        {deliveryPrompt && (
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (deliveryCompressing || !deliveryPhotoUrl.trim()) return
+              if (deliveryPendingSave) {
+                if (onRetryPersistArrival) {
+                  const retryRes = onRetryPersistArrival(
+                    deliveryPrompt.batch,
+                    deliveryPrompt.checkpoint,
+                  )
+                  if (retryRes.status !== "saved") {
+                    setDeliveryError(
+                      retryRes.error ||
+                      "Changes are kept in memory, but saving to browser storage failed. Please retry.",
+                    )
+                    return
+                  }
+                }
+                setDeliveryPrompt(null)
+                setDeliveryError(null)
+                setDeliveryPendingSave(false)
+                setDeliveryFileMeta(null)
+                return
+              }
+              setDeliveryError(null)
+              if (onRecordArrival) {
+                const res = onRecordArrival(
+                  deliveryPrompt.batch,
+                  deliveryPrompt.checkpoint,
+                  {
+                    photoUrl: deliveryPhotoUrl,
+                    notes: deliveryNotes,
+                  },
+                )
+                if (res && !res.ok) {
+                  setDeliveryError(
+                    res.error || `Could not record ${deliveryPrompt.checkpoint}.`,
+                  )
+                  return
+                }
+                if (res && res.savedToStorage === false) {
+                  setDeliveryPendingSave(true)
+                  setDeliveryError(
+                    res.persistenceWarning ||
+                    "Checkpoint recorded in memory, but saving to browser storage failed. Click Retry save to persist.",
+                  )
+                  return
+                }
+              } else if (deliveryPrompt.checkpoint === "Venue Arrival") {
+                onMarkDelivered(deliveryPrompt.batch, {
+                  photoUrl: deliveryPhotoUrl,
+                  notes: deliveryNotes,
+                })
+              }
+              setDeliveryPrompt(null)
+              setDeliveryError(null)
+              setDeliveryPendingSave(false)
+              setDeliveryFileMeta(null)
+            }}
+          >
+            <div className="-mx-5 flex items-start justify-between gap-3 border-b border-line px-5 pb-4">
+              <div className="min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                  <h2 className="text-base font-semibold text-foreground">
+                    Record {deliveryPrompt.checkpoint}
+                  </h2>
+                  <span className="inline-flex items-center rounded-full border border-line bg-elev px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                    {deliveryPrompt.batch.id}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Recording on behalf of Ground Crew · Photo required
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeliveryPrompt(null)
+                  setDeliveryError(null)
+                  setDeliveryPendingSave(false)
+                  setDeliveryCompressing(false)
+                  setDeliveryFileMeta(null)
+                }}
+                aria-label="Close"
+                className="grid size-8 shrink-0 place-items-center rounded-full border border-line bg-elev/60 text-muted-foreground hover:bg-elev hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {deliveryError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              >
+                {deliveryError}
+              </div>
+            )}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-foreground">
+                  {deliveryPrompt.checkpoint} Photo
+                </span>
+              </div>
+              <input
+                ref={deliveryFileInputRef}
+                type="file"
+                accept="image/*"
+                aria-label={`${deliveryPrompt.checkpoint} Photo`}
+                disabled={deliveryCompressing || deliveryPendingSave}
+                className="sr-only"
+                onChange={async (e) => {
+                  const input = e.currentTarget
+                  const file = input.files?.[0]
+                  if (!file) {
+                    return
+                  }
+                  const ext = file.name.split(".").pop()
+                  const typeLabel = (
+                    file.type.split("/")[1] ||
+                    ext ||
+                    "IMAGE"
+                  ).toUpperCase()
+                  setDeliveryCompressing(true)
+                  setDeliveryError(null)
+                  try {
+                    const compressed = await compressImageToDataUrl(file)
+                    setDeliveryPhotoUrl(compressed)
+                    setDeliveryFileMeta({
+                      name: file.name,
+                      typeLabel,
+                    })
+                  } catch {
+                    setDeliveryPhotoUrl("")
+                    setDeliveryFileMeta(null)
+                    input.value = ""
+                    setDeliveryError(
+                      "Could not compress the selected image. Choose another photo.",
+                    )
+                  } finally {
+                    setDeliveryCompressing(false)
+                  }
+                }}
+              />
+              {deliveryPhotoUrl ? (
+                <CheckpointPhotoCard
+                  src={deliveryPhotoUrl}
+                  name={deliveryFileMeta?.name || `${deliveryPrompt.checkpoint} photo`}
+                  typeLabel={deliveryFileMeta?.typeLabel || "IMAGE"}
+                  disabled={deliveryCompressing || deliveryPendingSave}
+                  onReplace={() => deliveryFileInputRef.current?.click()}
+                  onRemove={() => {
+                    setDeliveryPhotoUrl("")
+                    setDeliveryFileMeta(null)
+                    if (deliveryFileInputRef.current) deliveryFileInputRef.current.value = ""
+                  }}
+                />
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-line bg-elev/30 p-3.5">
+                  <span className="text-xs text-muted-foreground">
+                    {deliveryCompressing
+                      ? "Compressing photo…"
+                      : "Select a photo to upload."}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={deliveryCompressing || deliveryPendingSave}
+                    onClick={() => deliveryFileInputRef.current?.click()}
+                    className="h-8 px-3 text-xs"
+                  >
+                    Choose photo
+                  </Button>
+                </div>
+              )}
+            </div>
+            <label className="block space-y-2">
+              <div className="flex items-center justify-between gap-2 text-sm font-semibold text-foreground">
+                <span>Notes</span>
+                <span className="text-xs font-normal text-muted-foreground">Optional</span>
+              </div>
+              <textarea
+                rows={3}
+                value={deliveryNotes}
+                disabled={deliveryPendingSave}
+                onChange={(e) => setDeliveryNotes(e.target.value)}
+                placeholder="Backup confirmation note…"
+                className="w-full resize-y rounded-xl border border-line bg-elev/40 px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              />
+            </label>
+            <div className="-mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setDeliveryPrompt(null)
+                  setDeliveryError(null)
+                  setDeliveryPendingSave(false)
+                  setDeliveryCompressing(false)
+                  setDeliveryFileMeta(null)
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={deliveryCompressing || !deliveryPhotoUrl.trim()}
+              >
+                {deliveryError || deliveryPendingSave
+                  ? "Retry save"
+                  : "Confirm arrival"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
       <Modal
         open={Boolean(editingBatch)}
         onClose={closeEditModal}
-        title={editingBatch ? `Edit batch ${editingBatch.id}` : "Edit batch"}
+        title="Edit Batch Details"
+        hideHeader
         compact
+        panelClassName="pb-3"
       >
         {editingBatch && (
           <form
@@ -952,6 +1910,24 @@ export default function DispatchWorkspace({
               submitBatchEdit()
             }}
           >
+            <div className="-mx-5 flex items-center justify-between gap-3 border-b border-line px-5 pb-4">
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <h2 className="text-base font-semibold text-foreground">
+                  Edit Batch Details
+                </h2>
+                <span className="inline-flex items-center rounded-full border border-line bg-elev px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                  {editingBatch.id}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                aria-label="Close"
+                className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-elev hover:text-foreground"
+              >
+                <X size={16} />
+              </button>
+            </div>
             {editError && (
               <div
                 role="alert"
@@ -962,25 +1938,46 @@ export default function DispatchWorkspace({
                   : editError}
               </div>
             )}
-            <Field label="Vehicle Type">
-              <Input value={editVehicle} onChange={(e) => setEditVehicle(e.target.value)} required />
-            </Field>
-            <Field label="Plate Number">
-              <Input value={editPlate} onChange={(e) => setEditPlate(e.target.value)} required />
-            </Field>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Vehicle Type">
+                <div className="relative">
+                  <Truck
+                    size={15}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    className="pl-9"
+                    value={editVehicle}
+                    onChange={(e) => setEditVehicle(e.target.value)}
+                    required
+                  />
+                </div>
+              </Field>
+              <Field label="Plate Number">
+                <Input
+                  value={editPlate}
+                  onChange={(e) => setEditPlate(e.target.value)}
+                  required
+                />
+              </Field>
+            </div>
             <Field label="Driver Name">
-              <Input value={editDriver} onChange={(e) => setEditDriver(e.target.value)} placeholder="Unassigned" />
+              <div className="relative">
+                <UserRound
+                  size={15}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  className="pl-9"
+                  value={editDriver}
+                  onChange={(e) => setEditDriver(e.target.value)}
+                  placeholder="Unassigned"
+                />
+              </div>
             </Field>
-            <Field label="Field Lead Handoff Notes">
-              <textarea
-                className={textareaCls}
-                rows={3}
-                value={editHandoff}
-                onChange={(e) => setEditHandoff(e.target.value)}
-                placeholder="Document handoff remarks, packing order, or fragile handling notes…"
-              />
-            </Field>
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-line px-5 pt-3">
               <Button type="button" variant="outline" onClick={closeEditModal}>Cancel</Button>
               {editPendingSave && (
                 <Button

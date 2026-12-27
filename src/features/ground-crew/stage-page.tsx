@@ -12,6 +12,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { ProofUpload } from "./proof-upload"
+import { getCheckpointPhotos, ReferencePhotoViewer } from "./reference-photos"
 import { ReportedItems, type CrewReport } from "./reported-items"
 import {
   onsiteStages,
@@ -75,6 +76,11 @@ export function StagePage({
   }))
   const [checks, setChecks] = useState<string[] | null>(null)
   const [proofFiles, setProof] = useState<File[]>([])
+  const [proofViewer, setProofViewer] = useState<{
+    label: string
+    photos: string[]
+    index: number
+  } | null>(null)
   const [capturing, setCapturing] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
   const saveLock = useRef(false)
@@ -92,8 +98,7 @@ export function StagePage({
   }
   const saved =
     stage === "arrival" ? order.venueArrival : order.postEventPullOut
-  const savedPhotos =
-    saved?.photoUrls ?? (saved?.photoUrl ? [saved.photoUrl] : [])
+  const savedPhotos = getCheckpointPhotos(saved)
   const steps = onsiteStages
 
   const proofStage: "arrival" | "pullout" =
@@ -118,7 +123,11 @@ export function StagePage({
       return list.includes(item) ? list.filter(x => x !== item) : [...list, item]
     })
   }
-  async function submitReport(reports: CrewReport[], photos: File[]) {
+  async function submitReport(
+    reports: CrewReport[],
+    photos: File[],
+    batchId?: string,
+  ) {
     const r = reports[reports.length - 1]
     const line = entry.items.find((i) => i.label === r.item)
     if (!line || finished || lockReasons[stage]) return false
@@ -130,6 +139,7 @@ export function StagePage({
         eventId: event.id,
         reportType: r.type === "Damaged" ? "Damage" : "Missing",
         checkpoint: stage === "arrival" ? "Venue Arrival" : "Event Hours",
+        batchId: batchId || undefined,
         itemCode: line.code,
         itemName: line.name,
         quantity: Number(r.quantity),
@@ -181,7 +191,13 @@ export function StagePage({
           checked.length === items.length &&
           !notifyGroundCrewResult(
             notify,
-            submitFinalLoadingChecklist(actor, event.id, "", { location }),
+            submitFinalLoadingChecklist(
+              actor,
+              event.id,
+              "",
+              { location },
+              activeOutboundBatches.length > 0 ? effectiveBatchId : undefined,
+            ),
             "",
           )
         )
@@ -193,14 +209,24 @@ export function StagePage({
           location,
           notes: "",
         }
+        const batchIdForStage =
+          activeOutboundBatches.length > 0
+            ? stage === "arrival"
+              ? effectiveArrivalBatchId
+              : effectivePulloutBatchId
+            : undefined
         const result =
           stage === "arrival"
             ? submitArrivalCheckpoint(actor, {
               eventId: event.id,
+              batchId: batchIdForStage || undefined,
               checkpoint: "Venue Arrival",
               ...evidence,
             })
-            : confirmPostEventPullOut(actor, event.id, evidence)
+            : confirmPostEventPullOut(actor, event.id, {
+              ...evidence,
+              batchId: batchIdForStage || undefined,
+            })
         if (!notifyGroundCrewResult(notify, result, "")) return
       }
       setJustSaved(true)
@@ -223,16 +249,95 @@ export function StagePage({
       saveLock.current = false
     }
   }
+  const [selectedBatchId, setSelectedBatchId] = useState("")
+  const activeOutboundBatches = (order.dispatchBatches ?? []).filter(
+    (b) =>
+      b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled",
+  )
+  const pendingOutboundBatches = activeOutboundBatches.filter(
+    (b) => !b.departedAt && (b.stage === "Planned" || b.stage === "Loaded"),
+  )
+  const departedOutboundBatches = activeOutboundBatches.filter(
+    (b) => Boolean(b.departedAt) || (b.stage !== "Planned" && b.stage !== "Loaded"),
+  )
+  const effectiveBatchId = pendingOutboundBatches.some(
+    (b) => b.id === selectedBatchId,
+  )
+    ? selectedBatchId
+    : (pendingOutboundBatches[0]?.id ?? "")
+  const pendingArrivalBatches = activeOutboundBatches.filter(
+    (b) =>
+      (Boolean(b.departedAt) ||
+        b.stage === "Outbound in transit" ||
+        b.stage === "In Transit") &&
+      !b.venueArrival &&
+      b.stage !== "Delivered",
+  )
+  const arrivedBatches = activeOutboundBatches.filter(
+    (b) => Boolean(b.venueArrival) || b.stage === "Delivered",
+  )
+  const effectiveArrivalBatchId = pendingArrivalBatches.some(
+    (b) => b.id === selectedBatchId,
+  )
+    ? selectedBatchId
+    : (pendingArrivalBatches[0]?.id ?? "")
+  const pendingPulloutBatches = activeOutboundBatches.filter(
+    (b) =>
+      (Boolean(b.venueArrival) || b.stage === "Delivered") &&
+      !b.postEventPullOut &&
+      !b.returnStartedAt &&
+      b.stage !== "Return loading" &&
+      b.stage !== "Return in transit" &&
+      b.stage !== "Returned",
+  )
+  const pulledOutBatches = activeOutboundBatches.filter(
+    (b) =>
+      Boolean(b.postEventPullOut) ||
+      Boolean(b.returnStartedAt) ||
+      b.stage === "Return loading" ||
+      b.stage === "Return in transit" ||
+      b.stage === "Returned",
+  )
+  const effectivePulloutBatchId = pendingPulloutBatches.some(
+    (b) => b.id === selectedBatchId,
+  )
+    ? selectedBatchId
+    : (pendingPulloutBatches[0]?.id ?? "")
+
   function confirmDispatch() {
     if (!isEventLead || !finished || dispatchLock.current) return
     dispatchLock.current = true
-    const truck = order.dispatchBatches?.find(
-      (b) =>
-        b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled",
-    )
+    if (activeOutboundBatches.length > 0) {
+      const truck = pendingOutboundBatches.find((b) => b.id === effectiveBatchId)
+      if (!truck) {
+        dispatchLock.current = false
+        notify("Select a truck that has not departed yet.")
+        return
+      }
+      const result = confirmOutboundDeparture(actor, event.id, {
+        batchId: truck.id,
+        vehiclePlate: truck.plateNumber || "Not recorded",
+        driverName: truck.driverName || "Not recorded",
+        notes: "",
+      })
+      dispatchLock.current = false
+      if (
+        notifyGroundCrewResult(
+          notify,
+          result,
+          result.ok && result.alreadyConfirmed
+            ? `${truck.id} departure was already confirmed.`
+            : `${truck.id} departure confirmed.`,
+        ) &&
+        pendingOutboundBatches.length === 1
+      ) {
+        onStageChange("arrival")
+      }
+      return
+    }
     const result = confirmOutboundDeparture(actor, event.id, {
-      vehiclePlate: truck?.plateNumber || "Not recorded",
-      driverName: truck?.driverName || "Not recorded",
+      vehiclePlate: "Not recorded",
+      driverName: "Not recorded",
       notes: "",
     })
     if (!notifyGroundCrewResult(notify, result, "Truck departure confirmed."))
@@ -392,20 +497,80 @@ export function StagePage({
               )}
               {record && <SavedRecordNotice record={record} />}
               {stage === "loading" &&
+                activeOutboundBatches.length > 0 &&
+                departedOutboundBatches.length > 0 && (
+                  <div className="notice" role="status">
+                    <CheckCircle2 size={17} aria-hidden="true" />
+                    <div>
+                      <b>
+                        {departedOutboundBatches.length} of{" "}
+                        {activeOutboundBatches.length}{" "}
+                        {activeOutboundBatches.length === 1
+                          ? "truck"
+                          : "trucks"}{" "}
+                        dispatched
+                      </b>
+                      <p>
+                        {departedOutboundBatches
+                          .map((b) =>
+                            b.departedAt
+                              ? `${b.id} (${b.plateNumber}) · ${formatSavedAt(new Date(b.departedAt))}`
+                              : `${b.id} (${b.plateNumber})`,
+                          )
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              {stage === "loading" &&
                 isEventLead &&
                 record?.completed &&
-                !state.dispatchConfirmedAt && (
+                (activeOutboundBatches.length > 0
+                  ? pendingOutboundBatches.length > 0
+                  : !state.dispatchConfirmedAt) && (
                   <section
                     className="notice dispatch-confirmation"
                     aria-label="Truck dispatch confirmation"
                   >
                     <CircleHelp size={17} aria-hidden="true" />
                     <div>
-                      <b>Truck ready to dispatch</b>
-                      <p>Confirm the truck has left to unlock Venue Arrival.</p>
+                      <b>
+                        {activeOutboundBatches.length > 0
+                          ? "Select truck ready to dispatch"
+                          : "Truck ready to dispatch"}
+                      </b>
+                      <p>
+                        {activeOutboundBatches.length > 0
+                          ? "Choose the truck that is leaving to record its departure and unlock Venue Arrival."
+                          : "Confirm the truck has left to unlock Venue Arrival."}
+                      </p>
+                      {activeOutboundBatches.length > 0 && (
+                        <label className="mt-2 block text-xs font-medium">
+                          <span className="sr-only">Select truck leaving</span>
+                          <select
+                            aria-label="Select truck leaving"
+                            value={effectiveBatchId}
+                            onChange={(e) => setSelectedBatchId(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
+                          >
+                            {pendingOutboundBatches.map((b) => {
+                              const units = b.items.reduce(
+                                (sum, item) => sum + item.plannedQty,
+                                0,
+                              )
+                              return (
+                                <option key={b.id} value={b.id}>
+                                  {b.id} · {b.vehicleType} ({b.plateNumber}) —{" "}
+                                  {units} {units === 1 ? "unit" : "units"}
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </label>
+                      )}
                       <button
                         type="button"
-                        className="primary-button"
+                        className="primary-button mt-2"
                         onClick={confirmDispatch}
                       >
                         Confirm truck dispatch{" "}
@@ -414,15 +579,17 @@ export function StagePage({
                     </div>
                   </section>
                 )}
-              {stage === "loading" && state.dispatchConfirmedAt && (
-                <div className="notice" role="status">
-                  <CheckCircle2 size={17} aria-hidden="true" />
-                  <div>
-                    <b>Truck departure confirmed</b>
-                    <p>{formatSavedAt(state.dispatchConfirmedAt)}</p>
+              {stage === "loading" &&
+                activeOutboundBatches.length === 0 &&
+                state.dispatchConfirmedAt && (
+                  <div className="notice" role="status">
+                    <CheckCircle2 size={17} aria-hidden="true" />
+                    <div>
+                      <b>Truck departure confirmed</b>
+                      <p>{formatSavedAt(state.dispatchConfirmedAt)}</p>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
             </section>
           )}
           {stage !== "loading" && (
@@ -447,6 +614,98 @@ export function StagePage({
                     ? "Check each asset and add 1 to 5 proof images."
                     : "Report issues below. Your Event Lead confirms this step."}
                 </p>
+                {activeOutboundBatches.length > 0 && isEventLead && (
+                  <div className="mb-3 space-y-2">
+                    {stage === "arrival" && arrivedBatches.length > 0 && (
+                      <div className="notice" role="status">
+                        <CheckCircle2 size={17} aria-hidden="true" />
+                        <div>
+                          <b>
+                            {arrivedBatches.length} of{" "}
+                            {activeOutboundBatches.length}{" "}
+                            {activeOutboundBatches.length === 1
+                              ? "truck"
+                              : "trucks"}{" "}
+                            arrived at venue
+                          </b>
+                          <p>
+                            {arrivedBatches
+                              .map((b) =>
+                                b.venueArrival
+                                  ? `${b.id} (${b.plateNumber}) · ${b.venueArrival.submittedByName}`
+                                  : `${b.id} (${b.plateNumber})`,
+                              )
+                              .join(" · ")}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    {stage === "pullout" && pulledOutBatches.length > 0 && (
+                      <div className="notice" role="status">
+                        <CheckCircle2 size={17} aria-hidden="true" />
+                        <div>
+                          <b>
+                            {pulledOutBatches.length} of{" "}
+                            {activeOutboundBatches.length}{" "}
+                            {activeOutboundBatches.length === 1
+                              ? "truck"
+                              : "trucks"}{" "}
+                            started return pull-out
+                          </b>
+                          <p>
+                            {pulledOutBatches
+                              .map((b) =>
+                                b.postEventPullOut
+                                  ? `${b.id} (${b.plateNumber}) · ${b.postEventPullOut.confirmedByName}`
+                                  : `${b.id} (${b.plateNumber})`,
+                              )
+                              .join(" · ")}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    {((stage === "arrival" && pendingArrivalBatches.length > 0) ||
+                      (stage === "pullout" && pendingPulloutBatches.length > 0)) && (
+                      <label className="block text-xs font-medium">
+                        <span>
+                          {stage === "arrival"
+                            ? "Select truck arriving at venue"
+                            : "Select truck for return pull-out"}
+                        </span>
+                        <select
+                          aria-label={
+                            stage === "arrival"
+                              ? "Select truck arriving at venue"
+                              : "Select truck for return pull-out"
+                          }
+                          value={
+                            stage === "arrival"
+                              ? effectiveArrivalBatchId
+                              : effectivePulloutBatchId
+                          }
+                          onChange={(e) => setSelectedBatchId(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
+                        >
+                          {(stage === "arrival"
+                            ? pendingArrivalBatches
+                            : pendingPulloutBatches
+                          ).map((b) => {
+                            const units = b.items.reduce(
+                              (sum, item) => sum + (item.actualQty || item.plannedQty),
+                              0,
+                            )
+                            return (
+                              <option key={b.id} value={b.id}>
+                                {b.id} · {b.vehicleType} ({b.plateNumber}) —{" "}
+                                {units} {units === 1 ? "unit" : "units"}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
                 {items.map((item) => (
                   <ChecklistRow
                     key={item}
@@ -464,6 +723,17 @@ export function StagePage({
                     }
                     allReports={state.reports}
                     setReports={submitReport}
+                    trucks={
+                      stage === "arrival"
+                        ? activeOutboundBatches.map((b) => ({
+                            id: b.id,
+                            label: `${b.id} · ${b.returnVehicleType ?? b.vehicleType}${b.plateNumber ? ` (${b.plateNumber})` : ""}`,
+                          }))
+                        : []
+                    }
+                    defaultTruckId={
+                      stage === "arrival" ? effectiveArrivalBatchId : ""
+                    }
                     readOnly={finished || capturing || !!lockReasons[stage]}
                     canCheck={isEventLead}
                     onToggle={() => toggleCheck(item)}
@@ -472,12 +742,25 @@ export function StagePage({
                 {finished ? (
                   <div className="flex gap-2 flex-wrap">
                     {savedPhotos.map((src, i) => (
-                      <img
-                        className="size-20 rounded-lg object-cover"
+                      <button
+                        type="button"
                         key={i}
-                        src={src}
-                        alt={"Submitted proof " + (i + 1)}
-                      />
+                        onClick={() =>
+                          setProofViewer({
+                            label: `${stageNames[stage]} proof`,
+                            photos: savedPhotos,
+                            index: i,
+                          })
+                        }
+                        aria-label={`Open ${stageNames[stage]} proof ${i + 1}`}
+                        className="cursor-pointer overflow-hidden rounded-lg border border-edge/60 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <img
+                          className="block size-20 rounded-lg object-cover"
+                          src={src}
+                          alt={"Submitted proof " + (i + 1)}
+                        />
+                      </button>
                     ))}
                   </div>
                 ) : (
@@ -542,6 +825,23 @@ export function StagePage({
                   </div>
                 )}
                 {record && <SavedRecordNotice record={record} />}
+                {proofViewer && (
+                  <ReferencePhotoViewer
+                    photos={proofViewer.photos.map((src, i) => ({
+                      id: `${proofViewer.label}-${i}`,
+                      label: `${proofViewer.label} ${i + 1}`,
+                      src,
+                    }))}
+                    index={proofViewer.index}
+                    onIndexChange={(nextIndex) =>
+                      setProofViewer((prev) =>
+                        prev ? { ...prev, index: nextIndex } : null,
+                      )
+                    }
+                    onClose={() => setProofViewer(null)}
+                    ariaLabel={`${proofViewer.label}s`}
+                  />
+                )}
               </section>
             </>
           )}
@@ -665,6 +965,8 @@ function ChecklistRow({
   reportItem,
   allReports,
   setReports,
+  trucks,
+  defaultTruckId,
   onToggle,
   canCheck,
   readOnly = false,
@@ -677,7 +979,13 @@ function ChecklistRow({
   reportItem: { name: string; quantity: number }
   allReports: CrewReport[]
   canCheck: boolean
-  setReports: (reports: CrewReport[], photos: File[]) => Promise<boolean>
+  setReports: (
+    reports: CrewReport[],
+    photos: File[],
+    batchId?: string,
+  ) => Promise<boolean>
+  trucks?: { id: string; label: string }[]
+  defaultTruckId?: string
   onToggle: () => void
   readOnly?: boolean
 }) {
@@ -704,6 +1012,8 @@ function ChecklistRow({
             item={reportItem}
             reports={allReports}
             setReports={setReports}
+            trucks={trucks}
+            defaultTruckId={defaultTruckId}
             disabled={readOnly}
           />
           <span

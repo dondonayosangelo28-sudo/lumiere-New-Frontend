@@ -1,5 +1,6 @@
 import {
   getEventManifestLines,
+  getEventOutboundDepartureState,
   getPostEventPullOutReadiness,
   type OperationsStoreState,
   type WorkerContributionLog,
@@ -137,6 +138,7 @@ function checkpoints(state: OperationsStoreState, scope: EventScopeInfo) {
       location: postEventPullOut.location ?? { status: "not-shared" },
       completed: true,
     }
+  const departureState = getEventOutboundDepartureState(order)
   const stages: StageState = {
     records,
     checked: {
@@ -148,9 +150,10 @@ function checkpoints(state: OperationsStoreState, scope: EventScopeInfo) {
     },
     proof: { arrival: [], pullout: [] },
     reports,
-    dispatchConfirmedAt: outboundDeparture
-      ? new Date(outboundDeparture.confirmedAt)
-      : null,
+    dispatchConfirmedAt:
+      departureState.allDeparted && departureState.departedAt
+        ? new Date(departureState.departedAt)
+        : null,
   }
   const locks: Record<Stage, string | null> = {
     loading:
@@ -160,7 +163,9 @@ function checkpoints(state: OperationsStoreState, scope: EventScopeInfo) {
     arrival:
       scope.stageStatus.departedWarehouse || venueArrival
         ? null
-        : "Opens after truck dispatch",
+        : departureState.partiallyDeparted
+          ? `Opens after all trucks dispatch (${departureState.progressLabel})`
+          : "Opens after truck dispatch",
     pullout: postEventPullOut
       ? null
       : !venueArrival

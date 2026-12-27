@@ -563,6 +563,7 @@ export type ArrivalConfirmation = CheckpointEvidence & {
   submittedAt: string
   status?: "Saved" | "Submitted"
   updatedAt?: string
+  recordedOnBehalfOf?: "Ground Crew"
 }
 
 export type ReturnChecklistSubmission = {
@@ -905,10 +906,31 @@ export type DispatchBatchRecord = {
   createdByEmail: string
   updatedAt: string
   departedAt?: string
+  departedByEmail?: string
+  departedByName?: string
+  loadedAt?: string
+  loadedByEmail?: string
+  loadedByName?: string
   stockTransferredAt?: string
   deliveredAt?: string
+  deliveredByEmail?: string
+  deliveredByName?: string
+  venueArrival?: ArrivalConfirmation
+  postEventPullOut?: CheckpointEvidence & {
+    confirmedByEmail: string
+    confirmedByName: string
+    confirmedAt: string
+    notes: string
+    photoUrl?: string
+    recordedOnBehalfOf?: "Ground Crew"
+  }
+  warehouseArrival?: ArrivalConfirmation
   returnStartedAt?: string
+  returnStartedByEmail?: string
+  returnStartedByName?: string
   returnDepartedAt?: string
+  returnDepartedByEmail?: string
+  returnDepartedByName?: string
   returnedAt?: string
   returnVehicleType?: string
   returnPlateNumber?: string

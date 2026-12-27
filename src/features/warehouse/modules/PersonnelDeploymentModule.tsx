@@ -65,12 +65,14 @@ import {
   revalidateRestoredCrewPlanDraft,
   saveCrewPlanDraft,
 } from "./crewPlanDraftStorage"
+import OnsiteLeaveOverlapAlert from "./OnsiteLeaveOverlapAlert"
 import {
   buildAutoAssignPreview,
   extractManilaDateKey,
   formatManilaDateTile,
   formatManilaMonthDay,
   formatManilaShortDate,
+  getConfirmedOnsiteLeaveOverlaps,
   getCrewBookingsForRange,
   getEventPlanningStatus,
   getJobHoursAndCrew,
@@ -563,6 +565,10 @@ export default function PersonnelDeploymentModule({
   const guestStaffing = useMemo(
     () => getOnsiteGuestRange(order?.pax ?? 0),
     [order?.pax],
+  )
+  const onsiteLeaveOverlaps = useMemo(
+    () => getConfirmedOnsiteLeaveOverlaps(state, order, availableCrew),
+    [availableCrew, order, state],
   )
 
   const currentPlanSignature = useMemo(() => {
@@ -1777,6 +1783,8 @@ export default function PersonnelDeploymentModule({
                   </div>
                 )}
               </Card>
+
+              <OnsiteLeaveOverlapAlert overlaps={onsiteLeaveOverlaps} />
 
               {/* Unconfirmed Draft / Revalidation Banner */}
               {(draftReviewIssues.length > 0 ||
