@@ -36,6 +36,7 @@ import { hasFernbrookSampleRoute } from "./fernbrook-sample-route"
 import { isVenueLocation, type VenueLocation } from "../../../operations/venue-location"
 import {
   getEventOutboundDepartureState,
+  getPostEventPullOutReadiness,
   isBatchOutboundInTransit,
   isBatchReturnInTransit,
   isBatchReturnPhase,
@@ -278,6 +279,7 @@ function RecordedCheckpoints({ checkpoints }: { checkpoints: Checkpoint[] }) {
   return (
     <ol className="dispatch-track" aria-label="Recorded checkpoints">
       {checkpoints.map((point) => {
+        const recordedBy = point.recordedBy?.trim().replace(/^(?:Demo )?Warehouse Operations Manager$/i, "")
         const displayLabel =
           point.status === "next" && point.name === "Loaded"
             ? "Next: Load truck"
@@ -291,7 +293,7 @@ function RecordedCheckpoints({ checkpoints }: { checkpoints: Checkpoint[] }) {
             <span className="dispatch-track-dot" aria-hidden="true">{point.done && <Check size={10} />}</span>
             <span>
               {displayLabel}
-              {point.recordedBy ? ` · ${point.recordedBy}` : ""}
+              {recordedBy ? ` · ${recordedBy}` : ""}
               <span className="sr-only">, {point.done ? "recorded" : "pending"}</span>
             </span>
             {point.time && <time dateTime={point.time}>{fmtStamp(point.time)}</time>}
@@ -323,7 +325,7 @@ function RouteMapCard({ direction, order }: { direction: DispatchBatchDirection;
         {pin || hasSampleRoute ? (
           <RouteMapBoundary>
             <Suspense fallback={<p className="dispatch-route-message" role="status">Loading map…</p>}>
-              <DispatchRouteMap direction={direction} venuePin={pin ? { ...pin, label: order.venue } : undefined} />
+              <DispatchRouteMap eventKey={order.eventId} direction={direction} venuePin={pin ? { ...pin, label: order.venue } : undefined} />
             </Suspense>
           </RouteMapBoundary>
         ) : <p className="dispatch-route-message">No venue pin has been saved for this event.</p>}
@@ -453,10 +455,8 @@ function formatDetailedTripAddress(venue?: string, venueLocation?: VenueLocation
   if (!rawVenue && !fallbackAddr && !fallbackName) return "Venue pending"
 
   const dashMatch = rawVenue.match(/^(.+?)\s+[—–]\s+(.+)$/)
-  const left = dashMatch ? dashMatch[1].trim() : fallbackName
   const right = dashMatch ? dashMatch[2].trim() : (fallbackAddr || rawVenue)
 
-  const leftParts = left.split(",").map((s) => s.trim()).filter(Boolean)
   const rightParts = right.split(",").map((s) => s.trim()).filter(Boolean)
 
   const isMacroNoise = (part: string) =>
@@ -465,54 +465,19 @@ function formatDetailedTripAddress(venue?: string, venueLocation?: VenueLocation
     /^(metro manila|ncr|national capital region)$/i.test(part) ||
     /\b(district|province|region)\b$/i.test(part)
 
-  const isBlockOrZone = (part: string) =>
-    /\b(block|blk|lot|zone|phase|purok)\b/i.test(part)
-
-  const filteredRight = rightParts.filter((p) => !isMacroNoise(p))
-  const primary = leftParts[0] || filteredRight.find((p) => !isBlockOrZone(p)) || rawVenue
-  const nonBlockRight = filteredRight.filter((p) => !isBlockOrZone(p))
-  const city =
-    nonBlockRight.length > 0
-      ? nonBlockRight[nonBlockRight.length - 1]
-      : leftParts.length > 1
-        ? leftParts[leftParts.length - 1]
-        : ""
-
-  const blockOrZone = filteredRight.find((p) => isBlockOrZone(p)) || ""
-  const isStreetLike = (s: string) =>
-    /\b(st\.?|street|ave\.?|avenue|rd\.?|road|blvd\.?|boulevard|dr\.?|drive|ln\.?|lane|ext\.?|hwy|highway)\b/i.test(s)
-
-  let barangay = ""
-  const primaryNorm = primary.toLowerCase()
-  const cityNorm = city.toLowerCase()
-  for (let i = 0; i < nonBlockRight.length - 1; i++) {
-    const part = nonBlockRight[i]
-    const norm = part.toLowerCase()
-    if (norm === primaryNorm || norm === cityNorm) continue
-    if (/^(brgy\.?|barangay)\b/i.test(part)) {
-      barangay = part.replace(/^barangay\b/i, "Brgy.")
-      break
-    }
-    if (
-      i > 0 &&
-      (Boolean(blockOrZone) || isStreetLike(primary) || nonBlockRight[0].toLowerCase() === primaryNorm)
-    ) {
-      barangay = `Brgy. ${part}`
-      break
-    }
-  }
-
-  const out: string[] = []
+  const venueParts = (dashMatch?.[1] || rawVenue || fallbackName)
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
   const seen = new Set<string>()
-  for (const part of [primary, blockOrZone, barangay, city]) {
-    const trimmed = part.trim()
-    if (!trimmed) continue
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) continue
+  const addressParts = [venueParts[0], ...rightParts, ...venueParts.slice(1)].filter((part) => {
+    if (!part || isMacroNoise(part)) return false
+    const key = part.toLowerCase().replace(/ city$/, "")
+    if (seen.has(key)) return false
     seen.add(key)
-    out.push(trimmed)
-  }
-  return out.join(", ") || rawVenue || "Venue pending"
+    return true
+  })
+  return addressParts.join(", ") || rawVenue || fallbackAddr || fallbackName
 }
 
 function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: DispatchSelection; selected?: boolean; showChevron?: boolean; onClick: () => void }) {
@@ -532,7 +497,10 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
     batchMeta.push(`${returnedCount}/${plannedReturnCount} returned`)
   }
   const secondary = batch ? "" : fmtStamp(order.startDateTime)
-  const compactVenue = formatCompactTripAddress(order.venue, order.venueLocation)
+  const showDetailedVenue = Boolean(batch && selected)
+  const venue = showDetailedVenue
+    ? formatDetailedTripAddress(order.venue, resolveOrderVenuePin(order))
+    : formatCompactTripAddress(order.venue, order.venueLocation)
   return (
     <button type="button" className="dispatch-roster-card" aria-pressed={selected} onClick={onClick}>
       <span className="dispatch-roster-preview">
@@ -549,9 +517,9 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
         <DispatchVehicleImage />
         {showChevron && <ChevronRight className="dispatch-roster-chevron" size={15} aria-hidden="true" />}
       </span>
-      <span className="dispatch-roster-venue" title={order.venue || "Venue pending"}>
+      <span className="dispatch-roster-venue" title={showDetailedVenue ? venue : order.venue || "Venue pending"}>
         <MapPin size={13} aria-hidden="true" />
-        <span className="dispatch-roster-venue-text">{compactVenue}</span>
+        <span className={showDetailedVenue ? "dispatch-roster-venue-text whitespace-normal!" : "dispatch-roster-venue-text"}>{venue}</span>
       </span>
       <span className="dispatch-roster-foot" data-kind={batch ? "batch" : "event"}>
         {batch ? (
@@ -579,10 +547,11 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
   const { batch, order } = entry
   const inReturnPhase = batch ? isBatchReturnPhase(batch) : false
   const fromWarehouse = !inReturnPhase
-  const venue = formatDetailedTripAddress(order.venue, order.venueLocation)
+  const venue = formatDetailedTripAddress(order.venue, resolveOrderVenuePin(order))
   const scheduledAt = batch ? (inReturnPhase ? (batch.returnStartedAt ?? batch.createdAt) : batch.createdAt) : order.startDateTime
   const departureState = getEventOutboundDepartureState(order)
   const returnPrerequisite = batch ? getReturnPrerequisite(order, batch) : null
+  const pullOutReadiness = batch ? getPostEventPullOutReadiness(order, undefined, batch.id) : null
   const batchLocked = Boolean(
     order.warehouseClosed ||
     batch?.departedAt ||
@@ -631,7 +600,11 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: "Start return",
                 icon: Truck,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed
+                  ? "Event accountability is closed."
+                  : pullOutReadiness && !pullOutReadiness.eventEndPassed
+                    ? (pullOutReadiness.blockReason ?? "Available after scheduled event end time.")
+                    : undefined,
                 onClick: () => onStartReturn(batch),
               }]
               : []),
@@ -830,11 +803,18 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
     awaitingLoading,
     hasLoadingShortfall,
     hasVerificationRequired,
-    loadingPercent = 0,
   } = entry
   const batches = (order.dispatchBatches ?? []).filter((batch) => batch.stage !== "Cancelled")
   const outbound = batches.filter((batch) => batch.direction === "outbound").length
   const departureState = getEventOutboundDepartureState(order)
+  const checkpoints = getCheckpoints({ order })
+  const completedMilestones = checkpoints.filter((point) => point.done).length
+  const progressPercent = order.warehouseClosed
+    ? 100
+    : Math.min(80, completedMilestones * 20)
+  const progressLabel = order.warehouseClosed
+    ? "100% · Completed"
+    : `${progressPercent}%`
   return (
     <button type="button" className="dispatch-panel dispatch-summary" onClick={onClick}>
       <span className="dispatch-summary-top">
@@ -882,8 +862,13 @@ function EventSummaryCard({ entry, onClick }: { entry: DispatchSelection; onClic
           )}
         </span>
         <span className="dispatch-summary-progress">
-          <progress className="dispatch-progress" aria-label="Cargo loaded" value={loadingPercent} max={100} />
-          <strong>{loadingPercent}%</strong>
+          <progress
+            className="dispatch-progress"
+            aria-label="Dispatch and returns progress"
+            value={progressPercent}
+            max={100}
+          />
+          <strong>{progressLabel}</strong>
         </span>
       </span>
     </button>
@@ -982,6 +967,7 @@ export default function DispatchWorkspace({
   const [loadingCounts, setLoadingCounts] = useState<Record<string, string>>({})
   const [loadingError, setLoadingError] = useState<string | null>(null)
   const [activeProofViewer, setActiveProofViewer] = useState<{
+    batchId: string
     checkpointName: string
     photos: string[]
     index: number
@@ -1251,10 +1237,10 @@ export default function DispatchWorkspace({
           onDeleteBatch={onDeleteBatch}
         />
         <CargoManifest rows={rows} actualLabel={actualLabel} eventManifest={!batch} onExportPdf={onExportPdf} onExportCsv={onExportCsv} />
-        {[
-          { name: "Venue arrival", record: (batch ?? order).venueArrival },
-          { name: "Post-Event Pull-Out", record: (batch ?? order).postEventPullOut },
-          { name: "Warehouse arrival", record: (batch ?? order).warehouseArrival },
+        {batch && [
+          { name: "Venue arrival", record: batch.venueArrival },
+          { name: "Post-Event Pull-Out", record: batch.postEventPullOut },
+          { name: "Warehouse arrival", record: batch.warehouseArrival },
         ].map(({ name, record }) => {
           if (!record) return null
           const photos = getCheckpointPhotos(record)
@@ -1282,6 +1268,7 @@ export default function DispatchWorkspace({
                       key={i}
                       onClick={() =>
                         setActiveProofViewer({
+                          batchId: batch.id,
                           checkpointName: name,
                           photos,
                           index: i,
@@ -1302,7 +1289,7 @@ export default function DispatchWorkspace({
             </details>
           )
         })}
-        {activeProofViewer && (
+        {activeProofViewer && activeProofViewer.batchId === batch?.id && (
           <ReferencePhotoViewer
             photos={activeProofViewer.photos.map((src, i) => ({
               id: `${activeProofViewer.checkpointName}-${i}`,
@@ -1333,12 +1320,14 @@ export default function DispatchWorkspace({
           setLoadingPromptBatch(null)
           setLoadingError(null)
         }}
-        title={loadingPromptBatch ? `Mark ${loadingPromptBatch.id} as loaded` : "Mark as loaded"}
+        title="Mark as Loaded"
+        hideHeader
         compact
+        panelClassName="max-w-[30rem]! pb-3"
       >
         {loadingPromptBatch && (
           <form
-            className="space-y-4"
+            className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault()
               const parsedCounts: Record<string, number> = {}
@@ -1363,9 +1352,30 @@ export default function DispatchWorkspace({
               setLoadingError(null)
             }}
           >
-            <p className="text-xs text-muted-foreground">
-              {loadingPromptBatch.vehicleType} ({loadingPromptBatch.plateNumber || "No plate"}) · Enter the actual quantity loaded per cargo line before marking this truck Loaded.
-            </p>
+            <div className="-mx-5 flex items-start justify-between gap-3 border-b border-line px-5 pb-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-base font-semibold text-foreground">Mark as Loaded</h2>
+                  <span className="rounded-full border border-line bg-elev px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                    {loadingPromptBatch.id}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {loadingPromptBatch.vehicleType} ({loadingPromptBatch.plateNumber || "No plate"}) · Enter the actual loaded quantity for each cargo line.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setLoadingPromptBatch(null)
+                  setLoadingError(null)
+                }}
+                className="grid size-8 shrink-0 place-items-center rounded-full border border-line bg-elev/60 text-muted-foreground hover:bg-elev hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={16} />
+              </button>
+            </div>
             {loadingError && (
               <div
                 role="alert"
@@ -1390,21 +1400,24 @@ export default function DispatchWorkspace({
                 return (
                   <div
                     key={item.manifestLineId}
-                    className="rounded-lg border border-edge bg-elev/50 p-3 text-xs"
+                    className="rounded-xl border border-line bg-elev/40 px-3.5 py-2.5"
                   >
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="font-semibold text-foreground">{item.name}</div>
-                        <div className="mt-0.5 text-muted-foreground">
-                          {item.itemCode} · Planned: {item.plannedQty} · Saved: {savedCount}
+                        <div className="break-words text-sm font-semibold text-foreground">{item.name}</div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                          <span className="rounded-full border border-line bg-elev px-2 py-0.5 font-mono text-[11px]">{item.itemCode}</span>
+                          <span>Planned: {item.plannedQty}</span>
+                          <span>Saved: {savedCount}</span>
                         </div>
                       </div>
-                      <label className="flex shrink-0 flex-col items-end gap-1">
+                      <label className="flex w-[5.5rem] shrink-0 flex-col gap-1">
                         <span className="text-[11px] font-medium text-muted-foreground">
                           Loaded qty
                         </span>
                         <Input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           step={1}
                           aria-label={`Actual loaded quantity for ${item.name}`}
@@ -1415,7 +1428,7 @@ export default function DispatchWorkspace({
                               [item.manifestLineId]: e.target.value,
                             }))
                           }
-                          className="h-8 w-24 text-right tabular-nums"
+                          className="tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                         />
                       </label>
                     </div>
@@ -1433,7 +1446,7 @@ export default function DispatchWorkspace({
                 )
               })}
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-line px-5 pt-3">
               <Button
                 type="button"
                 variant="outline"

@@ -81,8 +81,6 @@ export type OpsActor = {
 
 function buildSeedInventory(): WarehouseInventoryItem[] {
   const seedAllocatedByAsset: Record<string, number> = {
-    "evtast-0016": 12,
-    "evtast-0019": 24,
     "evtast-0001": 10,
     "evtast-0022": 16,
     "evtast-0010": 8,
@@ -175,6 +173,28 @@ function tryParseStrictLegacySchedule(raw: string): {
  *   auto-selected leads, and incomplete verification/approval evidence for Warehouse review.
  * - Labels imported daily photos as legacy evidence without fabricating a finished-work submission.
  */
+const BUILTIN_DEFAULT_NAME_RENAME_BY_EMAIL: Record<string, { oldName: string; newName: string }> = {
+  "admin@demo.com": { oldName: "Demo System Admin", newName: "System Admin" },
+  "executive@demo.com": { oldName: "Demo Executive", newName: "Executive" },
+  "eventmanager@demo.com": { oldName: "Demo Event Manager", newName: "Event Manager" },
+  "warehouseops@demo.com": { oldName: "Demo Warehouse Operations Manager", newName: "Warehouse Operations Manager" },
+  "crew@demo.com": { oldName: "Demo Ground Crew", newName: "Ground Crew" },
+  "crew1@demo.com": { oldName: "Demo Ground Crew 1", newName: "Ground Crew 1" },
+  "crew2@demo.com": { oldName: "Demo Ground Crew 2", newName: "Ground Crew 2" },
+  "crew3@demo.com": { oldName: "Demo Ground Crew 3", newName: "Ground Crew 3" },
+  "crew4@demo.com": { oldName: "Demo Ground Crew 4", newName: "Ground Crew 4" },
+  "crew5@demo.com": { oldName: "Demo Ground Crew 5", newName: "Ground Crew 5" },
+  "crew6@demo.com": { oldName: "Demo Ground Crew 6", newName: "Ground Crew 6" },
+  "crew7@demo.com": { oldName: "Demo Ground Crew 7", newName: "Ground Crew 7" },
+}
+
+function migrateBuiltinDisplayName(email: string | undefined, currentName: string | undefined): string | undefined {
+  if (!email || !currentName) return currentName
+  const mapping = BUILTIN_DEFAULT_NAME_RENAME_BY_EMAIL[email.trim().toLowerCase()]
+  if (!mapping) return currentName
+  return currentName.trim() === mapping.oldName ? mapping.newName : currentName
+}
+
 export function migrateOperationsStore(
   rawState: OperationsStoreState,
 ): OperationsStoreState {
@@ -199,11 +219,16 @@ export function migrateOperationsStore(
       ? rawState.cancelledEvents
       : [],
     leaveLetters: Array.isArray(rawState.leaveLetters)
-      ? rawState.leaveLetters.filter(
-        (letter) =>
-          !(letter.id === "leave-live-1" && letter.crewEmail === "crew2@demo.com") &&
-          !(letter.id === "leave-live-2" && letter.crewEmail === "crew3@demo.com"),
-      )
+      ? rawState.leaveLetters
+        .filter(
+          (letter) =>
+            !(letter.id === "leave-live-1" && letter.crewEmail === "crew2@demo.com") &&
+            !(letter.id === "leave-live-2" && letter.crewEmail === "crew3@demo.com"),
+        )
+        .map((letter) => ({
+          ...letter,
+          crewName: migrateBuiltinDisplayName(letter.crewEmail, letter.crewName) ?? letter.crewName,
+        }))
       : [],
     crewNotificationDeliveries: Array.isArray(rawState.crewNotificationDeliveries)
       ? rawState.crewNotificationDeliveries
@@ -266,9 +291,12 @@ export function migrateOperationsStore(
     const resolutionHistory = Array.isArray(order.migrationResolutionHistory)
       ? [...order.migrationResolutionHistory]
       : []
-    const roster: EventRosterMember[] = Array.isArray(order.eventRoster)
-      ? [...order.eventRoster]
-      : []
+    const roster: EventRosterMember[] = (
+      Array.isArray(order.eventRoster) ? order.eventRoster : []
+    ).map((r) => ({
+      ...r,
+      crewName: migrateBuiltinDisplayName(r.crewEmail, r.crewName) ?? r.crewName,
+    }))
 
     // Seed roster from existing crewAssignments + teamLeadEmail without duplicating
     const upsertRoster = (
@@ -354,6 +382,7 @@ export function migrateOperationsStore(
         )
         return {
           ...asg,
+          crewName: migrateBuiltinDisplayName(asg.crewEmail, asg.crewName) ?? asg.crewName,
           legacyScheduleText: rawSched,
           needsWarehouseReview: hasUnresolvedMigrationFlag(
             flags,
@@ -361,7 +390,8 @@ export function migrateOperationsStore(
           ),
         }
       }
-      return asg
+      const migratedCrewName = migrateBuiltinDisplayName(asg.crewEmail, asg.crewName)
+      return migratedCrewName !== asg.crewName ? { ...asg, crewName: migratedCrewName ?? asg.crewName } : asg
     })
 
     const hasReturnPhaseRecord = Boolean(
@@ -390,16 +420,25 @@ export function migrateOperationsStore(
 
     const migratedOrder: WarehouseOrderRequest = {
       ...order,
+      ...(order.teamLeadName
+        ? { teamLeadName: migrateBuiltinDisplayName(order.teamLeadEmail, order.teamLeadName) }
+        : {}),
       ...(!isVenueLocation(order.venueLocation) && SEED_EVENT_VENUE_LOCATIONS[order.eventId]
         ? { venueLocation: SEED_EVENT_VENUE_LOCATIONS[order.eventId] }
         : {}),
       stockLines: updatedStockLines,
       eventRoster: roster,
       eventAssignments: Array.isArray(order.eventAssignments)
-        ? order.eventAssignments
+        ? order.eventAssignments.map((asg) => ({
+            ...asg,
+            crewName: migrateBuiltinDisplayName(asg.crewEmail, asg.crewName) ?? asg.crewName,
+          }))
         : [],
       eventSchedules: Array.isArray(order.eventSchedules)
-        ? order.eventSchedules
+        ? order.eventSchedules.map((sched) => ({
+            ...sched,
+            crewName: migrateBuiltinDisplayName(sched.crewEmail, sched.crewName) ?? sched.crewName,
+          }))
         : [],
       eventContributions: Array.isArray(order.eventContributions)
         ? order.eventContributions
@@ -441,10 +480,14 @@ export function migrateOperationsStore(
     const correctionRequests = Array.isArray(job.correctionRequests)
       ? [...job.correctionRequests]
       : []
-    const schedules = Array.isArray(job.schedules) ? [...job.schedules] : []
-    const assignments = Array.isArray(job.assignments)
-      ? [...job.assignments]
-      : []
+    const schedules = (Array.isArray(job.schedules) ? job.schedules : []).map((s) => ({
+      ...s,
+      crewName: migrateBuiltinDisplayName(s.crewEmail, s.crewName) ?? s.crewName,
+    }))
+    const assignments = (Array.isArray(job.assignments) ? job.assignments : []).map((a) => ({
+      ...a,
+      crewName: migrateBuiltinDisplayName(a.crewEmail, a.crewName) ?? a.crewName,
+    }))
     const contributions = Array.isArray(job.contributions)
       ? [...job.contributions]
       : []
@@ -593,9 +636,21 @@ export function migrateOperationsStore(
     const inheritedLeadEmail = allowInheritedLead
       ? (job.inheritedLeadEmail ?? order?.teamLeadEmail ?? undefined)
       : job.inheritedLeadEmail
-    const inheritedLeadName = allowInheritedLead
-      ? (job.inheritedLeadName ?? order?.teamLeadName ?? undefined)
-      : job.inheritedLeadName
+    const inheritedLeadName = migrateBuiltinDisplayName(
+      inheritedLeadEmail,
+      allowInheritedLead
+        ? (job.inheritedLeadName ?? order?.teamLeadName ?? undefined)
+        : job.inheritedLeadName,
+    )
+    const productionLeadEmail = allowInheritedLead
+      ? (job.productionLeadEmail ?? inheritedLeadEmail)
+      : job.productionLeadEmail
+    const productionLeadName = migrateBuiltinDisplayName(
+      productionLeadEmail,
+      allowInheritedLead
+        ? (job.productionLeadName ?? inheritedLeadName)
+        : job.productionLeadName,
+    )
 
     return {
       ...job,
@@ -603,12 +658,8 @@ export function migrateOperationsStore(
       assignmentMode: resolvedMode,
       inheritedLeadEmail,
       inheritedLeadName,
-      productionLeadEmail: allowInheritedLead
-        ? (job.productionLeadEmail ?? inheritedLeadEmail)
-        : job.productionLeadEmail,
-      productionLeadName: allowInheritedLead
-        ? (job.productionLeadName ?? inheritedLeadName)
-        : job.productionLeadName,
+      productionLeadEmail,
+      productionLeadName,
       estimateBasis:
         job.estimateBasis ?? job.spec.estimateBasis ?? "per-unit",
       estimatedHoursPerUnitOrSet:
@@ -692,13 +743,13 @@ function buildInitialOperationsStore(): OperationsStoreState {
   }
 
   const crewNames: Record<string, string> = {
-    "crew1@demo.com": "Demo Ground Crew 1",
-    "crew2@demo.com": "Demo Ground Crew 2",
-    "crew3@demo.com": "Demo Ground Crew 3",
-    "crew4@demo.com": "Demo Ground Crew 4",
-    "crew5@demo.com": "Demo Ground Crew 5",
-    "crew6@demo.com": "Demo Ground Crew 6",
-    "crew7@demo.com": "Demo Ground Crew 7",
+    "crew1@demo.com": "Ground Crew 1",
+    "crew2@demo.com": "Ground Crew 2",
+    "crew3@demo.com": "Ground Crew 3",
+    "crew4@demo.com": "Ground Crew 4",
+    "crew5@demo.com": "Ground Crew 5",
+    "crew6@demo.com": "Ground Crew 6",
+    "crew7@demo.com": "Ground Crew 7",
   }
 
   const makeRoster = (eventId: string, emails: string[], addedAt: string): EventRosterMember[] =>
@@ -874,6 +925,62 @@ function buildInitialOperationsStore(): OperationsStoreState {
     "2026-12-18T14:00",
     "2026-12-18T23:59",
   )
+  const angeloLead = { submittedByEmail: "crew5@demo.com", submittedByName: "Ground Crew 5" }
+  const angeloWarehouse = { email: "warehouseops@demo.com", name: "Warehouse Operations Manager" }
+  const angeloLoading: NonNullable<WarehouseOrderRequest["loadingChecklist"]> = {
+    ...angeloLead,
+    submittedAt: "2026-12-18T05:30:00.000Z",
+    notes: "Verified 36 stock pieces and the finished backdrop before departure.",
+  }
+  const angeloDeparture: NonNullable<WarehouseOrderRequest["outboundDeparture"]> = {
+    confirmedByEmail: angeloLead.submittedByEmail,
+    confirmedByName: angeloLead.submittedByName,
+    confirmedAt: "2026-12-18T06:00:00.000Z",
+    vehiclePlate: "DEMO 0101",
+    driverName: "Sample dispatch driver",
+    notes: "Full manifest secured for transport to the venue.",
+  }
+  const angeloVenueArrival: NonNullable<WarehouseOrderRequest["venueArrival"]> = {
+    ...angeloLead,
+    checkpoint: "Venue Arrival",
+    submittedAt: "2026-12-18T07:30:00.000Z",
+    photoUrl: "/event-manager-images/samples/newyear-1.webp",
+    notes: "All cargo received at the venue. Sample photo for demonstration.",
+  }
+  const angeloPullOut: NonNullable<WarehouseOrderRequest["postEventPullOut"]> = {
+    confirmedByEmail: angeloLead.submittedByEmail,
+    confirmedByName: angeloLead.submittedByName,
+    confirmedAt: "2026-12-18T15:45:00.000Z",
+    photoUrl: "/event-manager-images/samples/newyear-2.webp",
+    notes: "Cargo checked and packed after the event. Sample photo for demonstration.",
+  }
+  const angeloWarehouseArrival: NonNullable<WarehouseOrderRequest["warehouseArrival"]> = {
+    ...angeloLead,
+    checkpoint: "Warehouse Arrival",
+    submittedAt: "2026-12-18T17:00:00.000Z",
+    photoUrl: "/event-manager-images/planning.jpg",
+    notes: "Truck received at the warehouse. Sample photo for demonstration.",
+  }
+  const angeloStockLines = [
+    makeStockLine("evtast-0016", "Clear glass vase", 12),
+    makeStockLine("evtast-0019", "Crystal candle holder", 24),
+    {
+      ...makeStockLine(specAngelo.id, specAngelo.name, specAngelo.requestedQty),
+      assetCode: "FAB-O-22",
+      category: "Custom Fabrication",
+      image: specAngelo.referenceImages[0],
+      unit: "unit",
+    },
+  ].map((line): StockAllocationLine => ({
+    ...line,
+    releasedForLoadQty: line.approvedRequestedQty,
+    loadedQty: line.approvedRequestedQty,
+    dispatchedQty: line.approvedRequestedQty,
+    loadingVerified: true,
+    loadingCounted: true,
+    returnedQty: line.approvedRequestedQty,
+    returnCounted: true,
+  }))
   const orderAngelo: WarehouseOrderRequest = {
     id: "ORD-2026-0101",
     eventId: "evt-angelo-22",
@@ -893,10 +1000,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     approvedByEmail: "eventmanager@demo.com",
     approvedAt: "2026-12-03T08:00:00.000Z",
     revisionAtApproval: 2,
-    stockLines: [
-      makeStockLine("evtast-0016", "Clear glass vase", 12),
-      makeStockLine("evtast-0019", "Crystal candle holder", 24),
-    ],
+    stockLines: angeloStockLines,
     customSpecs: [specAngelo],
     rentals: [
       {
@@ -938,13 +1042,13 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventAssignments: angeloOnsite.eventAssignments,
     eventSchedules: angeloOnsite.eventSchedules,
     teamLeadEmail: "crew5@demo.com",
-    teamLeadName: "Demo Ground Crew 5",
+    teamLeadName: "Ground Crew 5",
     teamLeadExplicitlySelected: true,
     teamLeadHistory: [
       {
         id: "tlh-angelo-1",
         newLeadEmail: "crew5@demo.com",
-        newLeadName: "Demo Ground Crew 5",
+        newLeadName: "Ground Crew 5",
         changedByEmail: "warehouseops@demo.com",
         changedByName: "Warehouse Operations Manager",
         changedAt: "2026-12-03T09:00:00.000Z",
@@ -954,7 +1058,72 @@ function buildInitialOperationsStore(): OperationsStoreState {
     manifestPrepared: true,
     manifestPreparedAt: "2026-12-03T10:00:00.000Z",
     manifestPreparedBy: "Warehouse Operations Manager",
-    warehouseClosed: false,
+    loadingChecklist: angeloLoading,
+    outboundDeparture: angeloDeparture,
+    venueArrival: angeloVenueArrival,
+    postEventPullOut: angeloPullOut,
+    warehouseArrival: angeloWarehouseArrival,
+    dispatchBatches: [{
+      id: "OUT-0101-01",
+      eventId: "evt-angelo-22",
+      direction: "outbound",
+      stage: "Returned",
+      vehicleType: "Box truck",
+      plateNumber: angeloDeparture.vehiclePlate,
+      driverName: angeloDeparture.driverName,
+      assignedCrewEmails: ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com"],
+      createdAt: "2026-12-18T04:00:00.000Z",
+      createdByEmail: angeloWarehouse.email,
+      createdByName: angeloWarehouse.name,
+      loadedAt: angeloLoading.submittedAt,
+      loadedByEmail: angeloLead.submittedByEmail,
+      loadedByName: angeloLead.submittedByName,
+      departedAt: angeloDeparture.confirmedAt,
+      departedByEmail: angeloDeparture.confirmedByEmail,
+      departedByName: angeloDeparture.confirmedByName,
+      stockTransferredAt: angeloDeparture.confirmedAt,
+      deliveredAt: angeloVenueArrival.submittedAt,
+      deliveredByEmail: angeloLead.submittedByEmail,
+      deliveredByName: angeloLead.submittedByName,
+      venueArrival: angeloVenueArrival,
+      postEventPullOut: angeloPullOut,
+      returnStartedAt: angeloPullOut.confirmedAt,
+      returnStartedByEmail: angeloLead.submittedByEmail,
+      returnStartedByName: angeloLead.submittedByName,
+      returnDepartedAt: "2026-12-18T16:00:00.000Z",
+      returnDepartedByEmail: angeloLead.submittedByEmail,
+      returnDepartedByName: angeloLead.submittedByName,
+      warehouseArrival: angeloWarehouseArrival,
+      returnedAt: "2026-12-18T17:20:00.000Z",
+      updatedAt: "2026-12-18T17:20:00.000Z",
+      items: angeloStockLines.map((line) => {
+        const isCustom = line.category === "Custom Fabrication"
+        return {
+          manifestLineId: `${isCustom ? "fab" : "stk"}-${line.assetId}`,
+          assetId: line.assetId,
+          itemCode: line.assetCode,
+          name: isCustom ? `${line.name} (Custom Fabrication)` : line.name,
+          kind: isCustom ? "Custom Fabrication" : "Stock",
+          plannedQty: line.approvedRequestedQty,
+          actualQty: line.loadedQty,
+          returnPlannedQty: line.loadedQty,
+          returnActualQty: line.returnedQty,
+          returnCounted: true,
+          returnShortageQty: 0,
+          returnDamagedQty: 0,
+        }
+      }),
+    }],
+    returnChecklist: {
+      ...angeloLead,
+      submittedAt: "2026-12-18T17:25:00.000Z",
+      notes: "All 37 cargo units were returned and counted. No losses or damage reported.",
+    },
+    warehouseClosed: true,
+    closedByEmail: angeloLead.submittedByEmail,
+    closedByName: angeloLead.submittedByName,
+    closedAt: "2026-12-18T17:25:00.000Z",
+    closeoutNotes: "Completed after all return counts and the final audit were saved.",
     isPreviewSeed: true,
     moodBoardNotes: "Midnight Blue lounge layout for 100 guests. 12 glass vases and 24 LED candles on cocktail and VIP tables; backlit 22 backdrop centered behind main stage.",
     moodBoardPins: [
@@ -974,6 +1143,47 @@ function buildInitialOperationsStore(): OperationsStoreState {
     endDateTime: "2026-12-15T17:00",
     createdAt: "2026-12-03T09:00:00.000Z",
   })
+  const angeloVerificationAt = "2026-12-16T02:00:00.000Z"
+  const angeloVerificationPhoto = specAngelo.referenceImages[0]
+  const angeloVerificationNote = "Full build verified against the approved design and released for loading. Sample photo for demonstration."
+  Object.assign(fabAngelo, {
+    status: "Ready to Load",
+    completedQty: specAngelo.requestedQty,
+    progressPercent: 100,
+    verifiedPhotoUrl: angeloVerificationPhoto,
+    verificationNotes: angeloVerificationNote,
+    verifiedByEmail: angeloWarehouse.email,
+    verifiedByName: angeloWarehouse.name,
+    verifiedAt: angeloVerificationAt,
+    releasedForLoading: true,
+    updatedAt: angeloVerificationAt,
+    assignments: fabAngelo.assignments?.map((assignment) => ({
+      ...assignment,
+      status: "Completed",
+      progressPercent: 100,
+      updatedAt: "2026-12-15T09:00:00.000Z",
+    })),
+    submissions: [{
+      id: "verification-angelo-1",
+      jobId: fabAngelo.id,
+      eventId: fabAngelo.eventId,
+      round: 1,
+      submittedByEmail: "crew4@demo.com",
+      submittedByName: "Ground Crew 4",
+      submittedAt: "2026-12-15T09:00:00.000Z",
+      completedQty: specAngelo.requestedQty,
+      photoUrls: [angeloVerificationPhoto],
+      summary: "Backdrop fabricated and tested.",
+    }],
+    approval: {
+      submissionId: "verification-angelo-1",
+      verifiedByEmail: angeloWarehouse.email,
+      verifiedByName: angeloWarehouse.name,
+      verifiedAt: angeloVerificationAt,
+      checklist: { fullQuantityFinished: true, matchesClientApprovedSpec: true, correctionsResolved: true },
+      notes: angeloVerificationNote,
+    },
+  } satisfies Partial<FabricationJob>)
 
   // Event 2: 23rd Birthday Silky Francisco (Feb 11, 2027)
   const specSilky: CustomFabricationSpec = {
@@ -1060,13 +1270,13 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventAssignments: silkyOnsite.eventAssignments,
     eventSchedules: silkyOnsite.eventSchedules,
     teamLeadEmail: "crew6@demo.com",
-    teamLeadName: "Demo Ground Crew 6",
+    teamLeadName: "Ground Crew 6",
     teamLeadExplicitlySelected: true,
     teamLeadHistory: [
       {
         id: "tlh-silky-1",
         newLeadEmail: "crew6@demo.com",
-        newLeadName: "Demo Ground Crew 6",
+        newLeadName: "Ground Crew 6",
         changedByEmail: "warehouseops@demo.com",
         changedByName: "Warehouse Operations Manager",
         changedAt: "2026-12-04T09:30:00.000Z",
@@ -1182,13 +1392,13 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventAssignments: shunrennOnsite.eventAssignments,
     eventSchedules: shunrennOnsite.eventSchedules,
     teamLeadEmail: "crew7@demo.com",
-    teamLeadName: "Demo Ground Crew 7",
+    teamLeadName: "Ground Crew 7",
     teamLeadExplicitlySelected: true,
     teamLeadHistory: [
       {
         id: "tlh-shunrenn-1",
         newLeadEmail: "crew7@demo.com",
-        newLeadName: "Demo Ground Crew 7",
+        newLeadName: "Ground Crew 7",
         changedByEmail: "warehouseops@demo.com",
         changedByName: "Warehouse Operations Manager",
         changedAt: "2026-12-05T11:00:00.000Z",
@@ -1304,13 +1514,13 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventAssignments: alexiaOnsite.eventAssignments,
     eventSchedules: alexiaOnsite.eventSchedules,
     teamLeadEmail: "crew5@demo.com",
-    teamLeadName: "Demo Ground Crew 5",
+    teamLeadName: "Ground Crew 5",
     teamLeadExplicitlySelected: true,
     teamLeadHistory: [
       {
         id: "tlh-alexia-1",
         newLeadEmail: "crew5@demo.com",
-        newLeadName: "Demo Ground Crew 5",
+        newLeadName: "Ground Crew 5",
         changedByEmail: "warehouseops@demo.com",
         changedByName: "Warehouse Operations Manager",
         changedAt: "2026-12-06T12:00:00.000Z",

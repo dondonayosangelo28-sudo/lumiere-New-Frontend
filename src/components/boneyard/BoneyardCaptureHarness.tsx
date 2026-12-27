@@ -137,7 +137,7 @@ export default function BoneyardCaptureHarness({
           <AuthHeading title="Set up your password" subtitle="Create a password to activate your account." />
           <form noValidate onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-4">
             <p className="-mt-2 text-center text-[14px] text-foreground">
-              Welcome, <span className="font-semibold">Demo Ground Crew</span>
+              Welcome, <span className="font-semibold">Ground Crew</span>
             </p>
             <AuthField label="Email Address" icon={Mail} type="email" value="crew@demo.com" readOnly hint="Role: Ground Crew, assigned by your System Admin" />
             <PasswordInput label="New Password" value="Lumiere#2026" onChange={noop} />

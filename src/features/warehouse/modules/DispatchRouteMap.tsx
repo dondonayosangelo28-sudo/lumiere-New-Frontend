@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Expand, MapPin, Warehouse } from "lucide-react"
 import type { TransformStyleFunction } from "maplibre-gl"
 import { Map, MapControls, MapMarker, MapRoute, MarkerContent, RouteProgress, useMap } from "../../../components/ui/map"
@@ -87,12 +87,21 @@ function FitRouteControl({
   )
 }
 
-function FitBoundsOnChange({ bounds }: { bounds?: [[number, number], [number, number]] }) {
+function FitBoundsOnChange({
+  bounds,
+  fitKey,
+}: {
+  bounds?: [[number, number], [number, number]]
+  fitKey: string
+}) {
   const { map } = useMap()
+  const lastFittedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!map || !bounds) return
+    if (lastFittedKeyRef.current === fitKey) return
     const apply = () => {
+      lastFittedKeyRef.current = fitKey
       map.fitBounds(bounds, fitOptions)
     }
     if (map.isStyleLoaded()) {
@@ -103,7 +112,7 @@ function FitBoundsOnChange({ bounds }: { bounds?: [[number, number], [number, nu
         map.off("load", apply)
       }
     }
-  }, [map, bounds])
+  }, [map, bounds, fitKey])
 
   return null
 }
@@ -244,9 +253,11 @@ function DispatchRouteLine({
 export default function DispatchRouteMap({
   direction,
   venuePin,
+  eventKey,
 }: {
   direction: DispatchBatchDirection
   venuePin?: VenueLocation & { label: string }
+  eventKey?: string
 }) {
   const isDark = useDocumentDarkTheme()
   const { coordinates: sampleCoordinates } = fernbrookRoutes[direction]
@@ -337,6 +348,8 @@ export default function DispatchRouteMap({
     return undefined
   }, [useSampleRoute, activeRouteCoords, hasWarehouse, warehouse.longitude, warehouse.latitude, venue.longitude, venue.latitude])
 
+  const fitKey = eventKey ?? `${venue.longitude},${venue.latitude},${venue.label}`
+
   return (
     <Map
       theme={isDark ? "dark" : "light"}
@@ -390,7 +403,7 @@ export default function DispatchRouteMap({
       </MapMarker>
       <MapControls position="top-right" />
       <FitRouteControl bounds={bounds} hasRoute={hasRoute} isDemo={isDemo} venue={venue} />
-      <FitBoundsOnChange bounds={bounds} />
+      <FitBoundsOnChange bounds={bounds} fitKey={fitKey} />
       <CollapseAttributionOnOpen />
       {routeUnavailable && (
         <p className="dispatch-route-status" role="status">

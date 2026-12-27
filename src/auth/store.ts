@@ -12,7 +12,7 @@ import { removeSampleUsers } from './removeSampleUsers'
 import type { SummarySnapshot } from '../dashboard/summarySnapshots'
 
 export const STORE_VERSION = 1
-export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 4
+export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 5
 const STORAGE_KEY = 'lumiere.demo.store'
 
 /* ---------- Roles ---------- */
@@ -307,18 +307,18 @@ export const DEMO_PASSWORD = 'demo123'
 const ACCOUNT_ID_BASE = 100_000
 
 const SEED: { email: string; role: Role; displayName: string; firstName: string; lastName: string }[] = [
-  { email: 'admin@demo.com', role: 'System Admin', displayName: 'Demo System Admin', firstName: 'Demo', lastName: 'System Admin' },
-  { email: 'executive@demo.com', role: 'Executive', displayName: 'Demo Executive', firstName: 'Demo', lastName: 'Executive' },
-  { email: 'eventmanager@demo.com', role: 'Event Manager', displayName: 'Demo Event Manager', firstName: 'Demo', lastName: 'Event Manager' },
-  { email: 'warehouseops@demo.com', role: 'Warehouse Operations Manager', displayName: 'Demo Warehouse Operations Manager', firstName: 'Demo', lastName: 'Warehouse Operations Manager' },
-  { email: 'crew@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew', firstName: 'Demo', lastName: 'Ground Crew' },
-  { email: 'crew1@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 1', firstName: 'Demo', lastName: 'Ground Crew 1' },
-  { email: 'crew2@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 2', firstName: 'Demo', lastName: 'Ground Crew 2' },
-  { email: 'crew3@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 3', firstName: 'Demo', lastName: 'Ground Crew 3' },
-  { email: 'crew4@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 4', firstName: 'Demo', lastName: 'Ground Crew 4' },
-  { email: 'crew5@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 5', firstName: 'Demo', lastName: 'Ground Crew 5' },
-  { email: 'crew6@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 6', firstName: 'Demo', lastName: 'Ground Crew 6' },
-  { email: 'crew7@demo.com', role: 'Ground Crew', displayName: 'Demo Ground Crew 7', firstName: 'Demo', lastName: 'Ground Crew 7' },
+  { email: 'admin@demo.com', role: 'System Admin', displayName: 'System Admin', firstName: 'System', lastName: 'Admin' },
+  { email: 'executive@demo.com', role: 'Executive', displayName: 'Executive', firstName: 'Executive', lastName: '' },
+  { email: 'eventmanager@demo.com', role: 'Event Manager', displayName: 'Event Manager', firstName: 'Event', lastName: 'Manager' },
+  { email: 'warehouseops@demo.com', role: 'Warehouse Operations Manager', displayName: 'Warehouse Operations Manager', firstName: 'Warehouse Operations', lastName: 'Manager' },
+  { email: 'crew@demo.com', role: 'Ground Crew', displayName: 'Ground Crew', firstName: 'Ground', lastName: 'Crew' },
+  { email: 'crew1@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 1', firstName: 'Ground', lastName: 'Crew 1' },
+  { email: 'crew2@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 2', firstName: 'Ground', lastName: 'Crew 2' },
+  { email: 'crew3@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 3', firstName: 'Ground', lastName: 'Crew 3' },
+  { email: 'crew4@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 4', firstName: 'Ground', lastName: 'Crew 4' },
+  { email: 'crew5@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 5', firstName: 'Ground', lastName: 'Crew 5' },
+  { email: 'crew6@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 6', firstName: 'Ground', lastName: 'Crew 6' },
+  { email: 'crew7@demo.com', role: 'Ground Crew', displayName: 'Ground Crew 7', firstName: 'Ground', lastName: 'Crew 7' },
 ]
 
 const GMT8_OFFSET = 8 * 60 * 60_000
@@ -448,7 +448,9 @@ function emailOnlyState(value: DemoState): DemoState {
 
 function migrateDemoState(parsed: DemoState): DemoState {
   const cleaned = removeSampleUsers(emailOnlyState(parsed))
-  if ((cleaned.demoAccountsMigrationVersion ?? 0) < CURRENT_DEMO_ACCOUNTS_MIGRATION) {
+  const migrationVersion = cleaned.demoAccountsMigrationVersion ?? 0
+
+  if (migrationVersion < 4) {
     const now = Date.now()
     const seedTimes = seedAccountTimestamps(now)
     const { prev1End, prev2Start } = recentCompletedManilaMonths(now)
@@ -506,9 +508,37 @@ function migrateDemoState(parsed: DemoState): DemoState {
     }
 
     cleaned.nextAccountId = Math.max(nextId, ...cleaned.accounts.map((a) => a.id + 1))
-    cleaned.demoAccountsMigrationVersion = CURRENT_DEMO_ACCOUNTS_MIGRATION
+    cleaned.demoAccountsMigrationVersion = 4
   } else {
     cleaned.nextAccountId = Math.max(cleaned.nextAccountId || 1, ...cleaned.accounts.map((a) => a.id + 1))
+  }
+
+  if ((cleaned.demoAccountsMigrationVersion ?? 0) < CURRENT_DEMO_ACCOUNTS_MIGRATION) {
+    SEED.forEach((seed, index) => {
+      const builtInId = ACCOUNT_ID_BASE + index + 1
+      const existing = cleaned.accounts.find(
+        (a) => a.id === builtInId || a.email.trim().toLowerCase() === seed.email,
+      )
+      if (!existing) return
+      const oldDisplayName = `Demo ${seed.displayName}`
+      const currentDisplayName = existing.displayName?.trim()
+      if (
+        existing.firstName === 'Demo' &&
+        existing.lastName === seed.displayName &&
+        (currentDisplayName === undefined || currentDisplayName === oldDisplayName)
+      ) {
+        existing.firstName = seed.firstName
+        existing.lastName = seed.lastName
+        existing.displayName = seed.displayName
+      } else if (
+        currentDisplayName === oldDisplayName &&
+        existing.firstName === seed.firstName &&
+        existing.lastName === seed.lastName
+      ) {
+        existing.displayName = seed.displayName
+      }
+    })
+    cleaned.demoAccountsMigrationVersion = CURRENT_DEMO_ACCOUNTS_MIGRATION
   }
   return cleaned
 }
