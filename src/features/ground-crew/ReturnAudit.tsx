@@ -3,6 +3,8 @@ import { useState } from "react"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "../../components/ui/ui"
 import {
+  advanceDispatchBatchStage,
+  isBatchReturnInTransit,
   submitArrivalCheckpoint,
   submitFinalReturnChecklist,
   updateTripItemReturnedQuantity,
@@ -11,7 +13,43 @@ import {
 } from "../../operations/store"
 import { compressImageToDataUrl } from "./ground-crew-model"
 import { ProofUpload } from "./proof-upload"
-import { getCheckpointPhotos, ReferencePhotoViewer } from "./reference-photos"
+import {
+  getCheckpointPhotos,
+  ReferencePhotoViewer,
+} from "./reference-photos"
+import type { WarehouseOrderRequest } from "../../operations/store"
+
+export function getSubmittedWarehouseArrivalProofGroups(
+  order: Pick<WarehouseOrderRequest, "dispatchBatches" | "warehouseArrival">,
+): Array<{ key: string; title: string; photos: string[] }> {
+  const trips = (order.dispatchBatches ?? []).filter(
+    (b) => !b.deletedAt && b.stage !== "Cancelled",
+  )
+  const tripGroups = trips
+    .filter((t) => Boolean(t.warehouseArrival))
+    .map((t) => ({
+      key: t.id,
+      title: `${t.id} · ${t.returnPlateNumber ?? t.plateNumber}`,
+      photos: getCheckpointPhotos(t.warehouseArrival),
+    }))
+    .filter((group) => group.photos.length > 0)
+
+  if (tripGroups.length > 0) return tripGroups
+
+  if (order.warehouseArrival) {
+    const eventPhotos = getCheckpointPhotos(order.warehouseArrival)
+    if (eventPhotos.length > 0) {
+      return [
+        {
+          key: "event",
+          title: "Warehouse Arrival",
+          photos: eventPhotos,
+        },
+      ]
+    }
+  }
+  return []
+}
 import type { CrewEntry } from "./workspace"
 
 export default function ReturnAudit({
@@ -29,6 +67,9 @@ export default function ReturnAudit({
   const notify = useGroundCrewNotify()
   const [photos, setPhotos] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
+  const [savingCounts, setSavingCounts] = useState(false)
+  const [markingBatchId, setMarkingBatchId] = useState<string | null>(null)
+  const [submittingAudit, setSubmittingAudit] = useState(false)
   const [counts, setCounts] = useState<Record<string, string>>({})
   const [selectedBatchId, setSelectedBatchId] = useState("")
   const [proofViewer, setProofViewer] = useState<{
@@ -53,24 +94,7 @@ export default function ReturnAudit({
   )
     ? selectedBatchId
     : (pendingArrivalTrips[0]?.id ?? "")
-  const arrivedReturnTrips = trips.filter((t) => Boolean(t.warehouseArrival))
-  const submittedProofGroups = (
-    arrivedReturnTrips.length > 0
-      ? arrivedReturnTrips.map((t) => ({
-          key: t.id,
-          title: `${t.id} · ${t.returnPlateNumber ?? t.plateNumber}`,
-          photos: getCheckpointPhotos(t.warehouseArrival),
-        }))
-      : order.warehouseArrival
-        ? [
-            {
-              key: "event",
-              title: "Warehouse Arrival",
-              photos: getCheckpointPhotos(order.warehouseArrival),
-            },
-          ]
-        : []
-  ).filter((group) => group.photos.length > 0)
+  const submittedProofGroups = getSubmittedWarehouseArrivalProofGroups(order)
   const pending = trips.filter((t) => t.stage !== "Returned")
   const rows = pending.flatMap((t) =>
     t.items.map((i) => ({
@@ -110,9 +134,30 @@ export default function ReturnAudit({
     })
   }
   const values = rows.map((r) => counts[r.id] ?? String(r.current ?? ""))
-  const invalid = values.some(
-    (v, i) => !v || !Number.isInteger(+v) || +v < 0 || +v > rows[i].max,
-  )
+  const invalid = values.some((v, i) => {
+    const trimmed = v.trim()
+    if (!/^\d+$/.test(trimmed)) return true
+    const num = Number(trimmed)
+    return num < 0 || num > rows[i].max
+  })
+  const hasUnsavedChanges = rows.some((r, i) => {
+    const trimmed = values[i].trim()
+    if (!/^\d+$/.test(trimmed)) return false
+    const num = Number(trimmed)
+    return r.current === undefined ? true : num !== r.current
+  })
+  const isEventLead =
+    Boolean(order.teamLeadEmail) &&
+    order.teamLeadEmail!.trim().toLowerCase() === actor.email.trim().toLowerCase()
+  const canSubmitAudit =
+    isEventLead &&
+    pending.length === 0 &&
+    Boolean(order.warehouseArrival) &&
+    !invalid &&
+    !hasUnsavedChanges &&
+    !order.stockLines.some(
+      (line) => line.loadedQty > 0 && !line.returnCounted && !line.legacyReturnUncertain,
+    )
   async function arrive() {
     if (!photos.length || busy) return
     setBusy(true)
@@ -135,26 +180,61 @@ export default function ReturnAudit({
       setBusy(false)
     }
   }
-  function save() {
-    if (invalid) return
-    for (const [i, row] of rows.entries()) {
-      if (
-        row.current !== +values[i] &&
-        !notifyGroundCrewResult(notify, row.save(+values[i]), "")
-      )
-        return
+  function saveCounts() {
+    if (savingCounts || invalid || !hasUnsavedChanges) return
+    setSavingCounts(true)
+    try {
+      const savedIds: string[] = []
+      for (const [i, row] of rows.entries()) {
+        const nextVal = Number(values[i].trim())
+        if (row.current === undefined || row.current !== nextVal) {
+          if (!notifyGroundCrewResult(notify, row.save(nextVal), "")) {
+            return
+          }
+          savedIds.push(row.id)
+        }
+      }
+      if (savedIds.length > 0) {
+        setCounts((prev) => {
+          const next = { ...prev }
+          for (const id of savedIds) delete next[id]
+          return next
+        })
+        notify("Return counts saved.", "success")
+      }
+    } finally {
+      setSavingCounts(false)
     }
-    if (pending.length)
-      notify(
-        "Counts saved. Warehouse must confirm the truck returns.",
-        "success",
+  }
+  function markTruckReturned(batchId: string) {
+    if (markingBatchId) return
+    setMarkingBatchId(batchId)
+    try {
+      notifyGroundCrewResult(
+        notify,
+        advanceDispatchBatchStage(actor, {
+          eventId: order.eventId,
+          batchId,
+          nextStage: "Returned",
+        }),
+        `Truck ${batchId} marked as returned.`,
       )
-    else
+    } finally {
+      setMarkingBatchId(null)
+    }
+  }
+  function submitAudit() {
+    if (submittingAudit || !canSubmitAudit) return
+    setSubmittingAudit(true)
+    try {
       notifyGroundCrewResult(
         notify,
         submitFinalReturnChecklist(actor, order.eventId, ""),
         "Return audit submitted.",
       )
+    } finally {
+      setSubmittingAudit(false)
+    }
   }
   return (
     <section className="max-w-[720px] lg:max-w-none space-y-4">
@@ -203,32 +283,94 @@ export default function ReturnAudit({
         </>
       ) : (
         <>
-          <div className="flat-card">
-            {rows.map((row, i) => (
-              <label className="flat-row return-audit-row" key={row.id}>
-                <span className="return-audit-label">
-                  {row.label} · {row.max} expected
-                </span>
-                <input
-                  type="number"
-                  className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center tabular-nums"
-                  min={0}
-                  max={row.max}
-                  value={values[i]}
-                  onChange={(e) =>
-                    setCounts({ ...counts, [row.id]: e.target.value })
-                  }
-                />
-              </label>
-            ))}
-          </div>
-          {pending.length > 0 && (
-            <p>
-              Warehouse must mark each truck returned before final submission.
-            </p>
+          {rows.length > 0 && (
+            <div className="flat-card">
+              {rows.map((row, i) => (
+                <label className="flat-row return-audit-row" key={row.id}>
+                  <span className="return-audit-label">
+                    {row.label} · {row.max} expected
+                  </span>
+                  <input
+                    type="number"
+                    className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center tabular-nums"
+                    min={0}
+                    max={row.max}
+                    value={values[i]}
+                    onChange={(e) =>
+                      setCounts({ ...counts, [row.id]: e.target.value })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
           )}
-          <Button disabled={invalid} onClick={save}>
-            {pending.length ? "Save return counts" : "Submit return audit"}
+          {rows.length > 0 && (
+            <Button
+              disabled={savingCounts || invalid || !hasUnsavedChanges}
+              onClick={saveCounts}
+            >
+              {savingCounts ? "Saving…" : "Save return counts"}
+            </Button>
+          )}
+          {pending.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-edge bg-card p-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Pending truck returns
+              </div>
+              {pending.map((t) => {
+                const hasArrivalProof = Boolean(
+                  t.warehouseArrival?.photoUrl || order.warehouseArrival?.photoUrl,
+                )
+                const allTruckCountsSaved = t.items.every(
+                  (item) => item.returnCounted,
+                )
+                const eligibleToReturn =
+                  isEventLead &&
+                  isBatchReturnInTransit(t) &&
+                  hasArrivalProof &&
+                  allTruckCountsSaved
+                return (
+                  <div
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 first:border-t-0 first:pt-0"
+                  >
+                    <div className="min-w-0 text-xs">
+                      <p className="font-medium text-foreground">
+                        {t.id} · {t.returnPlateNumber ?? t.plateNumber} ({t.stage})
+                      </p>
+                      {!isBatchReturnInTransit(t) ? (
+                        <p className="text-muted-foreground">
+                          Must be in return transit before marking returned.
+                        </p>
+                      ) : !hasArrivalProof ? (
+                        <p className="text-muted-foreground">
+                          Warehouse Arrival proof required.
+                        </p>
+                      ) : !allTruckCountsSaved ? (
+                        <p className="text-muted-foreground">
+                          Save all return counts for this truck first.
+                        </p>
+                      ) : null}
+                    </div>
+                    {isEventLead && (
+                      <Button
+                        variant="outline"
+                        disabled={!eligibleToReturn || markingBatchId !== null}
+                        onClick={() => markTruckReturned(t.id)}
+                      >
+                        {markingBatchId === t.id ? "Marking…" : "Mark as returned"}
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          <Button
+            disabled={!canSubmitAudit || submittingAudit}
+            onClick={submitAudit}
+          >
+            {submittingAudit ? "Submitting…" : "Submit return audit"}
           </Button>
         </>
       )}

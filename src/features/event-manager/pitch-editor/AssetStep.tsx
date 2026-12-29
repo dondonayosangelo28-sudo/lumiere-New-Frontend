@@ -981,7 +981,7 @@ export function AssetStep({
                           <Badge tone="info">
                             {readOnly ? `Approved qty: ${ci.quantity}` : `Qty: ${ci.quantity}`}
                           </Badge>
-                          {fabricationStatus.has(ci.id) && (
+                          {fabricationStatus.has(ci.id) && fabricationStatus.get(ci.id) !== "Ready to Load" && (
                             <Badge tone="neutral">{fabricationStatus.get(ci.id)}</Badge>
                           )}
                         </div>

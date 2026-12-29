@@ -37,6 +37,7 @@ export const stageIcons: Record<Stage, LucideIcon> = {
 
 import {
   getPostEventPullOutReadiness,
+  getScheduledLoadingLock,
   readOperationsStore,
   confirmOutboundDeparture,
   confirmPostEventPullOut,
@@ -83,6 +84,7 @@ export function StagePage({
   } | null>(null)
   const [capturing, setCapturing] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const saveLock = useRef(false)
   const dispatchLock = useRef(false)
   const advanceTimer = useRef<number | undefined>(undefined)
@@ -167,6 +169,7 @@ export function StagePage({
       (!proofFiles.length || checked.length !== items.length)
     )
       return
+    setSaveError(null)
     setCapturing(true)
     saveLock.current = true
     try {
@@ -175,6 +178,13 @@ export function StagePage({
         Promise.all(proofFiles.map((f) => compressImageToDataUrl(f))),
       ])
       if (stage === "loading") {
+        const currentStore = readOperationsStore()
+        const currentOrder = currentStore.orderRequests.find((item) => item.eventId === event.id)
+        const loadingLock = currentOrder && getScheduledLoadingLock(currentStore, currentOrder)
+        if (loadingLock) {
+          notify(loadingLock)
+          return
+        }
         for (const line of entry.items) {
           const qty = checked.includes(line.label) ? line.plannedQty : 0
           if (
@@ -227,7 +237,10 @@ export function StagePage({
               ...evidence,
               batchId: batchIdForStage || undefined,
             })
-        if (!notifyGroundCrewResult(notify, result, "")) return
+        if (!notifyGroundCrewResult(notify, result, "")) {
+          if (!result.ok && result.error) setSaveError(result.error)
+          return
+        }
       }
       setJustSaved(true)
       advanceTimer.current = window.setTimeout(() => {
@@ -243,7 +256,9 @@ export function StagePage({
           onStageChange("pullout")
       }, 2600)
     } catch {
-      notify("Could not save checkpoint. Check the photos and try again.")
+      const msg = "Could not save checkpoint. Check the photos and try again."
+      setSaveError(msg)
+      notify(msg)
     } finally {
       setCapturing(false)
       saveLock.current = false
@@ -740,7 +755,7 @@ export function StagePage({
                   />
                 ))}
                 {finished ? (
-                  <div className="flex gap-2 flex-wrap">
+                  <div className="mt-3 flex flex-wrap gap-2">
                     {savedPhotos.map((src, i) => (
                       <button
                         type="button"
@@ -787,6 +802,11 @@ export function StagePage({
                     {capturing && (
                       <p className="locked-note" role="status">
                         Capturing time and location…
+                      </p>
+                    )}
+                    {saveError && (
+                      <p className="error-text" role="alert">
+                        {saveError}
                       </p>
                     )}
                     <button

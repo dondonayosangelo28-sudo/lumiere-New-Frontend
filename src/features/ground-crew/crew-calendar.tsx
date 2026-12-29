@@ -2,19 +2,25 @@ import { createPortal } from "react-dom"
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowRight,
+  CalendarDays,
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Plus,
+  Star,
   X,
 } from "lucide-react"
 import DateField from "./date-field"
+import { fmtDateTime } from "../../auth/manilaTime"
+import Modal from "../../components/overlay/Modal"
 import { OverlayContainerProvider } from "../../components/overlay/OverlayLayer"
 import { ProofUpload } from "./proof-upload"
 import { ReferencePhotoViewer, type ReferencePhoto } from "./reference-photos"
 import type { EventData } from "./events"
-import { getManilaTodayKey } from "./ground-crew-model"
+import { getManilaTodayKey, normalizeEmail, type EventScopeInfo } from "./ground-crew-model"
+import { crewWorkDays } from "../../operations/crew-plan"
+import { findLeaveOverlapRanges, type LeaveDateInterval } from "../../operations/store"
 import { addDays, toDateKey } from "./schedule-dates"
 import { lockModalScroll } from "./modal-scroll"
 import { PageHeader } from "../../components/ui/ui"
@@ -23,6 +29,7 @@ type CalendarEvent = EventData
 type LeavePhoto = { id: string; label: string; file?: File; src?: string }
 export type LeaveRequest = {
   id: number
+  submittedAt?: string
   from: string
   to: string
   message: string
@@ -35,7 +42,7 @@ export type LeaveRequest = {
 }
 
 const weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-const formatDate = (value: string, currentYear: number) => {
+const formatDate = (value: string, currentYear?: number) => {
   if (!value) return ""
   const date = new Date(`${value}T12:00:00`)
   return date.toLocaleDateString("en-US", {
@@ -44,7 +51,7 @@ const formatDate = (value: string, currentYear: number) => {
     ...(date.getFullYear() !== currentYear && { year: "numeric" }),
   })
 }
-const formatRequestDates = (from: string, to: string, currentYear: number) =>
+const formatRequestDates = (from: string, to: string, currentYear?: number) =>
   from === to
     ? formatDate(from, currentYear)
     : `${formatDate(from, currentYear)} – ${formatDate(to, currentYear)}`
@@ -62,8 +69,98 @@ const requestStatusClass: Record<LeaveRequest["status"], string> = {
   Adjusted: "request-adjusted",
 }
 
+const LEAD_ATTENDANCE_NOTE = "Attendance is managed by you."
+const CREW_ATTENDANCE_NOTE = "Attendance is taken by your team lead."
+
+export type SelectedDayAttendanceNotes = {
+  sharedNote: string | null
+  perEventNotes: Record<string, string[]>
+}
+
+export function getSelectedDayAttendanceNotes(
+  selectedKey: string,
+  selectedEvents: readonly Pick<CalendarEvent, "id" | "dateKey">[],
+  eventScopes: readonly EventScopeInfo[],
+  workerEmail: string,
+): SelectedDayAttendanceNotes {
+  if (!selectedKey || selectedEvents.length === 0) {
+    return { sharedNote: CREW_ATTENDANCE_NOTE, perEventNotes: {} }
+  }
+  const cleanEmail = normalizeEmail(workerEmail)
+  const scopeByEventId = new Map(eventScopes.map((s) => [s.order.eventId, s]))
+
+  const eventSummaries = selectedEvents.map((event) => {
+    const scope = scopeByEventId.get(event.id)
+    if (!scope || !cleanEmail) {
+      return { id: event.id, hasLead: false, hasCrew: true, notes: [CREW_ATTENDANCE_NOTE] }
+    }
+    const activeJobs = scope.assignedJobs.filter((j) =>
+      crewWorkDays(scope.order, cleanEmail, j.job).includes(selectedKey),
+    )
+    const hasOnsiteOnDay =
+      scope.hasOnsite &&
+      (crewWorkDays(scope.order, cleanEmail).includes(selectedKey) || event.dateKey === selectedKey)
+
+    let hasProdLead = activeJobs.some((j) => j.isProductionLead)
+    let hasProdCrew = activeJobs.some((j) => !j.isProductionLead)
+    let hasOnsiteLead = hasOnsiteOnDay && scope.isOnsiteLead
+    let hasOnsiteCrew = hasOnsiteOnDay && !scope.isOnsiteLead
+
+    if (!hasProdLead && !hasProdCrew && !hasOnsiteLead && !hasOnsiteCrew) {
+      if (scope.hasOnsite) {
+        hasOnsiteLead = scope.isOnsiteLead
+        hasOnsiteCrew = !scope.isOnsiteLead
+      } else if (scope.hasProduction) {
+        hasProdLead = scope.isProductionLeadOnAnyJob
+        hasProdCrew = !scope.isProductionLeadOnAnyJob
+      } else {
+        hasOnsiteCrew = true
+      }
+    }
+
+    const hasLead = hasProdLead || hasOnsiteLead
+    const hasCrew = hasProdCrew || hasOnsiteCrew
+
+    if (hasLead && !hasCrew) {
+      return { id: event.id, hasLead: true, hasCrew: false, notes: [LEAD_ATTENDANCE_NOTE] }
+    }
+    if (hasCrew && !hasLead) {
+      return { id: event.id, hasLead: false, hasCrew: true, notes: [CREW_ATTENDANCE_NOTE] }
+    }
+
+    const notes: string[] = []
+    if (hasProdLead && hasProdCrew) {
+      notes.push(`Production: ${LEAD_ATTENDANCE_NOTE} / ${CREW_ATTENDANCE_NOTE}`)
+    } else if (hasProdLead) {
+      notes.push(`Production: ${LEAD_ATTENDANCE_NOTE}`)
+    } else if (hasProdCrew) {
+      notes.push(`Production: ${CREW_ATTENDANCE_NOTE}`)
+    }
+    if (hasOnsiteLead) {
+      notes.push(`Onsite: ${LEAD_ATTENDANCE_NOTE}`)
+    } else if (hasOnsiteCrew) {
+      notes.push(`Onsite: ${CREW_ATTENDANCE_NOTE}`)
+    }
+    return { id: event.id, hasLead, hasCrew, notes }
+  })
+
+  const allLeadOnly = eventSummaries.every((e) => e.hasLead && !e.hasCrew)
+  const allCrewOnly = eventSummaries.every((e) => e.hasCrew && !e.hasLead)
+
+  if (allLeadOnly) return { sharedNote: LEAD_ATTENDANCE_NOTE, perEventNotes: {} }
+  if (allCrewOnly) return { sharedNote: CREW_ATTENDANCE_NOTE, perEventNotes: {} }
+
+  const perEventNotes: Record<string, string[]> = {}
+  for (const summary of eventSummaries) {
+    perEventNotes[summary.id] = summary.notes
+  }
+  return { sharedNote: null, perEventNotes }
+}
+
 export default function CrewCalendar({
   events,
+  eventScopes = [],
+  workerEmail = "",
   attendanceMarks,
   personalAttendance,
   requests,
@@ -71,6 +168,8 @@ export default function CrewCalendar({
   onsiteEventLead,
 }: {
   events: CalendarEvent[]
+  eventScopes?: EventScopeInfo[]
+  workerEmail?: string
   onsiteEventLead: string
   attendanceMarks: Record<string, AttendanceMark[]>
   personalAttendance: Record<string, PersonalStatus>
@@ -106,6 +205,12 @@ export default function CrewCalendar({
   const [closingSheet, setClosingSheet] = useState(false)
   const closeTimer = useRef<number | undefined>(undefined)
   const [showAllRequests, setShowAllRequests] = useState(false)
+  const [selectedRequest, setSelectedRequest] = useState<LeaveRequest | null>(null)
+  const requestedDays = selectedRequest
+    ? (Date.parse(selectedRequest.to) - Date.parse(selectedRequest.from)) / 86_400_000 + 1
+    : 0
+  const lastRequestTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const savedScrollYRef = useRef<number | null>(null)
   const [sentNotice, setSentNotice] = useState(false)
   const [message, setMessage] = useState("")
   const [from, setFrom] = useState("")
@@ -130,13 +235,42 @@ export default function CrewCalendar({
   const earliestLeaveDate = addDays(todayKeyForLeave, 1)
   const rangeError =
     from && to && to < from ? "To date cannot be before From date." : ""
+  const existingBlockingLeaves: LeaveDateInterval[] = requests
+    .filter((request) => request.status !== "Declined")
+    .map((request) => ({
+      start:
+        request.status === "Approved" || request.status === "Adjusted"
+          ? (request.adjustedFrom ?? request.from)
+          : request.from,
+      end:
+        request.status === "Approved" || request.status === "Adjusted"
+          ? (request.adjustedTo ?? request.to)
+          : request.to,
+    }))
+  const overlapRanges =
+    from &&
+    to &&
+    from >= earliestLeaveDate &&
+    to >= earliestLeaveDate &&
+    to >= from &&
+    !dateValidationError &&
+    !rangeError
+      ? findLeaveOverlapRanges(from, to, existingBlockingLeaves)
+      : []
+  const overlapError =
+    overlapRanges.length > 0
+      ? `Overlaps existing leave on ${overlapRanges
+          .map((r) => formatRequestDates(r.start, r.end, today.getFullYear()))
+          .join(", ")}.`
+      : ""
   const canSubmit = Boolean(
     message.trim() &&
-      from >= earliestLeaveDate &&
-      to >= earliestLeaveDate &&
-      to >= from &&
-      !rangeError &&
-      !dateValidationError,
+    from >= earliestLeaveDate &&
+    to >= earliestLeaveDate &&
+    to >= from &&
+    !rangeError &&
+    !dateValidationError &&
+    !overlapError,
   )
   const messageCountClass =
     message.length >= 1000
@@ -252,8 +386,8 @@ export default function CrewCalendar({
       : ""
   const selectedEvents = selectedKey
     ? events.filter(
-        (e) => e.days.includes(selectedKey) || e.dateKey === selectedKey,
-      )
+      (e) => e.days.includes(selectedKey) || e.dateKey === selectedKey,
+    )
     : []
   const reserved = new Set(events.flatMap((e) => e.days))
   const leaveDays = new Set<string>()
@@ -278,10 +412,35 @@ export default function CrewCalendar({
   const selectedAssigned = selectedKey ? reserved.has(selectedKey) : false
   const selectedAttendance = selectedKey ? (attendanceMarks[selectedKey] ?? []) : []
   const selectedLeave = selectedKey ? leaveDays.has(selectedKey) : false
+  const selectedAttendanceNotes = getSelectedDayAttendanceNotes(
+    selectedKey,
+    selectedEvents,
+    eventScopes,
+    workerEmail,
+  )
   const closeViewer = () => {
     viewerUrls.current.forEach((url) => URL.revokeObjectURL(url))
     viewerUrls.current = []
     setViewerPhotos(null)
+  }
+  const openRequestDetails = (
+    request: LeaveRequest,
+    trigger: HTMLButtonElement,
+  ) => {
+    lastRequestTriggerRef.current = trigger
+    savedScrollYRef.current = window.scrollY
+    setSelectedRequest(request)
+  }
+  const closeRequestDetails = () => {
+    const scrollY = savedScrollYRef.current
+    const trigger = lastRequestTriggerRef.current
+    setSelectedRequest(null)
+    requestAnimationFrame(() => {
+      trigger?.focus({ preventScroll: true })
+      if (scrollY !== null) {
+        window.scrollTo({ top: scrollY })
+      }
+    })
   }
   const openViewer = (photos: LeavePhoto[], index: number) => {
     closeViewer()
@@ -396,6 +555,7 @@ export default function CrewCalendar({
       !canSubmit ||
       from < earliest ||
       to < earliest ||
+      Boolean(overlapError) ||
       leaveSubmitLock.current
     )
       return
@@ -508,27 +668,27 @@ export default function CrewCalendar({
               const column = (leadingDays + day - 1) % 7
               const leaveEdges = onLeave
                 ? [
-                    !leaveDays.has(addDays(dayKey, -1))
-                      ? "calendar-leave-inset-left"
-                      : column === 0
-                        ? "calendar-leave-edge-left"
-                        : "",
-                    !leaveDays.has(addDays(dayKey, 1))
-                      ? "calendar-leave-inset-right"
-                      : column === 6
-                        ? "calendar-leave-edge-right"
-                        : "",
-                  ].join(" ")
+                  !leaveDays.has(addDays(dayKey, -1))
+                    ? "calendar-leave-inset-left"
+                    : column === 0
+                      ? "calendar-leave-edge-left"
+                      : "",
+                  !leaveDays.has(addDays(dayKey, 1))
+                    ? "calendar-leave-inset-right"
+                    : column === 6
+                      ? "calendar-leave-edge-right"
+                      : "",
+                ].join(" ")
                 : ""
               const dayMarks = [
                 ...(assigned
                   ? [
-                      {
-                        key: "assigned",
-                        className: "mark-assigned",
-                        title: "Assigned",
-                      },
-                    ]
+                    {
+                      key: "assigned",
+                      className: "mark-assigned",
+                      title: "Assigned",
+                    },
+                  ]
                   : []),
                 ...attendance.map((status) => ({
                   key: status,
@@ -538,21 +698,15 @@ export default function CrewCalendar({
                 ...(onLeave
                   ? [{ key: "leave", className: "mark-leave", title: "Leave" }]
                   : []),
-                ...(hasEvent
-                  ? [{ key: "event", className: "mark-event", title: "Event" }]
-                  : []),
               ].slice(0, 3)
               return (
                 <button
                   key={day}
-                  className={`calendar-day ${
-                    selectedDay === day ? "calendar-day-selected" : ""
-                  } ${isToday ? "calendar-day-today" : ""} ${
-                    onLeave ? `calendar-day-leave ${leaveEdges}` : ""
-                  }`}
-                  aria-label={`${day} ${selectedMonth} ${viewDate.getFullYear()} ${
-                    assigned ? "Assigned" : ""
-                  } ${attendance.join(" ")} ${onLeave ? "Leave" : ""}`}
+                  className={`calendar-day ${selectedDay === day ? "calendar-day-selected" : ""
+                    } ${isToday ? "calendar-day-today" : ""} ${onLeave ? `calendar-day-leave ${leaveEdges}` : ""
+                    }`}
+                  aria-label={`${day} ${selectedMonth} ${viewDate.getFullYear()} ${assigned ? "Assigned" : ""
+                    } ${attendance.join(" ")} ${onLeave ? "Leave" : ""}${hasEvent ? ", Event start" : ""}`}
                   aria-current={isToday ? "date" : undefined}
                   aria-pressed={selectedDay === day}
                   onClick={() => setSelectedDay(day)}
@@ -566,6 +720,11 @@ export default function CrewCalendar({
                         title={mark.title}
                       />
                     ))}
+                    {hasEvent && (
+                      <Star className="calendar-event-start" size={9} aria-hidden="true">
+                        <title>Event start</title>
+                      </Star>
+                    )}
                   </span>
                 </button>
               )
@@ -645,6 +804,9 @@ export default function CrewCalendar({
                             .join(" · ")}
                           {event.onsite && ` · ${event.time} · ${event.venue}`}
                         </small>
+                        {selectedAttendanceNotes.perEventNotes[event.id]?.map((note) => (
+                          <small key={note}>{note}</small>
+                        ))}
                       </div>
                     </div>
                   ))}
@@ -659,12 +821,15 @@ export default function CrewCalendar({
               )}
             </>
           )}
-          <div className="calendar-note">
-            <p>
-              Attendance is taken by your team lead.{" "}
-              {onsiteEventLead && "Today’s Event Lead · " + onsiteEventLead}
-            </p>
-          </div>
+          {(selectedAttendanceNotes.sharedNote || onsiteEventLead) && (
+            <div className="calendar-note">
+              <p>
+                {selectedAttendanceNotes.sharedNote}
+                {selectedAttendanceNotes.sharedNote && onsiteEventLead ? " " : ""}
+                {onsiteEventLead && "Today’s Event Lead · " + onsiteEventLead}
+              </p>
+            </div>
+          )}
         </aside>
       </div>
       <section className="panel-card leave-panel">
@@ -695,15 +860,13 @@ export default function CrewCalendar({
         {showForm &&
           createPortal(
             <div
-              className={`leave-sheet-backdrop${
-                closingSheet ? " is-closing" : ""
-              }`}
+              className={`leave-sheet-backdrop${closingSheet ? " is-closing" : ""
+                }`}
               onClick={closeSheet}
             >
               <div
-                className={`leave-sheet${
-                  sheetDragOffset !== 0 ? " is-dragging" : ""
-                }${closingSheet ? " is-closing" : ""}`}
+                className={`leave-sheet${sheetDragOffset !== 0 ? " is-dragging" : ""
+                  }${closingSheet ? " is-closing" : ""}`}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="leave-sheet-title"
@@ -733,98 +896,99 @@ export default function CrewCalendar({
                   </button>
                 </header>
                 <OverlayContainerProvider value={sheetRef}>
-                <div className="leave-form leave-sheet-body">
-                  <div>
-                    <label
-                      className="field-label leave-message-label"
-                      htmlFor="leave-message"
-                    >
-                      <span>Message</span>
-                      <span
-                        className={`leave-message-count ${messageCountClass}`}
+                  <div className="leave-form leave-sheet-body">
+                    <div>
+                      <label
+                        className="field-label leave-message-label"
+                        htmlFor="leave-message"
                       >
-                        {message.length}/1000
-                      </span>
-                    </label>
-                    <textarea
-                      id="leave-message"
-                      maxLength={1000}
-                      value={message}
-                      onChange={(e) => setMessage(e.target.value)}
-                      placeholder="Share the reason for your request"
-                    />
-                  </div>
-                  <div className="leave-date-fields">
-                    <DateField
-                      id="leave-from"
-                      label="From date"
-                      value={from}
-                      min={earliestLeaveDate}
-                      onChange={handleFromChange}
-                    />
-                    <DateField
-                      id="leave-to"
-                      label="To date"
-                      value={to}
-                      min={from || earliestLeaveDate}
-                      onChange={handleToChange}
-                    />
-                    {(!from ||
-                      toNeedsSelection ||
-                      dateValidationError ||
-                      rangeError) && (
-                      <div className="leave-date-guidance">
-                        {!dateValidationError && !rangeError && (
-                          <p className="date-field-hint">
-                            {!from
-                              ? "Leave can be requested from tomorrow onward."
-                              : "Choose an end date"}
-                          </p>
+                        <span>Message</span>
+                        <span
+                          className={`leave-message-count ${messageCountClass}`}
+                        >
+                          {message.length}/1000
+                        </span>
+                      </label>
+                      <textarea
+                        id="leave-message"
+                        maxLength={1000}
+                        value={message}
+                        onChange={(e) => setMessage(e.target.value)}
+                        placeholder="Share the reason for your request"
+                      />
+                    </div>
+                    <div className="leave-date-fields">
+                      <DateField
+                        id="leave-from"
+                        label="From date"
+                        value={from}
+                        min={earliestLeaveDate}
+                        onChange={handleFromChange}
+                      />
+                      <DateField
+                        id="leave-to"
+                        label="To date"
+                        value={to}
+                        min={from || earliestLeaveDate}
+                        onChange={handleToChange}
+                      />
+                      {(!from ||
+                        toNeedsSelection ||
+                        dateValidationError ||
+                        rangeError ||
+                        overlapError) && (
+                          <div className="leave-date-guidance">
+                            {!dateValidationError && !rangeError && !overlapError && (
+                              <p className="date-field-hint">
+                                {!from
+                                  ? "Leave can be requested from tomorrow onward."
+                                  : "Choose an end date"}
+                              </p>
+                            )}
+                            {(dateValidationError || rangeError || overlapError) && (
+                              <p className="error-text" role="alert">
+                                {dateValidationError || rangeError || overlapError}
+                              </p>
+                            )}
+                          </div>
                         )}
-                        {(dateValidationError || rangeError) && (
-                          <p className="error-text" role="alert">
-                            {dateValidationError || rangeError}
-                          </p>
-                        )}
-                      </div>
-                    )}
+                    </div>
+                    <div className="leave-attachment-group">
+                      <ProofUpload
+                        id="leave-proof"
+                        title="Attach proof"
+                        files={attachmentFiles}
+                        onChange={(files) => {
+                          setAttachmentFiles(files)
+                          setAttachmentError("")
+                        }}
+                        onFilesSelected={addAttachments}
+                        onView={(index) =>
+                          openViewer(
+                            attachmentFiles.map((file, fileIndex) => ({
+                              id: `${file.name}-${fileIndex}`,
+                              label: file.name,
+                              file,
+                            })),
+                            index,
+                          )
+                        }
+                        maxFiles={3}
+                        className="leave-attachments compact-proof-upload"
+                        compact
+                        accept=".jpg,.jpeg,.png,.webp,.heic,image/jpeg,image/png,image/webp,image/heic"
+                        optionalLabel="Optional"
+                        counter={`${attachmentFiles.length} of 3`}
+                        disabledLabel="Maximum of 3 photos"
+                        hint="Medical certificate or other proof. For Warehouse Operations review."
+                      />
+                      {attachmentError && (
+                        <p className="error-text" role="alert">
+                          {attachmentError}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="leave-attachment-group">
-                    <ProofUpload
-                      id="leave-proof"
-                      title="Attach proof"
-                      files={attachmentFiles}
-                      onChange={(files) => {
-                        setAttachmentFiles(files)
-                        setAttachmentError("")
-                      }}
-                      onFilesSelected={addAttachments}
-                      onView={(index) =>
-                        openViewer(
-                          attachmentFiles.map((file, fileIndex) => ({
-                            id: `${file.name}-${fileIndex}`,
-                            label: file.name,
-                            file,
-                          })),
-                          index,
-                        )
-                      }
-                      maxFiles={3}
-                      className="leave-attachments compact-proof-upload"
-                      compact
-                      accept=".jpg,.jpeg,.png,.webp,.heic,image/jpeg,image/png,image/webp,image/heic"
-                      optionalLabel="Optional"
-                      counter={`${attachmentFiles.length} of 3`}
-                      disabledLabel="Maximum of 3 photos"
-                      hint="Medical certificate or other proof. For Warehouse Operations review."
-                    />
-                    {attachmentError && (
-                      <p className="error-text" role="alert">
-                        {attachmentError}
-                      </p>
-                    )}
-                  </div>
-                </div>
                 </OverlayContainerProvider>
                 <footer className="leave-sheet-footer">
                   <button
@@ -853,58 +1017,68 @@ export default function CrewCalendar({
               {[...requests]
                 .sort((a, b) => b.id - a.id)
                 .slice(0, showAllRequests ? undefined : 3)
-                .map((request) => (
-                  <article className="leave-request" key={request.id}>
-                    <div className="leave-request-heading">
-                      <span className="leave-request-dates">
-                        {formatRequestDates(
-                          request.adjustedFrom ?? request.from,
-                          request.adjustedTo ?? request.to,
-                          today.getFullYear(),
-                        )}
-                      </span>
-                      <span
-                        className={`task-state request-status ${requestStatusClass[request.status]}`}
-                      >
-                        {request.status}
-                      </span>
-                    </div>
-                    {(request.type ||
-                      request.message ||
-                      request.photos?.length) && (
-                      <div className="leave-request-reason">
-                        <span className="leave-request-reason-text">
-                          {request.type && (
-                            <span>
-                              {request.type}
-                              {request.message && " · "}
-                            </span>
-                          )}
-                          {request.message}
+                .map((request) => {
+                  const displayDates = formatRequestDates(
+                    request.adjustedFrom ?? request.from,
+                    request.adjustedTo ?? request.to,
+                    today.getFullYear(),
+                  )
+                  return (
+                    <article className="leave-request" key={request.id}>
+                      <button
+                        type="button"
+                        className="leave-request-trigger"
+                        aria-label={`View leave request details for ${displayDates}`}
+                        onClick={(e) =>
+                          openRequestDetails(request, e.currentTarget)
+                        }
+                      />
+                      <div className="leave-request-heading">
+                        <span className="leave-request-dates">
+                          {displayDates}
                         </span>
-                        {request.photos?.length ? (
-                          <button
-                            type="button"
-                            className="leave-request-photos"
-                            aria-label={`View ${request.photos.length} ${
-                              request.photos.length === 1 ? "photo" : "photos"
-                            }`}
-                            onClick={() => openViewer(request.photos!, 0)}
-                          >
-                            <Camera size={12} aria-hidden="true" />
-                            {request.photos.length}{" "}
-                            {request.photos.length === 1 ? "photo" : "photos"}
-                          </button>
-                        ) : null}
+                        <span
+                          className={`task-state request-status ${requestStatusClass[request.status]}`}
+                        >
+                          {request.status}
+                        </span>
                       </div>
-                    )}
-                    {request.decisionNote && (
-                      <div className="leave-request-note">
-                        Manager’s note: {request.decisionNote}
-                      </div>
-                    )}
-                  </article>
-                ))}
+                      {(request.type ||
+                        request.message ||
+                        request.photos?.length) && (
+                          <div className="leave-request-reason">
+                            <span className="leave-request-reason-text">
+                              {request.type && (
+                                <span>
+                                  {request.type}
+                                  {request.message && " · "}
+                                </span>
+                              )}
+                              {request.message}
+                            </span>
+                            {request.photos?.length ? (
+                              <button
+                                type="button"
+                                className="leave-request-photos"
+                                aria-label={`View ${request.photos.length} ${request.photos.length === 1 ? "photo" : "photos"
+                                  }`}
+                                onClick={() => openViewer(request.photos!, 0)}
+                              >
+                                <Camera size={12} aria-hidden="true" />
+                                {request.photos.length}{" "}
+                                {request.photos.length === 1 ? "photo" : "photos"}
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
+                      {request.decisionNote && (
+                        <div className="leave-request-note">
+                          Manager’s note: {request.decisionNote}
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
             </div>
             {requests.length > 3 && (
               <button
@@ -924,6 +1098,128 @@ export default function CrewCalendar({
           <p className="form-intro leave-empty">No leave requests yet.</p>
         )}
       </section>
+      <Modal
+        open={Boolean(selectedRequest) && !viewerPhotos}
+        onClose={closeRequestDetails}
+        title="Leave request details"
+        hideHeader
+        compact
+        panelClassName={selectedRequest?.status === "Waiting for checking"
+          ? "leave-request-details-modal max-w-[400px]! pb-0!"
+          : "leave-request-details-modal max-w-[400px]!"}
+      >
+        {selectedRequest && (
+          <div className="space-y-4 text-sm">
+            <header className="-mx-5 flex items-center justify-between gap-3 border-b border-line px-5 pb-3">
+              <h2 className="text-[15px] font-semibold text-foreground">Leave request details</h2>
+              <button
+                type="button"
+                aria-label="Close leave request details"
+                onClick={closeRequestDetails}
+                className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-elev hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="rounded-xl border border-line bg-elev/35 px-3.5 py-3">
+              <div className="flex items-center gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-card text-muted-foreground">
+                  <CalendarDays size={16} aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Requested dates</p>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <p className="font-semibold text-foreground">
+                      {formatRequestDates(selectedRequest.from, selectedRequest.to)}
+                    </p>
+                    {requestedDays > 0 && (
+                      <span className="text-xs text-muted-foreground">
+                        · {requestedDays} {requestedDays === 1 ? "day" : "days"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <span className={`task-state request-status mt-2.5 ${requestStatusClass[selectedRequest.status]}`}>
+                {selectedRequest.status}
+              </span>
+              {((selectedRequest.adjustedFrom ?? selectedRequest.from) !== selectedRequest.from ||
+                (selectedRequest.adjustedTo ?? selectedRequest.to) !== selectedRequest.to) && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-line pt-2.5">
+                  <p className="text-xs text-muted-foreground">Approved dates</p>
+                  <p className="text-xs font-semibold text-foreground">
+                    {formatRequestDates(
+                      selectedRequest.adjustedFrom ?? selectedRequest.from,
+                      selectedRequest.adjustedTo ?? selectedRequest.to,
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <details className="group space-y-2.5 border-t border-line pt-3">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm text-xs font-semibold text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={13} aria-hidden="true" className="transition-transform group-open:rotate-90" />
+                <span className="flex-1">{selectedRequest.photos?.length ? "Reason & attached photos" : "Reason"}</span>
+                {Boolean(selectedRequest.photos?.length) && (
+                  <span className="font-medium tabular-nums text-muted-foreground">
+                    {selectedRequest.photos?.length} {selectedRequest.photos?.length === 1 ? "photo" : "photos"}
+                  </span>
+                )}
+              </summary>
+              <p className="whitespace-pre-wrap break-words leading-relaxed text-muted-foreground">
+                {selectedRequest.type && (
+                  <span className="font-semibold">
+                    {selectedRequest.type}
+                    {selectedRequest.message ? " · " : ""}
+                  </span>
+                )}
+                {selectedRequest.message || (!selectedRequest.type && "No reason provided.")}
+              </p>
+              {selectedRequest.submittedAt && Boolean(selectedRequest.photos?.length) && (
+                <p className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-y border-dashed border-line py-2.5 text-xs text-muted-foreground">
+                  <span>Submitted</span>
+                  <time dateTime={selectedRequest.submittedAt}>{fmtDateTime(Date.parse(selectedRequest.submittedAt))}</time>
+                </p>
+              )}
+              {Boolean(selectedRequest.photos?.length) && (
+                <div className="flex flex-wrap gap-2">
+                  {selectedRequest.photos?.map((photo, index, photos) => (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      aria-label={`View ${photo.label || `photo ${index + 1}`}`}
+                      onClick={() => openViewer(photos, index)}
+                      className="grid h-11 w-25 cursor-zoom-in place-items-center overflow-hidden rounded-lg border border-line bg-elev/40 text-muted-foreground transition-colors hover:border-fg/30 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {photo.src ? (
+                        <img src={photo.src} alt="" loading="lazy" className="size-full object-cover" />
+                      ) : (
+                        <Camera size={20} aria-hidden="true" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </details>
+
+            {selectedRequest.decisionNote && (
+              <div className="rounded-xl border border-line bg-elev/35 px-3.5 py-3">
+                <h3 className="text-xs font-semibold text-foreground">Warehouse decision note</h3>
+                <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-muted-foreground">
+                  {selectedRequest.decisionNote}
+                </p>
+              </div>
+            )}
+            {selectedRequest.status === "Waiting for checking" && (
+              <p className="-mx-5 border-t border-line px-5 py-2.5 text-center text-xs text-muted-foreground">
+                You'll be notified once this request is reviewed.
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
       {viewerPhotos && (
         <ReferencePhotoViewer
           photos={viewerPhotos}

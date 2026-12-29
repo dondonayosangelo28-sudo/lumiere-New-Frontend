@@ -11,6 +11,7 @@ import {
   Star,
 } from "lucide-react"
 import Drawer from "../../../components/overlay/Drawer"
+import FullscreenPhotoViewer from "../../../components/overlay/FullscreenPhotoViewer"
 import DatePicker from "../../../components/ui/DatePicker"
 import Tooltip from "../../../components/ui/Tooltip"
 import {
@@ -1340,6 +1341,7 @@ function AssetDetailBody({
   state: ReturnType<typeof useOperationsStore>
   todayKey: string
 }) {
+  const [photoPreview, setPhotoPreview] = useState<{ updateId: string; index: number } | null>(null)
   const status = getV0AssetStatus(job)
   const prog = getJobProgressMetrics(job)
   const expected = getExpectedProgress(
@@ -1376,6 +1378,7 @@ function AssetDetailBody({
     ]),
   )
   const updates = getJobSubmissionHistory(job)
+  const previewUpdate = updates.find((update) => update.id === photoPreview?.updateId)
   const deadlinePassed = todayKey > bundle.bounds.deadlineDate
 
   const ringRadius = 38
@@ -1564,12 +1567,19 @@ function AssetDetailBody({
                 {u.photos.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {u.photos.map((src, i) => (
-                      <Visual
+                      <button
                         key={`${u.id}-${i}`}
-                        src={src}
-                        label={`${job.spec.name} evidence ${i + 1}`}
-                        className="size-16 rounded-lg object-cover"
-                      />
+                        type="button"
+                        aria-label={`View ${job.spec.name} evidence ${i + 1}`}
+                        onClick={() => setPhotoPreview({ updateId: u.id, index: i })}
+                        className="block size-16 cursor-zoom-in overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Visual
+                          src={src}
+                          label={`${job.spec.name} evidence ${i + 1}`}
+                          className="size-full object-cover"
+                        />
+                      </button>
                     ))}
                   </div>
                 )}
@@ -1578,6 +1588,16 @@ function AssetDetailBody({
           </div>
         )}
       </div>
+      {photoPreview && previewUpdate?.photos[photoPreview.index] && (
+        <FullscreenPhotoViewer
+          photos={previewUpdate.photos}
+          index={photoPreview.index}
+          label={`${job.spec.name} · Production photo`}
+          downloadPrefix="production-update"
+          onIndexChange={(index) => setPhotoPreview({ ...photoPreview, index })}
+          onClose={() => setPhotoPreview(null)}
+        />
+      )}
 
       {/* Next Update Notice */}
       <div className="rounded-xl border border-line bg-elev/30 p-3.5 text-xs space-y-1">

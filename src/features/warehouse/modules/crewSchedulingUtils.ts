@@ -130,6 +130,15 @@ export function getOnsiteGuestRange(
   }
 }
 
+export function clampOnsiteCrewCount(
+  rawCount: number,
+  bounds: { minCrew: number; maxCrew: number },
+): number {
+  const floored = Math.floor(rawCount)
+  if (!Number.isFinite(floored)) return bounds.minCrew
+  return Math.min(bounds.maxCrew, Math.max(bounds.minCrew, floored))
+}
+
 export function getManilaTodayKey(): string {
   return CA_FMT.format(new Date())
 }

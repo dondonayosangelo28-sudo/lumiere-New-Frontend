@@ -518,6 +518,9 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   const menuBackdrop = useOverlayPresence(menu === 'user', 200)
   const name = accountName(account)
   const ini = initials(name)
+  const accountMenuLabel = account.role === 'Warehouse Operations Manager' && account.firstName === 'Warehouse Operations'
+    ? 'Warehouse'
+    : account.firstName
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -805,7 +808,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                 <div className="relative">
                   <button onClick={() => toggle('user')} aria-expanded={menu === 'user'} aria-haspopup="menu" className={cx('flex h-8 items-center gap-2 rounded-full pl-1 pr-2', chip)}>
                     <span className="grid size-6 place-items-center rounded-full border-2 border-edge bg-[#3c3d41] text-[10px] text-white" aria-hidden>{ini}</span>
-                    <span className="hidden max-w-[160px] truncate text-[14px] font-semibold sm:inline">{account.firstName}</span>
+                    <span className="hidden max-w-[160px] truncate text-[14px] font-semibold sm:inline">{accountMenuLabel}</span>
                     <span className="sr-only">Account menu for {name}</span>
                     <ChevronDown size={16} className={cx('text-muted-foreground transition-transform duration-200', menu === 'user' && 'rotate-180')} />
                   </button>
@@ -824,7 +827,6 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
                         <div className="min-w-0">
                           <p className="truncate text-[15px] font-semibold leading-tight">{name}</p>
                           <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{account.email}</p>
-                          <p className="mt-1 inline-flex rounded-full border border-edge px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">{account.role}</p>
                         </div>
                       </div>
                       <div className="py-1.5">
@@ -910,6 +912,12 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
   }, [studio])
   const isGroundCrew = account.role === 'Ground Crew'
   const isSettingsRoute = route.startsWith('settings')
+  const isWarehouse = account.role === 'Warehouse Operations Manager'
+  useEffect(() => {
+    if (!isWarehouse) return
+    document.documentElement.classList.add('warehouse-hide-page-scrollbar')
+    return () => document.documentElement.classList.remove('warehouse-hide-page-scrollbar')
+  }, [isWarehouse])
   useEffect(() => {
     if (!isGroundCrew) return
     document.documentElement.classList.add('gc-hide-mobile-scrollbar')

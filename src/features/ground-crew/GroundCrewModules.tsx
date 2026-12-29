@@ -63,6 +63,20 @@ export default function GroundCrewModulePage({
   const [searchQuery, setSearchQuery] = useState("")
   const [filter, setFilter] = useState("All")
   const [read, setRead] = useState(() => getNotificationReadSet(actor.email))
+  const [, setLoadingClock] = useState(0)
+  const now = Date.now()
+  useEffect(() => {
+    const nextLoadingTime = store.orderRequests.reduce((next, order) => {
+      const scheduled = Date.parse(order.scheduledWarehouseLoadingAt ?? "")
+      return scheduled > now && !order.warehouseClosed ? Math.min(next, scheduled) : next
+    }, Infinity)
+    if (!Number.isFinite(nextLoadingTime)) return
+    const timer = window.setTimeout(
+      () => setLoadingClock((revision) => revision + 1),
+      Math.min(Math.max(0, nextLoadingTime - Date.now()), 2_147_483_647),
+    )
+    return () => window.clearTimeout(timer)
+  }, [store.orderRequests, now])
   useEffect(() => {
     const sync = () => setRead(getNotificationReadSet(actor.email))
     sync()
@@ -75,6 +89,7 @@ export default function GroundCrewModulePage({
   const { entries, notifications, todayKey, marks, myLeaves } = buildWorkspace(
     store,
     actor.email,
+    now,
   )
   const unread = notifications.filter((n) => !read.has(n.id))
   const list = () =>
@@ -185,14 +200,16 @@ export default function GroundCrewModulePage({
           onOpen: () => openAsset(asset.id, index, "Home"),
         })
       }
-      if (
-        event.onsite &&
-        (scope.myOnsiteSchedules.some((s) => shiftDays(s).includes(todayKey)) ||
+      const showOnsiteSteps =
+        scope.myOnsiteSchedules.some((s) => shiftDays(s).includes(todayKey)) ||
           (event.dispatchDate <= todayKey && todayKey <= scope.eventEndDate) ||
-          (scope.stageStatus.departedWarehouse &&
-            !scope.stageStatus.pulloutDone))
-      ) {
+          (scope.stageStatus.departedWarehouse && !scope.stageStatus.pulloutDone)
+      const scheduledLoadingStarted =
+        Date.parse(scope.order.scheduledWarehouseLoadingAt ?? "") <= now &&
+        todayKey <= scope.eventEndDate
+      if (event.onsite && (showOnsiteSteps || scheduledLoadingStarted)) {
         for (const stage of onsiteStages) {
+          if (!showOnsiteSteps && stage !== "loading") continue
           const Icon = stageIcons[stage],
             locked = locks[stage]
           const done = !!stages.records[stage]?.completed
@@ -318,6 +335,7 @@ export default function GroundCrewModulePage({
     if (moduleKey === "calendar") {
       const requests: LeaveRequest[] = myLeaves.map((l) => ({
         id: Date.parse(l.submittedAt),
+        submittedAt: l.submittedAt,
         from: l.requestedStart,
         to: l.requestedEnd,
         message: l.message,
@@ -341,6 +359,8 @@ export default function GroundCrewModulePage({
           requests={requests}
           setRequests={sendLeave}
           events={entries.map((e) => e.event)}
+          eventScopes={entries.map((e) => e.scope)}
+          workerEmail={account.email}
           attendanceMarks={marks}
           personalAttendance={Object.fromEntries(
             Object.entries(marks).map(([day, values]) => [day, values[0]]),
@@ -418,7 +438,20 @@ export default function GroundCrewModulePage({
     function attendanceLabel(group: "Onsite" | "Production") {
       const rows = attendance.filter((r) => r.group === group)
       if (rows.length) return rows.every((r) => r.done) ? "Submitted" : "Open"
-      const status = attendanceWindowState(event, todayKey, group, false)
+      const hasSubmittedLogs =
+        group === "Production"
+          ? scope.assignedJobs.some((j) =>
+              (j.job.contributions ?? []).some((l) => l.status !== "Sent back"),
+            )
+          : (scope.order.eventContributions ?? []).some(
+              (l) => l.status !== "Sent back",
+            )
+      const status = attendanceWindowState(
+        event,
+        todayKey,
+        group,
+        hasSubmittedLogs,
+      )
       return status.open ? "No shift today" : status.text
     }
     const audit = scope.isOnsiteLead && scope.stageStatus.pulloutDone

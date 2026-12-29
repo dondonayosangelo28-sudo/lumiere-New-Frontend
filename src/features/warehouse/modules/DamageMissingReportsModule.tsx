@@ -13,9 +13,11 @@ import {
 } from "lucide-react"
 import { SelectField } from "../../../components/admin/AdminKit"
 import Drawer from "../../../components/overlay/Drawer"
+import FullscreenPhotoViewer from "../../../components/overlay/FullscreenPhotoViewer"
 import Modal from "../../../components/overlay/Modal"
 import DatePicker from "../../../components/ui/DatePicker"
 import ExportMenu from "../../../components/ui/ExportMenu"
+import { getCheckpointPhotos } from "../../ground-crew/reference-photos"
 import {
   Badge,
   Button,
@@ -1516,7 +1518,7 @@ function ReportDrawerBody({
 }) {
   const [rejectReason, setRejectReason] = useState("")
   const [rejectNote, setRejectNote] = useState("")
-  const [zoomPhoto, setZoomPhoto] = useState<string | null>(null)
+  const [photoPreview, setPhotoPreview] = useState<{ reportId: string; index: number } | null>(null)
   const [copiedSig, setCopiedSig] = useState(false)
   const [followUpOpen, setFollowUpOpen] = useState(false)
 
@@ -1560,7 +1562,7 @@ function ReportDrawerBody({
       ? report.inventoryAdjustedQty ?? report.quantity
       : 0
 
-  const photos = report.photoUrl ? [report.photoUrl] : []
+  const photos = getCheckpointPhotos(report)
 
   const eligibleTrips = useMemo(() => {
     if (report.reportType !== "Damage" || !order) return []
@@ -1801,9 +1803,9 @@ function ReportDrawerBody({
               >
                 <button
                   type="button"
-                  aria-label={`Zoom evidence photo ${idx + 1} for ${report.itemName}`}
-                  onClick={() => setZoomPhoto(src)}
-                  className="block w-full transition-opacity hover:opacity-90"
+                  aria-label={`View evidence photo ${idx + 1} for ${report.itemName}`}
+                  onClick={() => setPhotoPreview({ reportId: report.id, index: idx })}
+                  className="block w-full cursor-zoom-in transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <Visual
                     src={src}
@@ -2214,23 +2216,16 @@ function ReportDrawerBody({
         </div>
       </Modal>
 
-      {/* Photo Zoom Modal */}
-      <Modal
-        open={zoomPhoto !== null}
-        onClose={() => setZoomPhoto(null)}
-        title={`${report.itemName} · Crew evidence photo`}
-        panelClassName="max-w-3xl"
-      >
-        {zoomPhoto && (
-          <div className="overflow-hidden rounded-xl border border-line bg-black/40">
-            <img
-              src={zoomPhoto}
-              alt={`Evidence photo for ${report.itemName}`}
-              className="max-h-[70vh] w-full object-contain"
-            />
-          </div>
-        )}
-      </Modal>
+      {photoPreview?.reportId === report.id && photos[photoPreview.index] && (
+        <FullscreenPhotoViewer
+          photos={photos}
+          index={photoPreview.index}
+          label={`${report.itemName} · Crew evidence photo`}
+          downloadPrefix="damage-missing-evidence"
+          onIndexChange={(index) => setPhotoPreview({ reportId: report.id, index })}
+          onClose={() => setPhotoPreview(null)}
+        />
+      )}
     </div>
   )
 }

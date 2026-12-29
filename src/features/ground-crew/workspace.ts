@@ -2,6 +2,7 @@ import {
   getEventManifestLines,
   getEventOutboundDepartureState,
   getPostEventPullOutReadiness,
+  getScheduledLoadingLock,
   type OperationsStoreState,
   type WorkerContributionLog,
 } from "../../operations/store"
@@ -177,7 +178,7 @@ function checkpoints(state: OperationsStoreState, scope: EventScopeInfo) {
   return { items, names, stages, locks }
 }
 
-export function buildWorkspace(state: OperationsStoreState, email: string) {
+export function buildWorkspace(state: OperationsStoreState, email: string, now = Date.now()) {
   const data = getGroundCrewWorkspaceData(state, email)
   const { todayKey } = data
   const marks: Record<string, ("Present" | "Absent" | "No report")[]> = {}
@@ -301,7 +302,9 @@ export function buildWorkspace(state: OperationsStoreState, email: string) {
     for (const stage of onsiteStages) {
       const { stages, locks } = checkpointsForEvent
       if (stages.records[stage]?.completed) continue
-      const blocked = onsiteLockReason(event, todayKey, stage, stages)
+      const blocked = stage === "loading" && order.scheduledWarehouseLoadingAt
+        ? getScheduledLoadingLock(state, order, now)
+        : onsiteLockReason(event, todayKey, stage, stages)
       if (order.warehouseClosed) locks[stage] = "Event closed"
       else if (
         blocked &&

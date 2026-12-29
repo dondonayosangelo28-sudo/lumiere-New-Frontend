@@ -21,6 +21,7 @@ import type {
   StockAllocationLine,
   WarehouseInventoryItem,
   WarehouseOrderRequest,
+  WorkerContributionLog,
 } from "./types"
 
 export const OPERATIONS_STORAGE_KEY = "lumiere.operations.store.v51"
@@ -193,6 +194,138 @@ function migrateBuiltinDisplayName(email: string | undefined, currentName: strin
   const mapping = BUILTIN_DEFAULT_NAME_RENAME_BY_EMAIL[email.trim().toLowerCase()]
   if (!mapping) return currentName
   return currentName.trim() === mapping.oldName ? mapping.newName : currentName
+}
+
+function backfillAngeloOnsiteAttendance(order: WarehouseOrderRequest): void {
+  const targetDate = "2026-12-18"
+  const submittedAt = "2026-12-18T06:15:00.000Z"
+  const leadEmail = (order.teamLeadEmail ?? "crew5@demo.com").trim().toLowerCase()
+  const leadName = order.teamLeadName?.trim() || "Ground Crew 5"
+  const existing = (order.eventContributions ??= [])
+  const schedules = (order.eventSchedules ?? []).filter(
+    (s) =>
+      s.status === "scheduled" &&
+      Boolean(s.dailyProductiveHoursByManilaDate?.[targetDate]),
+  )
+  for (const sched of schedules) {
+    const cleanEmail = sched.crewEmail.trim().toLowerCase()
+    if (!cleanEmail) continue
+    const alreadyExists = existing.some(
+      (c) =>
+        c.crewEmail.trim().toLowerCase() === cleanEmail &&
+        c.manilaDate === targetDate,
+    )
+    if (alreadyExists) continue
+    const matchedAssignment = (order.eventAssignments ?? []).find(
+      (a) => a.crewEmail.trim().toLowerCase() === cleanEmail,
+    )
+    const hours =
+      sched.dailyProductiveHoursByManilaDate?.[targetDate] ??
+      sched.plannedProductiveHours ??
+      8
+    existing.push({
+      id: `wcl-seed-evt-angelo-22-${cleanEmail.split("@")[0]}-${targetDate}`,
+      assignmentId:
+        sched.assignmentId ??
+        matchedAssignment?.id ??
+        `lead-onsite-${order.eventId}`,
+      eventId: order.eventId,
+      crewEmail: cleanEmail,
+      crewName: sched.crewName || matchedAssignment?.crewName || cleanEmail,
+      manilaDate: targetDate,
+      attendance: "Present",
+      actualProductiveHours: hours,
+      contributionSummary: `Onsite attendance marked Present by ${leadName} on ${targetDate}.`,
+      photoUrls: [],
+      submittedByEmail: leadEmail,
+      submittedByName: leadName,
+      submittedAt,
+      updatedAt: submittedAt,
+      status: "Submitted",
+      decisionHistory: [
+        {
+          action: "Submitted",
+          actorEmail: leadEmail,
+          actorName: leadName,
+          at: submittedAt,
+          note: "Onsite roster attendance (Present)",
+        },
+      ],
+    })
+  }
+}
+
+function backfillAngeloProductionAttendance(
+  job: FabricationJob,
+  currentContributions: WorkerContributionLog[],
+): WorkerContributionLog[] {
+  const targetDate = "2026-12-15"
+  const submittedAt = "2026-12-15T01:15:00.000Z"
+  const leadEmail = (
+    job.productionLeadEmail ??
+    job.inheritedLeadEmail ??
+    "crew4@demo.com"
+  )
+    .trim()
+    .toLowerCase()
+  const leadName =
+    job.productionLeadName?.trim() ||
+    job.inheritedLeadName?.trim() ||
+    "Ground Crew 4"
+  const next = [...currentContributions]
+  const schedules = (job.schedules ?? []).filter(
+    (s) =>
+      s.status === "scheduled" &&
+      Boolean(s.dailyProductiveHoursByManilaDate?.[targetDate]),
+  )
+  for (const sched of schedules) {
+    const cleanEmail = sched.crewEmail.trim().toLowerCase()
+    if (!cleanEmail) continue
+    const alreadyExists = next.some(
+      (c) =>
+        c.crewEmail.trim().toLowerCase() === cleanEmail &&
+        c.manilaDate === targetDate,
+    )
+    if (alreadyExists) continue
+    const matchedAssignment = (job.assignments ?? []).find(
+      (a) => a.crewEmail.trim().toLowerCase() === cleanEmail,
+    )
+    const hours =
+      sched.dailyProductiveHoursByManilaDate?.[targetDate] ??
+      sched.plannedProductiveHours ??
+      7
+    next.push({
+      id: `wcl-seed-fab-angelo-22-${cleanEmail.split("@")[0]}-${targetDate}`,
+      assignmentId:
+        sched.assignmentId ??
+        matchedAssignment?.id ??
+        `lead-job-${job.id}`,
+      eventId: job.eventId,
+      jobId: job.id,
+      crewEmail: cleanEmail,
+      crewName: sched.crewName || matchedAssignment?.crewName || cleanEmail,
+      manilaDate: targetDate,
+      attendance: "Present",
+      actualProductiveHours: hours,
+      contributionSummary: `Production attendance marked Present by ${leadName} on ${targetDate}.`,
+      photoUrls: [],
+      submittedByEmail: leadEmail,
+      submittedByName: leadName,
+      submittedAt,
+      updatedAt: submittedAt,
+      status: "Submitted",
+      decisionHistory: [
+        {
+          action: "Submitted",
+          actorEmail: leadEmail,
+          actorName: leadName,
+          at: submittedAt,
+          note: "Production roster attendance (Present)",
+        },
+      ],
+    })
+  }
+  return next
 }
 
 export function migrateOperationsStore(
@@ -456,6 +589,9 @@ export function migrateOperationsStore(
           ? { moodBoardId: `pitch:${order.projectId}` }
           : {}),
     }
+    if (migratedOrder.eventId === "evt-angelo-22") {
+      backfillAngeloOnsiteAttendance(migratedOrder)
+    }
     autoReleaseApprovedOrderManifest(
       state,
       migratedOrder,
@@ -654,6 +790,14 @@ export function migrateOperationsStore(
 
     return {
       ...job,
+      ...(job.id === "fab-angelo-22"
+        ? {
+            contributions: backfillAngeloProductionAttendance(
+              job,
+              contributions,
+            ),
+          }
+        : { contributions }),
       status,
       assignmentMode: resolvedMode,
       inheritedLeadEmail,
@@ -667,7 +811,6 @@ export function migrateOperationsStore(
       participantEmails: job.participantEmails ?? [],
       assignments,
       schedules,
-      contributions,
       groupProgressReports,
       submissions,
       correctionRequests,

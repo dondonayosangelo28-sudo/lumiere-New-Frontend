@@ -68,6 +68,7 @@ import {
 import OnsiteLeaveOverlapAlert from "./OnsiteLeaveOverlapAlert"
 import {
   buildAutoAssignPreview,
+  clampOnsiteCrewCount,
   extractManilaDateKey,
   formatManilaDateTile,
   formatManilaMonthDay,
@@ -809,7 +810,7 @@ export default function PersonnelDeploymentModule({
       startDate: startDate || eventDateKey || todayKey,
       deadlineDate: deadlineDate || eventDateKey || todayKey,
       availableCrew,
-      desiredOnsiteCount: Math.max(1, Math.floor(desiredOnsiteCount)),
+      desiredOnsiteCount: clampOnsiteCrewCount(desiredOnsiteCount, guestStaffing),
       approvedLeaves,
     })
 
@@ -838,9 +839,48 @@ export default function PersonnelDeploymentModule({
     setPlanInvalidated(false)
   }
 
+  useEffect(() => {
+    if (!order || effectiveConfirmedLock) return
+    const clamped = clampOnsiteCrewCount(desiredOnsiteCount, guestStaffing)
+    if (clamped === desiredOnsiteCount) return
+    setDesiredOnsiteCount(clamped)
+    if (!planGenerated) return
+    const prodSet = new Set(uniqueProductionEmails.map((e) => e.toLowerCase()))
+    const freeSet = new Set(
+      wholePeriodPool.map((p) => p.email.trim().toLowerCase()),
+    )
+    const nextOnsite = onsiteDraftEmails
+      .filter(
+        (e) => !prodSet.has(e.toLowerCase()) && freeSet.has(e.toLowerCase()),
+      )
+      .slice(0, clamped)
+    for (const person of wholePeriodPool) {
+      if (nextOnsite.length >= clamped) break
+      const lower = person.email.trim().toLowerCase()
+      if (
+        !prodSet.has(lower) &&
+        !nextOnsite.some((x) => x.toLowerCase() === lower)
+      ) {
+        nextOnsite.push(person.email)
+      }
+    }
+    const nextLead = nextOnsite.some(
+      (x) => x.toLowerCase() === onsiteLeadDraft.toLowerCase(),
+    )
+      ? onsiteLeadDraft
+      : (nextOnsite[0] ?? "")
+    setOnsiteDraftEmails(nextOnsite)
+    setOnsiteLeadDraft(nextLead)
+  }, [
+    order?.eventId,
+    guestStaffing.minCrew,
+    guestStaffing.maxCrew,
+    effectiveConfirmedLock,
+  ])
+
   const handleOnsiteCountChange = (rawCount: number) => {
     if (assignmentReadOnly) return
-    const count = Math.max(1, Math.floor(rawCount))
+    const count = clampOnsiteCrewCount(rawCount, guestStaffing)
     if (count === desiredOnsiteCount) return
     setDesiredOnsiteCount(count)
     if (!planGenerated) return
@@ -880,7 +920,7 @@ export default function PersonnelDeploymentModule({
       setOnsiteCountInput(String(desiredOnsiteCount))
       return
     }
-    const next = Math.max(1, Math.floor(Number(trimmed)))
+    const next = clampOnsiteCrewCount(Number(trimmed), guestStaffing)
     handleOnsiteCountChange(next)
     setOnsiteCountInput(String(next))
   }
@@ -1786,45 +1826,22 @@ export default function PersonnelDeploymentModule({
 
               <OnsiteLeaveOverlapAlert overlaps={onsiteLeaveOverlaps} />
 
-              {/* Unconfirmed Draft / Revalidation Banner */}
-              {(draftReviewIssues.length > 0 ||
-                (hasUnsavedDraft && !effectiveConfirmedLock)) && (
+              {/* Restored Draft Review Warnings */}
+              {draftReviewIssues.length > 0 && (
                 <div
-                  role={draftReviewIssues.length > 0 ? "alert" : "status"}
-                  className={cx(
-                    "flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
-                    draftReviewIssues.length > 0
-                      ? "border-amber-500/35 bg-amber-500/10 text-amber-200 not-dark:text-amber-900"
-                      : "border-line bg-elev/40 text-muted-foreground",
-                  )}
+                  role="alert"
+                  className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 not-dark:text-amber-900"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {draftReviewIssues.length > 0 ? (
-                      <>
-                        <p className="font-semibold text-amber-300 not-dark:text-amber-900">
-                          Restored draft needs review before confirming
-                        </p>
-                        <ul className="list-disc space-y-0.5 pl-4">
-                          {draftReviewIssues.map((issue) => (
-                            <li key={issue}>{issue}</li>
-                          ))}
-                        </ul>
-                      </>
-                    ) : (
-                      <p>
-                        Unconfirmed draft autosaved locally — assignments and
-                        notifications are published only when you confirm.
-                      </p>
-                    )}
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-semibold text-amber-300 not-dark:text-amber-900">
+                      Restored draft needs review before confirming
+                    </p>
+                    <ul className="list-disc space-y-0.5 pl-4">
+                      {draftReviewIssues.map((issue) => (
+                        <li key={issue}>{issue}</li>
+                      ))}
+                    </ul>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleDiscardDraft}
-                    className="h-8 shrink-0 px-3 text-xs"
-                  >
-                    Discard draft
-                  </Button>
                 </div>
               )}
 
@@ -2472,7 +2489,7 @@ export default function PersonnelDeploymentModule({
                                   <button
                                     type="button"
                                     aria-label="Decrease onsite crew target"
-                                    disabled={desiredOnsiteCount <= 1}
+                                    disabled={desiredOnsiteCount <= guestStaffing.minCrew}
                                     onClick={() =>
                                       handleOnsiteCountChange(
                                         desiredOnsiteCount - 1,
@@ -2521,6 +2538,7 @@ export default function PersonnelDeploymentModule({
                                   <button
                                     type="button"
                                     aria-label="Increase onsite crew target"
+                                    disabled={desiredOnsiteCount >= guestStaffing.maxCrew}
                                     onClick={() =>
                                       handleOnsiteCountChange(
                                         desiredOnsiteCount + 1,
@@ -2573,19 +2591,30 @@ export default function PersonnelDeploymentModule({
                                 availability. Adjust assignments below or
                                 regenerate.
                               </p>
-                              <Button
-                                variant="outline"
-                                className="h-8 px-3 text-xs"
-                                disabled={
-                                  !isWindowValid ||
-                                  !laborSummary.allValid ||
-                                  deadlineUnavailable
-                                }
-                                onClick={handleAutoAssignPreview}
-                              >
-                                <Sparkles size={13} />
-                                Generate crew
-                              </Button>
+                              {hasUnsavedDraft ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className="h-8 px-3 text-xs"
+                                  onClick={handleDiscardDraft}
+                                >
+                                  Discard draft
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  className="h-8 px-3 text-xs"
+                                  disabled={
+                                    !isWindowValid ||
+                                    !laborSummary.allValid ||
+                                    deadlineUnavailable
+                                  }
+                                  onClick={handleAutoAssignPreview}
+                                >
+                                  <Sparkles size={13} />
+                                  Generate crew
+                                </Button>
+                              )}
                             </div>
                           )}
 

@@ -1,5 +1,6 @@
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+import { fmtDateTime } from "../auth/manilaTime"
 import { parseManilaDateTimeMs } from "./staffing-calculator"
 import {
   getEventManifestLines,
@@ -9,6 +10,7 @@ import {
   tryAutoCompleteWarehouseDispatch,
   type OpsActor,
 } from "./store-core"
+import { getStockLinesPendingRelease } from "./store-fulfillment"
 import type {
   ArrivalConfirmation,
   CheckpointEvidence,
@@ -372,6 +374,48 @@ function applyBatchLoadingInDraft(
   return { ok: true, alreadyRecorded: false }
 }
 
+export function scheduleWarehouseLoading(actor: OpsActor, eventId: string, localDateTime: string) {
+  if (actor.role !== "Warehouse Operations Manager" && actor.role !== "System Admin") {
+    return { ok: false as const, error: "Only Warehouse can schedule loading." }
+  }
+  const scheduledMs = parseManilaDateTimeMs(localDateTime)
+  if (scheduledMs === null) {
+    return { ok: false as const, error: "Enter a valid warehouse loading date and time." }
+  }
+  return mutateOperationsStore((draft) => {
+    const order = draft.orderRequests.find((item) => item.eventId === eventId)
+    if (!order || order.warehouseClosed) {
+      return { ok: false as const, error: "This event is unavailable for loading scheduling." }
+    }
+    order.scheduledWarehouseLoadingAt = new Date(scheduledMs).toISOString()
+    return { ok: true as const }
+  })
+}
+
+export function getScheduledLoadingLock(
+  state: OperationsStoreState,
+  order: WarehouseOrderRequest,
+  now = Date.now(),
+): string | null {
+  if (!order.scheduledWarehouseLoadingAt) return null
+  const scheduledMs = Date.parse(order.scheduledWarehouseLoadingAt)
+  if (!Number.isFinite(scheduledMs)) return "Waiting for Warehouse to set a valid loading time"
+  if (now < scheduledMs) return `Opens ${fmtDateTime(scheduledMs)} (Manila time)`
+
+  const readyBuilds = new Set(
+    state.fabricationJobs
+      .filter((job) => job.eventId === order.eventId && job.status === "Ready to Load" && job.releasedForLoading)
+      .map((job) => job.customItemId),
+  )
+  if (order.customSpecs.some((spec) => !readyBuilds.has(spec.id))) {
+    return "Opens after Warehouse approves and releases production for loading"
+  }
+  if (getStockLinesPendingRelease(order).length || !getEventManifestLines(state, order.eventId).length) {
+    return "Waiting for Warehouse to release the manifest"
+  }
+  return null
+}
+
 export function submitFinalLoadingChecklist(
   actor: OpsActor,
   eventId: string,
@@ -394,7 +438,10 @@ export function submitFinalLoadingChecklist(
       }
     }
     onBehalfOfGroundCrew = auth.isWarehouseBackup && !auth.isLead
-
+    if (!auth.isWarehouseBackup) {
+      const loadingLock = getScheduledLoadingLock(draft, order)
+      if (loadingLock) return { ok: false, error: loadingLock }
+    }
     const now = new Date().toISOString()
     if (batchId) {
       const batch = (order.dispatchBatches ?? []).find(
@@ -968,7 +1015,10 @@ export function submitArrivalCheckpoint(
 
   let eventLabel = payload.eventId
   let onBehalfOfGroundCrew = false
-  const res = mutateOperationsStore((draft) => {
+  let res: { ok: true; alreadyRecorded?: boolean; savedToStorage?: boolean } | { ok: false; error: string }
+  try {
+    res = mutateOperationsStore(
+      (draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1087,7 +1137,18 @@ export function submitArrivalCheckpoint(
 
     void v51ContractApis.submitArrivalConfirmation(payload.eventId, record)
     return { ok: true as const, alreadyRecorded: false }
-  })
+  },
+      payload.checkpoint === "Venue Arrival"
+        ? { rollbackOnStorageFailure: true }
+        : undefined,
+    )
+  } catch {
+    return {
+      ok: false,
+      error:
+        "Could not save Venue Arrival to browser storage. Try fewer or smaller photos and click Save again.",
+    }
+  }
   if (res.ok && !res.alreadyRecorded) {
     recordWorkflowAudit({
       actor,
@@ -1828,6 +1889,13 @@ export function advanceDispatchBatchStage(
     if (payload.nextStage === "Returned") {
       if (batch.stage === "Returned") {
         return { ok: true as const, alreadyRecorded: true }
+      }
+      const auth = isAuthorizedCheckpointActor(actor, order)
+      if (!auth.authorized) {
+        return {
+          ok: false,
+          error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can mark a truck as Returned.`,
+        }
       }
       if (!isBatchReturnInTransit(batch)) {
         return { ok: false, error: "Only a return in-transit trip can be marked Returned." }

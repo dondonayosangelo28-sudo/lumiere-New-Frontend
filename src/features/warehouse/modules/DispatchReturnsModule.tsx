@@ -19,6 +19,7 @@ import {
   OPERATIONS_PERSISTENCE_WARNING_TEXT,
   reconcileLegacyReturnManually,
   retryPersistOperationsStore,
+  scheduleWarehouseLoading,
   setOperationsNavigationContext,
   setWarehouseSelectedEventId,
   submitArrivalCheckpoint,
@@ -34,7 +35,8 @@ import type {
 } from "../../../operations/types"
 import { notifyMutationResult, useNotify } from "../warehouse-shared"
 
-import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
+import { fmtDateTime, MANILA_TIME_ZONE } from "../../../auth/manilaTime"
+import { formatManilaLocalDateTime } from "../../../operations/staffing-calculator"
 import DispatchWorkspace, { DispatchDirectory, parseManilaDateTime, type DispatchSelection } from "./DispatchWorkspace"
 
 const manilaCalendarParts = new Intl.DateTimeFormat("en-US", {
@@ -141,6 +143,7 @@ export default function DispatchReturnsModule({
 
   // Return count reconciliation modal state
   const [reconcileReturnsOpen, setReconcileReturnsOpen] = useState(false)
+  const [loadingSchedule, setLoadingSchedule] = useState<{ eventId: string; time: string } | null>(null)
   const [legacyReconDrafts, setLegacyReconDrafts] = useState<
     Record<string, { qty: string; reason: string }>
   >({})
@@ -501,12 +504,31 @@ export default function DispatchReturnsModule({
                         Reconcile Return Counts ({uncertainReturnLines.length})
                       </Button>
                     )}
+                  {(actor.role === "Warehouse Operations Manager" || actor.role === "System Admin") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setLoadingSchedule({
+                        eventId: order.eventId,
+                        time: order.scheduledWarehouseLoadingAt
+                          ? formatManilaLocalDateTime(Date.parse(order.scheduledWarehouseLoadingAt))
+                          : "",
+                      })}
+                    >
+                      {order.scheduledWarehouseLoadingAt ? "Edit loading time" : "Schedule loading"}
+                    </Button>
+                  )}
                   <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
                 </>
               )}
             />
           </div>
 
+          {order.scheduledWarehouseLoadingAt && (
+            <p className="text-sm text-muted-foreground">
+              Warehouse loading · {fmtDateTime(Date.parse(order.scheduledWarehouseLoadingAt))} Manila time
+            </p>
+          )}
           {renderDispatchWorkspace()}
         </>
       ) : (
@@ -514,6 +536,38 @@ export default function DispatchReturnsModule({
           {renderDispatchWorkspace()}
         </div>
       )}
+
+      <Modal
+        open={loadingSchedule?.eventId === order.eventId}
+        onClose={() => setLoadingSchedule(null)}
+        title="Warehouse loading time"
+        compact
+      >
+        {loadingSchedule && (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const result = scheduleWarehouseLoading(actor, order.eventId, loadingSchedule.time)
+              notifyMutationResult(notify, result, "Warehouse loading time saved.")
+              if (result.ok && !getOperationsPersistenceWarning()) setLoadingSchedule(null)
+            }}
+          >
+            <Field label="Loading starts (Manila time)">
+              <Input
+                type="datetime-local"
+                required
+                value={loadingSchedule.time}
+                onChange={(event) => setLoadingSchedule({ ...loadingSchedule, time: event.target.value })}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setLoadingSchedule(null)}>Cancel</Button>
+              <Button type="submit">Save loading time</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* MODALS (Create Batch + Delete Batch) */}
       <Modal

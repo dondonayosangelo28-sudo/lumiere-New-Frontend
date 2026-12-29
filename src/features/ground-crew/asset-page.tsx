@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, Camera, Check, History, Minus, Plus } from "lucide-react"
+import { ArrowLeft, Camera, Check, ChevronDown, ChevronUp, History } from "lucide-react"
 import {
   ProductionDisclosure,
   productionStatus,
@@ -29,14 +29,19 @@ export function AssetPage({
   backLabel,
   onBack,
 }: AssetPageProps) {
-  const [count, setCount] = useState(asset.count)
+  const [countInput, setCountInput] = useState(() => String(asset.count))
   const [photosOpen, setPhotosOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [saved, setSaved] = useState(false)
   const savedTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(savedTimer.current), [])
   useEffect(() => {
-    setCount((prev) => Math.min(asset.total, Math.max(asset.count, prev)))
+    setCountInput((prev) => {
+      const trimmed = prev.trim()
+      if (!/^\d+$/.test(trimmed)) return String(asset.count)
+      const clamped = Math.min(asset.total, Math.max(asset.count, Number(trimmed)))
+      return String(clamped)
+    })
   }, [asset.count, asset.total])
 
   const percentage = Math.round((asset.count / asset.total) * 100)
@@ -49,6 +54,8 @@ export function AssetPage({
       : { label: "In progress", tone: "open" }
   const photos = (asset.referencePhotos ?? []).slice(0, maxReferencePhotos)
   const showUpdate = canUpdate && !complete && !startsLabel
+  const trimmedCount = countInput.trim()
+  const count = /^\d+$/.test(trimmedCount) ? Number(trimmedCount) : Number.NaN
   const countError = !Number.isInteger(count)
     ? "Enter a whole number."
     : count < asset.count
@@ -57,8 +64,18 @@ export function AssetPage({
         ? `Enter ${asset.total} or fewer.`
         : null
   const countErrorId = `asset-count-${asset.id}-error`
-  const canDecrement = count > asset.count
-  const canIncrement = count < asset.total
+  const canDecrement = Number.isInteger(count) ? count > asset.count : false
+  const canIncrement = Number.isInteger(count) ? count < asset.total : asset.count < asset.total
+
+  function stepCount(delta: 1 | -1) {
+    const base = Number.isInteger(count)
+      ? count
+      : delta > 0
+        ? asset.count - 1
+        : asset.count + 1
+    const next = Math.min(asset.total, Math.max(asset.count, base + delta))
+    setCountInput(String(next))
+  }
 
   function submit(formEvent: React.FormEvent<HTMLFormElement>) {
     formEvent.preventDefault()
@@ -115,39 +132,47 @@ export function AssetPage({
       {showUpdate && (
         <form className="home-count-form" onSubmit={submit} noValidate>
           <div className="home-count-field">
-            <span className="field-label" id={`asset-count-${asset.id}-label`}>
+            <label className="field-label" htmlFor={`asset-count-${asset.id}-input`}>
               Cumulative count
-            </span>
-            <div
-              role="group"
-              aria-labelledby={`asset-count-${asset.id}-label`}
-              aria-describedby={countError ? countErrorId : undefined}
-              className="flex h-12 w-full items-center justify-between rounded-xl border border-line bg-field p-1"
-            >
-              <button
-                type="button"
-                aria-label={`Decrease cumulative count for ${asset.name}`}
-                disabled={!canDecrement}
-                onClick={() => setCount((prev) => Math.max(asset.count, prev - 1))}
-                className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-foreground transition-colors hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Minus size={18} aria-hidden="true" />
-              </button>
-              <span
-                aria-live="polite"
-                className="min-w-0 flex-1 text-center text-[16px] font-semibold tabular-nums text-foreground"
-              >
-                {count}
-              </span>
-              <button
-                type="button"
-                aria-label={`Increase cumulative count for ${asset.name}`}
-                disabled={!canIncrement}
-                onClick={() => setCount((prev) => Math.min(asset.total, prev + 1))}
-                className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-elev text-foreground transition-colors hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Plus size={18} aria-hidden="true" />
-              </button>
+            </label>
+            <div className="home-count-stepper">
+              <input
+                id={`asset-count-${asset.id}-input`}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={countInput}
+                aria-invalid={countError ? "true" : undefined}
+                aria-describedby={countError ? countErrorId : undefined}
+                onChange={(e) => setCountInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault()
+                    if (canIncrement) stepCount(1)
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault()
+                    if (canDecrement) stepCount(-1)
+                  }
+                }}
+              />
+              <div className="home-count-arrows">
+                <button
+                  type="button"
+                  aria-label={`Increase cumulative count for ${asset.name}`}
+                  disabled={!canIncrement}
+                  onClick={() => stepCount(1)}
+                >
+                  <ChevronUp size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Decrease cumulative count for ${asset.name}`}
+                  disabled={!canDecrement}
+                  onClick={() => stepCount(-1)}
+                >
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              </div>
             </div>
             <small>
               Current {asset.count} of {asset.total}

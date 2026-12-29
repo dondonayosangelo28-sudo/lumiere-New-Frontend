@@ -326,6 +326,16 @@ body {
   scrollbar-color: var(--line) transparent;
 }
 
+html.warehouse-hide-page-scrollbar,
+html.warehouse-hide-page-scrollbar body {
+  scrollbar-width: none;
+}
+
+html.warehouse-hide-page-scrollbar::-webkit-scrollbar,
+html.warehouse-hide-page-scrollbar body::-webkit-scrollbar {
+  display: none;
+}
+
 @media (max-width: 1023px) {
   html.gc-hide-mobile-scrollbar,
   html.gc-hide-mobile-scrollbar body,

@@ -7,9 +7,11 @@ import {
   type WarehouseOrderRequest,
 } from "../../../operations/store"
 import {
+  clampOnsiteCrewCount,
   extractManilaDateKey,
   getCrewBookingsForRange,
   getManilaTodayKey,
+  getOnsiteGuestRange,
   getValidApprovedLeaves,
   shiftManilaDateKey,
   type ApprovedLeaveSummary,
@@ -280,6 +282,21 @@ export function revalidateRestoredCrewPlanDraft(params: {
       ? 2
       : Math.max(safeStep, draft.maxReachedStep) as CrewPlanStepKey
 
+  const guestRange = getOnsiteGuestRange(order.pax)
+  const clampedDesiredOnsiteCount = clampOnsiteCrewCount(
+    draft.desiredOnsiteCount,
+    guestRange,
+  )
+  const clampedOnsiteDraftEmails =
+    draft.onsiteDraftEmails.length > clampedDesiredOnsiteCount
+      ? draft.onsiteDraftEmails.slice(0, clampedDesiredOnsiteCount)
+      : draft.onsiteDraftEmails
+  const clampedOnsiteLeadDraft = clampedOnsiteDraftEmails.some(
+    (e) => e.trim().toLowerCase() === (draft.onsiteLeadDraft ?? "").trim().toLowerCase(),
+  )
+    ? draft.onsiteLeadDraft
+    : (clampedOnsiteDraftEmails[0] ?? "")
+
   return {
     draft: {
       ...draft,
@@ -288,6 +305,9 @@ export function revalidateRestoredCrewPlanDraft(params: {
       startDate: nextStart,
       deadlineDate: nextDeadline,
       jobDrafts: nextJobDrafts,
+      desiredOnsiteCount: clampedDesiredOnsiteCount,
+      onsiteDraftEmails: clampedOnsiteDraftEmails,
+      onsiteLeadDraft: clampedOnsiteLeadDraft,
     },
     reviewIssues,
   }

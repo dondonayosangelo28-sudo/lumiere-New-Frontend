@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { CalendarDays, Search } from "lucide-react"
 import { SelectField } from "../../../components/admin/AdminKit"
 import Drawer from "../../../components/overlay/Drawer"
+import FullscreenPhotoViewer from "../../../components/overlay/FullscreenPhotoViewer"
 import DatePicker from "../../../components/ui/DatePicker"
 import { Badge, Button, Card, Input } from "../../../components/ui/ui"
 import { fmtDateTime } from "../../../auth/manilaTime"
@@ -50,6 +51,7 @@ export default function LeaveLettersTab({
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [sortBy, setSortBy] = useState<string>("newest")
   const [reviewId, setReviewId] = useState<string | null>(null)
+  const [photoPreview, setPhotoPreview] = useState<{ letterId: string; index: number } | null>(null)
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [decisionNote, setDecisionNote] = useState("")
@@ -91,6 +93,9 @@ export default function LeaveLettersTab({
     () => leaveLetters.find((l) => l.id === reviewId) ?? null,
     [leaveLetters, reviewId],
   )
+  const previewPhotos = photoPreview && activeLetter?.id === photoPreview.letterId
+    ? activeLetter.photoUrls
+    : undefined
 
   useEffect(() => {
     if (!activeLetter) return
@@ -343,7 +348,10 @@ export default function LeaveLettersTab({
       <Drawer
         open={activeLetter !== null}
         collapseSidebar={false}
-        onClose={() => setReviewId(null)}
+        onClose={() => {
+          setPhotoPreview(null)
+          setReviewId(null)
+        }}
         title="Leave letter"
         headerClassName="pb-3"
         bodyClassName="pt-0 pb-5"
@@ -439,8 +447,27 @@ export default function LeaveLettersTab({
                 <div className="rounded-lg border border-line bg-elev/40 p-3">
                   <p className="text-sm text-foreground">
                     {activeLetter.message}
-                    {activeLetter.photoUrls?.map((src,i)=><a className="mt-2 block underline" href={src} key={i} download={'leave-proof-'+(i+1)+'.jpg'}>Download attachment {i+1}</a>)}
                   </p>
+                  {Boolean(activeLetter.photoUrls?.length) && (
+                    <div className="mt-3 space-y-3">
+                      {activeLetter.photoUrls?.map((src, index) => (
+                        <button
+                          type="button"
+                          key={index}
+                          aria-label={`View leave letter attachment ${index + 1}`}
+                          onClick={() => setPhotoPreview({ letterId: activeLetter.id, index })}
+                          className="block max-w-full cursor-zoom-in rounded-md border border-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <img
+                            src={src}
+                            alt=""
+                            className="block max-h-56 max-w-full rounded-md object-contain"
+                            loading="lazy"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </section>
 
@@ -664,6 +691,16 @@ export default function LeaveLettersTab({
           </div>
         )}
       </Drawer>
+      {photoPreview && previewPhotos?.[photoPreview.index] && (
+        <FullscreenPhotoViewer
+          photos={previewPhotos}
+          label="Leave letter attachment"
+          downloadPrefix="leave-attachment"
+          index={photoPreview.index}
+          onIndexChange={(index) => setPhotoPreview({ ...photoPreview, index })}
+          onClose={() => setPhotoPreview(null)}
+        />
+      )}
     </div>
   )
 }

@@ -1412,6 +1412,67 @@ export function decideLeaveLetter(
   })
 }
 
+export type LeaveDateInterval = {
+  start: string
+  end: string
+}
+
+export function getEffectiveLeaveInterval(
+  letter: Pick<
+    LeaveLetterRecord,
+    "status" | "requestedStart" | "requestedEnd" | "startDate" | "endDate"
+  >,
+): LeaveDateInterval | null {
+  if (letter.status === "Declined") return null
+  if (letter.status === "Approved") {
+    const start = (letter.startDate ?? letter.requestedStart).trim()
+    const end = (letter.endDate ?? letter.requestedEnd).trim()
+    return start && end ? { start, end } : null
+  }
+  const start = letter.requestedStart.trim()
+  const end = letter.requestedEnd.trim()
+  return start && end ? { start, end } : null
+}
+
+export function findLeaveOverlapRanges(
+  requestedStart: string,
+  requestedEnd: string,
+  existingIntervals: ReadonlyArray<LeaveDateInterval>,
+): LeaveDateInterval[] {
+  if (!requestedStart || !requestedEnd || requestedEnd < requestedStart) {
+    return []
+  }
+  const overlaps: LeaveDateInterval[] = []
+  for (const interval of existingIntervals) {
+    if (!interval.start || !interval.end || interval.end < interval.start) {
+      continue
+    }
+    if (requestedStart <= interval.end && requestedEnd >= interval.start) {
+      const start =
+        requestedStart > interval.start ? requestedStart : interval.start
+      const end = requestedEnd < interval.end ? requestedEnd : interval.end
+      overlaps.push({ start, end })
+    }
+  }
+  return overlaps.sort((a, b) => a.start.localeCompare(b.start))
+}
+
+function formatOverlapDateLabel(
+  start: string,
+  end: string,
+  referenceYear: number,
+): string {
+  const fmt = (value: string) => {
+    const date = new Date(`${value}T12:00:00`)
+    return date.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      ...(date.getFullYear() !== referenceYear && { year: "numeric" }),
+    })
+  }
+  return start === end ? fmt(start) : `${fmt(start)} – ${fmt(end)}`
+}
+
 export function submitLeaveLetter(
   actor: OpsActor,
   payload: {
@@ -1449,6 +1510,27 @@ export function submitLeaveLetter(
 
   return mutateOperationsStore((draft) => {
     draft.leaveLetters ??= []
+    const existingForMember = draft.leaveLetters
+      .filter((letter) =>
+        resolvedAccountId && letter.crewAccountId
+          ? letter.crewAccountId === resolvedAccountId
+          : letter.crewEmail.trim().toLowerCase() === normalizedEmail,
+      )
+      .map(getEffectiveLeaveInterval)
+      .filter((v): v is LeaveDateInterval => Boolean(v))
+
+    const overlaps = findLeaveOverlapRanges(start, end, existingForMember)
+    if (overlaps.length > 0) {
+      const refYear = Number(start.slice(0, 4))
+      const labels = overlaps.map((o) =>
+        formatOverlapDateLabel(o.start, o.end, refYear),
+      )
+      return {
+        ok: false,
+        error: `Selected dates overlap existing pending or approved leave (${labels.join(", ")}).`,
+      }
+    }
+
     const letter: LeaveLetterRecord = {
       id: `leave-${Date.now().toString(36)}-${draft.leaveLetters.length + 1}`,
       ...(resolvedAccountId ? { crewAccountId: resolvedAccountId } : {}),

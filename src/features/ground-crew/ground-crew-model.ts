@@ -417,23 +417,32 @@ function buildCrewNotifications(
       const openCorr = (js.job.correctionRequests ?? []).filter(
         (c) => !c.resolvedAt,
       )
-      if (openCorr.length > 0 && js.job.status === "Needs Correction") {
-        const latest = openCorr[openCorr.length - 1]!
-        items.push({
-          id: `corr-${latest.id}`,
-          eventId: es.order.eventId,
-          jobId: js.job.id,
-          title: `Correction requested · ${js.job.spec.name}`,
-          detail: latest.explanation,
-          timestamp: latest.requestedAt,
-          tone: "warning",
-          actionTarget: {
-            route: "module-events",
+      if (
+        openCorr.length > 0 &&
+        (js.job.status === "In Production" ||
+          js.job.status === "Needs Correction")
+      ) {
+        for (const corr of openCorr) {
+          const assignedToCorrection =
+            !corr.responsibleCrewEmails?.length ||
+            corr.responsibleCrewEmails.some((e) => normalizeEmail(e) === email)
+          if (!assignedToCorrection) continue
+          items.push({
+            id: `corr-${corr.id}`,
             eventId: es.order.eventId,
             jobId: js.job.id,
-            op: "evidence",
-          },
-        })
+            title: `Correction requested · ${js.job.spec.name}`,
+            detail: corr.explanation,
+            timestamp: corr.requestedAt,
+            tone: "warning",
+            actionTarget: {
+              route: "module-events",
+              eventId: es.order.eventId,
+              jobId: js.job.id,
+              op: "evidence",
+            },
+          })
+        }
       }
       for (const log of js.job.contributions ?? []) {
         if (

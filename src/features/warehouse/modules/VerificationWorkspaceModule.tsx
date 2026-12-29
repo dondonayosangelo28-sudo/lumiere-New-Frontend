@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 import { SelectField } from "../../../components/admin/AdminKit"
 import Drawer from "../../../components/overlay/Drawer"
-import Modal from "../../../components/overlay/Modal"
+import FullscreenPhotoViewer from "../../../components/overlay/FullscreenPhotoViewer"
 import {
   Badge,
   Button,
@@ -1083,10 +1083,12 @@ export default function VerificationWorkspaceModule({
         }
         eyebrow={
           detailJob
-            ? `REVIEW SUBMISSIONS · ${(detailOrder?.eventTitle ?? detailJob.eventTitle).toUpperCase()}`
+            ? `Review submissions — ${detailOrder?.eventTitle ?? detailJob.eventTitle}`
             : undefined
         }
         headerClassName="border-b border-line pb-4"
+        headerTextClassName="[&>p:first-child]:text-xs [&>p:first-child]:font-normal [&>p:first-child]:normal-case [&>p:first-child]:tracking-normal"
+        titleClassName="mt-1"
         bodyClassName="pt-4 pb-5"
         footerClassName="border-t border-line pt-4"
         footer={
@@ -1187,8 +1189,10 @@ function VerificationDetailBody({
   onOpenModule?: () => void
   onHandled: () => void
 }) {
-  const [zoomSrc, setZoomSrc] = useState<string | null>(null)
+  const [photoPreview, setPhotoPreview] = useState<{ photos: string[]; index: number } | null>(null)
   const [copiedHashId, setCopiedHashId] = useState<string | null>(null)
+  const approvalTime = job.approval?.verifiedAt ?? job.verifiedAt
+  const approvalNote = job.approval?.notes ?? job.verificationNotes
 
   const orderedAsc = useMemo(
     () =>
@@ -1347,12 +1351,13 @@ function VerificationDetailBody({
                 Linked after-shift photos ({linkedPhotos.length})
               </p>
               <div className="flex flex-wrap gap-2">
-                {linkedPhotos.map((p) => (
+                {linkedPhotos.map((p, index) => (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setZoomSrc(p.photoUrl)}
-                    className="overflow-hidden rounded-lg border border-line"
+                    aria-label={`View linked evidence photo ${index + 1}`}
+                    onClick={() => setPhotoPreview({ photos: linkedPhotos.map((photo) => photo.photoUrl), index })}
+                    className="cursor-zoom-in overflow-hidden rounded-lg border border-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Visual
                       src={p.photoUrl}
@@ -1457,9 +1462,9 @@ function VerificationDetailBody({
                       <button
                         key={`${src}-${pIdx}`}
                         type="button"
-                        aria-label={`Zoom evidence photo ${pIdx + 1}`}
-                        onClick={() => setZoomSrc(src)}
-                        className="overflow-hidden rounded-lg border border-line transition-opacity hover:opacity-90"
+                        aria-label={`View submitted evidence photo ${pIdx + 1}`}
+                        onClick={() => setPhotoPreview({ photos, index: pIdx })}
+                        className="cursor-zoom-in overflow-hidden rounded-lg border border-line transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <Visual
                           src={src}
@@ -1755,25 +1760,26 @@ function VerificationDetailBody({
                 )}
 
                 {!isPending && outcome === "Approved" && (
-                  <div className="border-t border-line pt-2.5 text-muted-foreground">
-                    <p>
-                      Approved by{" "}
-                      {job.approval?.verifiedByName ??
-                        job.verifiedByName ??
-                        "Warehouse manager"}{" "}
-                      ·{" "}
-                      {job.approval?.verifiedAt || job.verifiedAt
-                        ? fmtStamp(
-                          (job.approval?.verifiedAt ?? job.verifiedAt)!,
-                        )
-                        : "Time not recorded"}{" "}
-                      · {job.spec.requestedQty} counted
-                    </p>
-                    {(job.approval?.notes || job.verificationNotes) && (
-                      <p className="mt-1">
-                        Note: {job.approval?.notes ?? job.verificationNotes}
+                  <div className="flex items-start gap-3 border-t border-line pt-3">
+                    <span className="mt-1 size-2 shrink-0 rounded-full bg-success/75" aria-hidden="true" />
+                    <div className="min-w-0 space-y-2.5">
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-foreground">
+                          {approvalTime ? <time dateTime={approvalTime}>{fmtStamp(approvalTime)}</time> : "Time not recorded"}
+                        </p>
+                        <p className="text-muted-foreground">
+                          Approved by{" "}
+                          <strong className="font-medium text-foreground">
+                            {job.approval?.verifiedByName ?? job.verifiedByName ?? "Warehouse manager"}
+                          </strong>
+                        </p>
+                      </div>
+                      {approvalNote && <p className="text-foreground">{approvalNote}</p>}
+                      <p className="text-muted-foreground">
+                        <strong className="font-semibold text-foreground">{job.spec.requestedQty}</strong>{" "}
+                        {job.spec.requestedQty === 1 ? "item" : "items"} counted and cleared
                       </p>
-                    )}
+                    </div>
                   </div>
                 )}
 
@@ -1801,23 +1807,16 @@ function VerificationDetailBody({
         </div>
       )}
 
-      {/* Photo Zoom Modal */}
-      <Modal
-        open={zoomSrc !== null}
-        onClose={() => setZoomSrc(null)}
-        title={`${job.spec.name} · Submitted evidence photo`}
-        panelClassName="max-w-3xl"
-      >
-        {zoomSrc && (
-          <div className="overflow-hidden rounded-xl border border-line bg-black/40">
-            <img
-              src={zoomSrc}
-              alt={`Zoomed evidence for ${job.spec.name}`}
-              className="max-h-[70vh] w-full object-contain"
-            />
-          </div>
-        )}
-      </Modal>
+      {photoPreview && (
+        <FullscreenPhotoViewer
+          photos={photoPreview.photos}
+          index={photoPreview.index}
+          label={`${job.spec.name} · Evidence photo`}
+          downloadPrefix="verification-evidence"
+          onIndexChange={(index) => setPhotoPreview({ ...photoPreview, index })}
+          onClose={() => setPhotoPreview(null)}
+        />
+      )}
     </div>
   )
 }

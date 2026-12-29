@@ -823,6 +823,7 @@ export type WarehouseOrderRequest = {
   manifestPrepared: boolean
   manifestPreparedAt?: string
   manifestPreparedBy?: string
+  scheduledWarehouseLoadingAt?: string
   loadingChecklist?: LoadingChecklistSubmission
   outboundDeparture?: OutboundDepartureConfirmation
   venueArrival?: ArrivalConfirmation
