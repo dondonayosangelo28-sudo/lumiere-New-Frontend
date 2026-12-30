@@ -1,3 +1,4 @@
+import type { VenueLocation } from "../../operations/venue-location"
 import {
   getEventManifestLines,
   getEventOutboundDepartureState,
@@ -30,6 +31,41 @@ import {
 } from "./events"
 import type { StageRecord } from "./stage-record"
 import type { CrewReport } from "./reported-items"
+
+export function getEventSummaryVenueName(
+  venue: string,
+  venueLocation?: VenueLocation,
+): string {
+  const savedName = venueLocation?.name?.trim() ?? ""
+  const savedAddress = venueLocation?.address?.trim() ?? ""
+  const rawVenue = venue.trim()
+
+  const stripCombinedSuffix = (value: string): string => {
+    if (!value) return ""
+    if (savedAddress) {
+      for (const sep of [" — ", " - "]) {
+        const suffix = `${sep}${savedAddress}`
+        if (
+          value.length > suffix.length &&
+          value.toLowerCase().endsWith(suffix.toLowerCase())
+        ) {
+          return value.slice(0, value.length - suffix.length).trim()
+        }
+      }
+    }
+    const emDashIdx = value.indexOf(" — ")
+    if (emDashIdx > 0) {
+      return value.slice(0, emDashIdx).trim()
+    }
+    return value
+  }
+
+  if (savedName) {
+    const extracted = stripCombinedSuffix(savedName)
+    if (extracted) return extracted
+  }
+  return stripCombinedSuffix(rawVenue) || rawVenue
+}
 
 export function attendanceFor(
   scope: EventScopeInfo,
@@ -280,6 +316,7 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
         ? formatManilaTime(scope.myOnsiteSchedules[0].startDateTime)
         : "",
       venue: order.venue,
+      venueName: getEventSummaryVenueName(order.venue, order.venueLocation),
       production: scope.hasProduction,
       onsite: scope.hasOnsite,
       productionApproved: assignedJobs.every(

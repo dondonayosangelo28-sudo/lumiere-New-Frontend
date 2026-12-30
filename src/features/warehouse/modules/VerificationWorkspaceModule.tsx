@@ -1440,16 +1440,13 @@ function VerificationDetailBody({
                         {sub.submittedByName}
                       </span>
                     </div>
-                    <span className="block text-[11px] text-muted-foreground">
-                      {sub.completedQty} submitted
-                    </span>
                   </div>
                   <StatusDotBadge status={outcome} />
                 </div>
 
                 {sub.summary && (
-                  <p className="rounded border-l-2 border-line pl-2.5 text-foreground/90">
-                    {sub.summary}
+                  <p className="border-l-2 border-line pl-2.5 text-foreground/90">
+                    &ldquo;{sub.summary}&rdquo;
                   </p>
                 )}
 
@@ -1549,21 +1546,21 @@ function VerificationDetailBody({
                         </div>
                         {(showIntegrity?.signatureStatus === "match" ||
                           showIntegrity?.signatureStatus === "mismatch") && (
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="text-muted-foreground">
-                              Media signature
-                            </span>
-                            {showIntegrity.signatureStatus === "match" ? (
-                              <span className="font-semibold text-emerald-500 dark:text-emerald-400">
-                                Signature matches
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-muted-foreground">
+                                Media signature
                               </span>
-                            ) : (
-                              <span className="font-semibold text-rose-500 dark:text-rose-400">
-                                Signature mismatch
-                              </span>
-                            )}
-                          </div>
-                        )}
+                              {showIntegrity.signatureStatus === "match" ? (
+                                <span className="font-semibold text-emerald-500 dark:text-emerald-400">
+                                  Signature matches
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-rose-500 dark:text-rose-400">
+                                  Signature mismatch
+                                </span>
+                              )}
+                            </div>
+                          )}
                       </div>
                     )
                   })()}

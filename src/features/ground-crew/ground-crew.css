@@ -819,6 +819,26 @@
   opacity: .72;
 }
 
+.crew-ui .notice.saved-record-notice,
+.crew-ui .notice.dispatched-notice,
+.crew-ui .notice.checkpoint-check-notice {
+  align-items: center;
+}
+
+.crew-ui .notice :is(.notice-icon-slot) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.crew-ui .notice .notice-icon-slot svg {
+  flex-shrink: 0;
+}
+
 .crew-ui .notice>div {
   color: #55544d;
 }

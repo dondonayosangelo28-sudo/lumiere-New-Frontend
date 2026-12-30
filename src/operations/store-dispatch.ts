@@ -387,6 +387,14 @@ export function scheduleWarehouseLoading(actor: OpsActor, eventId: string, local
     if (!order || order.warehouseClosed) {
       return { ok: false as const, error: "This event is unavailable for loading scheduling." }
     }
+    const eventStartMs =
+      parseManilaDateTimeMs(order.startDateTime) ??
+      (Number.isFinite(Date.parse(order.startDateTime))
+        ? Date.parse(order.startDateTime)
+        : null)
+    if (eventStartMs !== null && scheduledMs > eventStartMs) {
+      return { ok: false as const, error: "Warehouse loading time cannot be after the scheduled event start." }
+    }
     order.scheduledWarehouseLoadingAt = new Date(scheduledMs).toISOString()
     return { ok: true as const }
   })
@@ -1241,9 +1249,10 @@ export function createDispatchBatch(
 ): { ok: true; batch: DispatchBatchRecord } | { ok: false; error: string } {
   const vehicleType = payload.vehicleType.trim()
   const plateNumber = payload.plateNumber.trim()
-  const driverName = payload.driverName.trim() || "Unassigned"
+  const driverName = payload.driverName.trim()
   if (!vehicleType) return { ok: false, error: "Vehicle type is required." }
   if (!plateNumber) return { ok: false, error: "Plate number is required." }
+  if (!driverName) return { ok: false, error: "Driver name is required." }
   if (!payload.items || payload.items.length === 0) {
     return { ok: false, error: "Select at least one asset with a positive quantity." }
   }

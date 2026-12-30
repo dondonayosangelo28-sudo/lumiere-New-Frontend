@@ -1128,6 +1128,9 @@ function AssetGanttRow({
     "Crew not generated"
 
   const latestDate = getLatestDateLabel(job, afterShiftPhotos, todayKey)
+  const referenceThumb = job.spec.referenceImages?.find(
+    (src) => typeof src === "string" && src.trim().length > 0,
+  )
   const isScheduled =
     bundle.bounds.hasConfirmedPlan || crewEmails.length > 0
   const barLabel =
@@ -1170,43 +1173,122 @@ function AssetGanttRow({
         )}
         <div
           className={cx(
-            "w-full space-y-1 text-left",
-            !flat && "pl-3.5",
+            "w-full text-left",
+            flat ? "space-y-1.5" : "space-y-1 pl-3.5",
           )}
         >
-          <p className="text-xs font-semibold text-foreground">
-            {job.spec.name}
-          </p>
-          {flat && (
-            <span
-              className={cx(
-                "inline-block max-w-full truncate rounded-full border px-2 py-0.5 text-[10px]",
-                bundle.accentClass,
+          {flat ? (
+            <>
+              <div className="flex items-start justify-between gap-2">
+                <p className="min-w-0 text-xs font-semibold text-foreground">
+                  {job.spec.name}
+                </p>
+                <span className="shrink-0">
+                  <Badge tone={getAssetStatusTone(status)}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        aria-hidden
+                        className="size-1.5 rounded-full bg-current"
+                      />
+                      {ASSET_STATUS_LABELS[status]}
+                    </span>
+                  </Badge>
+                </span>
+              </div>
+              <p className="truncate text-sm font-semibold text-foreground">
+                {bundle.eventName}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                <span className="font-medium text-foreground/90">
+                  {job.spec.requestedQty}
+                </span>{" "}
+                {job.spec.requestedQty === 1 ? "item" : "items"} ·{" "}
+                {labor.perItemDisplayHours != null ? (
+                  <>
+                    <span className="font-medium text-foreground/90">
+                      {labor.perItemDisplayHours}h
+                    </span>{" "}
+                    each
+                  </>
+                ) : (
+                  "— hours each"
+                )}
+              </p>
+              <div className="space-y-0.5">
+                <p className="text-[11px] text-muted-foreground">
+                  {crewEmails.length === 0 ? (
+                    "Crew not generated"
+                  ) : crewEmails.length > 1 ? (
+                    <>
+                      Team of {crewEmails.length} —{" "}
+                      <span className="font-medium text-foreground/90">
+                        {leadName}
+                      </span>{" "}
+                      sends updates
+                    </>
+                  ) : (
+                    <>
+                      Works alone —{" "}
+                      <span className="font-medium text-foreground/90">
+                        {leadName}
+                      </span>{" "}
+                      sends updates
+                    </>
+                  )}
+                </p>
+                <p className="text-[11px] text-muted-foreground/80">
+                  {latestDate}
+                </p>
+              </div>
+              {(behind || updateInfo.needsUpdate) && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {behind && <Badge tone="danger">Behind schedule</Badge>}
+                  {updateInfo.needsUpdate && (
+                    <Badge tone="warning">Needs update</Badge>
+                  )}
+                </div>
               )}
-            >
-              {bundle.eventName}
-            </span>
+            </>
+          ) : (
+            <>
+              <div className={cx(referenceThumb && "flex items-center gap-2.5")}>
+                {referenceThumb && (
+                  <img
+                    src={referenceThumb}
+                    alt={job.spec.name}
+                    className="size-8 shrink-0 rounded-md border border-line bg-elev object-cover"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="text-xs font-semibold text-foreground">
+                    {job.spec.name}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {job.spec.requestedQty}{" "}
+                    {job.spec.requestedQty === 1 ? "item" : "items"} -{" "}
+                    {labor.perItemDisplayHours ?? "—"} hours each
+                  </p>
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {crewEmails.length > 1
+                  ? `Team of ${crewEmails.length} - ${leadName} sends updates`
+                  : `Works alone - ${leadName} sends updates`}
+              </p>
+              <p className="text-[11px] text-muted-foreground/80">
+                {latestDate}
+              </p>
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <Badge tone={getAssetStatusTone(status)}>
+                  {ASSET_STATUS_LABELS[status]}
+                </Badge>
+                {behind && <Badge tone="danger">Behind schedule</Badge>}
+                {updateInfo.needsUpdate && (
+                  <Badge tone="warning">Needs update</Badge>
+                )}
+              </div>
+            </>
           )}
-          <p className="text-[11px] text-muted-foreground">
-            {job.spec.requestedQty}{" "}
-            {job.spec.requestedQty === 1 ? "item" : "items"} -{" "}
-            {labor.perItemDisplayHours ?? "—"} hours each
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            {crewEmails.length > 1
-              ? `Team of ${crewEmails.length} - ${leadName} sends updates`
-              : `Works alone - ${leadName} sends updates`}
-          </p>
-          <p className="text-[11px] text-muted-foreground/80">{latestDate}</p>
-          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-            <Badge tone={getAssetStatusTone(status)}>
-              {ASSET_STATUS_LABELS[status]}
-            </Badge>
-            {behind && <Badge tone="danger">Behind schedule</Badge>}
-            {updateInfo.needsUpdate && (
-              <Badge tone="warning">Needs update</Badge>
-            )}
-          </div>
         </div>
       </div>
 

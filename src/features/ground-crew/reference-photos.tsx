@@ -196,15 +196,17 @@ export function ReferencePhotoViewer({
         </div>
       </div>
       <div className="reference-viewer-stage" onClick={closeOnBackdrop}>
-        <button
-          type="button"
-          className="reference-viewer-nav"
-          aria-label="Previous photo"
-          disabled={index === 0}
-          onClick={() => onIndexChange(index - 1)}
-        >
-          <ChevronLeft size={22} aria-hidden="true" />
-        </button>
+        {photos.length > 1 && (
+          <button
+            type="button"
+            className="reference-viewer-nav"
+            aria-label="Previous photo"
+            disabled={index === 0}
+            onClick={() => onIndexChange(index - 1)}
+          >
+            <ChevronLeft size={22} aria-hidden="true" />
+          </button>
+        )}
         <div
           className="reference-viewer-image"
           role="img"
@@ -220,15 +222,17 @@ export function ReferencePhotoViewer({
             </>
           )}
         </div>
-        <button
-          type="button"
-          className="reference-viewer-nav"
-          aria-label="Next photo"
-          disabled={index === lastIndex}
-          onClick={() => onIndexChange(index + 1)}
-        >
-          <ChevronRight size={22} aria-hidden="true" />
-        </button>
+        {photos.length > 1 && (
+          <button
+            type="button"
+            className="reference-viewer-nav"
+            aria-label="Next photo"
+            disabled={index === lastIndex}
+            onClick={() => onIndexChange(index + 1)}
+          >
+            <ChevronRight size={22} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>,
     portalTarget,

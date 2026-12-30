@@ -1569,6 +1569,23 @@ export function flagEventCrewShortage(
   }
 }
 
+export function clearEventCrewShortageFlag(
+  actor: OpsActor,
+  eventId: string,
+): { ok: true } | { ok: false; error: string } {
+  if (actor.role !== "Warehouse Operations Manager" && actor.role !== "System Admin") {
+    return { ok: false, error: "Only authorized Warehouse staff can clear a crew shortage flag." }
+  }
+  return mutateOperationsStore((draft) => {
+    const order = draft.orderRequests.find((event) => event.eventId === eventId)
+    if (!order) return { ok: false, error: "Event Order Request not found." }
+    if (order.crewShortageFlaggedAt) {
+      delete order.crewShortageFlaggedAt
+    }
+    return { ok: true }
+  })
+}
+
 /**
  * Warehouse Operations Manager:
  * Validates the entire crew & production plan before writing, then saves the

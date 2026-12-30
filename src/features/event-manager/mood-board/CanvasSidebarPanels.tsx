@@ -33,6 +33,7 @@ import { fieldCls, ghostBtn } from "../../../components/admin/AdminKit"
 import { safePaint, validHex } from "../../../components/ui/colourValues"
 import Board, { PAGE_H, pinHeight } from "./Board"
 import { safeImage, type Brief, type Pin, type UploadedImage } from "../model"
+import { searchInspirationResults } from "./inspiration-provider"
 import { themeTemplate } from "./theme-templates"
 import { FieldError, Visual } from "../shared"
 import {
@@ -392,101 +393,58 @@ export function CanvasSidebarPanels({
         </>
       )
 
-    case "inspiration":
+    case "inspiration": {
+      const inspirationResponse = searchInspirationResults(web)
+      const inspirationItems = inspirationResponse.items
       return (
         <>
-          <div className="mb-eyebrow">Beyond the library</div>
-          <div role="heading" aria-level={3} className="mb-panel-title">
-            Find a little more inspiration.
-          </div>
-          <div className="mb-help mb-4">
-            Search online, or pin a reference image using its HTTPS link.
-          </div>
-          <div className="space-y-3">
+          <p className="mb-eyebrow">Beyond the library</p>
+          <h3 className="mb-panel-title">Find a little more inspiration.</h3>
+          <div className="mb-4">
             <Input
+              type="search"
               aria-label="Inspiration search"
               value={web}
               onChange={(e) => setWeb(e.target.value)}
-              placeholder="e.g. candlelit garden wedding"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && web.trim()) {
-                  e.preventDefault()
-                  window.open(
-                    `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(web.trim())}`,
-                    "_blank",
-                    "noopener,noreferrer",
-                  )
-                }
-              }}
-            />
-            <Button
-              type="button"
-              variant="outline"
+              placeholder="Search inspiration…"
               icon={Search}
-              className="w-full"
-              disabled={!web.trim()}
-              onClick={() =>
-                window.open(
-                  `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(web.trim())}`,
-                  "_blank",
-                  "noopener,noreferrer",
-                )
-              }
-            >
-              Search Google
-            </Button>
-            <div className="border-t border-line pt-4 space-y-3">
-              <Input
-                aria-label="Reference title"
-                value={link.title}
-                onChange={(e) => setLink({ ...link, title: e.target.value })}
-                placeholder="Reference title"
-                maxLength={80}
-              />
-              <Input
-                aria-label="HTTPS image link"
-                type="url"
-                inputMode="url"
-                value={link.url}
-                onChange={(e) => {
-                  setLink({ ...link, url: e.target.value })
-                  setLinkError("")
-                }}
-                placeholder="https://… image link"
-                aria-invalid={!!linkError || undefined}
-                aria-describedby={linkError ? "mb-link-error" : undefined}
-              />
-              <FieldError id="mb-link-error" text={linkError} />
-              <Button
-                type="button"
-                variant="outline"
-                icon={Link2}
-                className="w-full"
-                disabled={readOnly || !link.url.trim()}
-                onClick={() => {
-                  const url = link.url.trim()
-                  if (!/^https:\/\//i.test(url) || !safeImage(url)) {
-                    setLinkError("Enter a full HTTPS image link, starting with https://.")
-                    return
-                  }
-                  add({
-                    title: link.title.trim() || "Image reference",
-                    kind: "image",
-                    image: url,
-                    source: url,
-                    width: 220,
-                    height: 197,
-                  })
-                  setLink({ title: "", url: "" })
-                  setLinkError("")
-                }}
-              >
-                Pin reference
-              </Button>
-            </div>
+            />
           </div>
+          {inspirationItems.length === 0 ? (
+            <p className="mb-help">No sample inspiration matches &ldquo;{web.trim()}&rdquo;.</p>
+          ) : (
+            <ul className="mb-tiles" aria-label="Inspiration results">
+              {inspirationItems.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="mb-tile cursor-pointer"
+                    disabled={readOnly}
+                    aria-label={`Pin ${item.title} to page ${page + 1}`}
+                    onClick={() =>
+                      add({
+                        title: item.title,
+                        kind: "image",
+                        image: item.imageUrl,
+                        source: item.attributionUrl ?? item.sourceLabel,
+                        width: item.width ?? 220,
+                        height: item.height ?? 165,
+                      })
+                    }
+                  >
+                    <Visual
+                      src={item.imageUrl}
+                      label={item.title}
+                      className="mb-tile-img"
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )
+    }
 
     case "templates":
       return (

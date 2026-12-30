@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { Popover } from "@base-ui/react/popover"
 import {
   AlertTriangle,
@@ -44,6 +44,7 @@ import {
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   assessEventOperationalReadiness,
+  clearEventCrewShortageFlag,
   computeProductionDeadlineDateKey,
   confirmEventCrewPlan,
   flagEventCrewShortage,
@@ -79,8 +80,10 @@ import {
   getJobHoursAndCrew,
   getManilaTodayKey,
   getOnsiteGuestRange,
+  getOnsitePhaseDateRange,
+  getPhaseFreeCrew,
+  getProductionPhaseDateRange,
   getValidApprovedLeaves,
-  getWholePeriodFreeCrew,
   inclusiveManilaDays,
   isProductionWorkStarted,
   shiftManilaDateKey,
@@ -146,6 +149,66 @@ export default function PersonnelDeploymentModule({
 
   const [topTab, setTopTab] = useState<TopTab>("planning")
   const [crewAvailabilityOpen, setCrewAvailabilityOpen] = useState(false)
+
+  const incomingScrollRef = useRef<HTMLDivElement | null>(null)
+  const incomingScrollTimerRef = useRef<number | null>(null)
+  const [incomingScrollbarVisible, setIncomingScrollbarVisible] = useState(false)
+  const [incomingScrollMeta, setIncomingScrollMeta] = useState({
+    canScroll: false,
+    thumbHeight: 0,
+    thumbTop: 0,
+  })
+
+  const syncIncomingScrollMetrics = useCallback(() => {
+    const el = incomingScrollRef.current
+    if (!el) return
+    const { scrollTop, scrollHeight, clientHeight } = el
+    const canScroll = scrollHeight > clientHeight + 1
+    if (!canScroll) {
+      setIncomingScrollMeta((prev) =>
+        prev.canScroll ? { canScroll: false, thumbHeight: 0, thumbTop: 0 } : prev,
+      )
+      setIncomingScrollbarVisible(false)
+      return
+    }
+    const trackPadding = 2
+    const trackHeight = Math.max(0, clientHeight - trackPadding * 2)
+    const thumbHeight = Math.min(
+      trackHeight,
+      Math.max(24, (clientHeight / scrollHeight) * trackHeight),
+    )
+    const maxScrollTop = Math.max(1, scrollHeight - clientHeight)
+    const maxThumbTop = Math.max(0, trackHeight - thumbHeight)
+    const thumbTop =
+      trackPadding + Math.min(maxThumbTop, (scrollTop / maxScrollTop) * maxThumbTop)
+    setIncomingScrollMeta((prev) => {
+      if (
+        prev.canScroll === true &&
+        Math.abs(prev.thumbHeight - thumbHeight) < 0.5 &&
+        Math.abs(prev.thumbTop - thumbTop) < 0.5
+      ) {
+        return prev
+      }
+      return { canScroll: true, thumbHeight, thumbTop }
+    })
+  }, [])
+
+  const handleIncomingListScroll = useCallback(() => {
+    syncIncomingScrollMetrics()
+    const el = incomingScrollRef.current
+    if (!el || el.scrollHeight <= el.clientHeight + 1) {
+      setIncomingScrollbarVisible(false)
+      return
+    }
+    setIncomingScrollbarVisible(true)
+    if (incomingScrollTimerRef.current !== null) {
+      window.clearTimeout(incomingScrollTimerRef.current)
+    }
+    incomingScrollTimerRef.current = window.setTimeout(() => {
+      setIncomingScrollbarVisible(false)
+      incomingScrollTimerRef.current = null
+    }, 900)
+  }, [syncIncomingScrollMetrics])
 
   // Incoming events sidebar filters
   const [eventSearch, setEventSearch] = useState("")
@@ -251,6 +314,30 @@ export default function PersonnelDeploymentModule({
     state.fabricationJobs,
     state.orderRequests,
   ])
+
+  useEffect(() => {
+    syncIncomingScrollMetrics()
+    const el = incomingScrollRef.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => {
+      syncIncomingScrollMetrics()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [
+    embedded,
+    filteredEvents.length,
+    syncIncomingScrollMetrics,
+    topTab,
+  ])
+
+  useEffect(() => {
+    return () => {
+      if (incomingScrollTimerRef.current !== null) {
+        window.clearTimeout(incomingScrollTimerRef.current)
+      }
+    }
+  }, [])
 
   const eventDateKey = extractManilaDateKey(order?.startDateTime)
   const receivedDateKey = extractManilaDateKey(order?.approvedAt)
@@ -486,6 +573,7 @@ export default function PersonnelDeploymentModule({
   const laborSummary = useMemo(() => {
     let totalHours = 0
     let allValid = true
+    let hasNonPositiveInput = false
     let maxJobMinCrew = eventJobs.length > 0 ? 1 : 0
     const perJob: Record<string, {
       totalHours: number
@@ -494,6 +582,13 @@ export default function PersonnelDeploymentModule({
     }> = {}
     for (const job of eventJobs) {
       const draft = jobDrafts[job.id]
+      const rawStr = draft?.estHours?.trim() ?? ""
+      if (rawStr !== "") {
+        const parsed = Number(rawStr)
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          hasNonPositiveInput = true
+        }
+      }
       const preserveCompleteSet =
         draft?.savedCompleteSetTotal !== undefined &&
         draft.estHours === draft.initialConvertedPerItem
@@ -528,6 +623,7 @@ export default function PersonnelDeploymentModule({
     return {
       totalHours: Math.round(totalHours * 100) / 100,
       allValid: eventJobs.length === 0 || allValid,
+      hasNonPositiveInput,
       perJob,
       recommendedProductionCrew,
     }
@@ -552,16 +648,34 @@ export default function PersonnelDeploymentModule({
     return [...set]
   }, [onsiteDraftEmails, uniqueProductionEmails])
 
-  // Bookings across other events for conflict/availability display
-  const otherEventBookings = useMemo(() => {
+  // Bookings across other events / leaves for conflict/availability display per phase
+  const productionPhaseBookings = useMemo(() => {
+    if (!order || eventJobs.length === 0) return new Map()
+    const range = getProductionPhaseDateRange(
+      order,
+      startDate || eventDateKey || todayKey,
+      deadlineDate || eventDateKey || todayKey,
+    )
+    return getCrewBookingsForRange(
+      state,
+      range.startDate,
+      range.endDate,
+      order.eventId,
+      approvedLeaves,
+    )
+  }, [approvedLeaves, deadlineDate, eventDateKey, eventJobs.length, order, startDate, state, todayKey])
+
+  const onsitePhaseBookings = useMemo(() => {
     if (!order) return new Map()
-    const rStart = startDate || eventDateKey || todayKey
-    const rEnd =
-      deadlineDate && deadlineDate >= (eventDateKey || rStart)
-        ? deadlineDate
-        : eventDateKey || rStart
-    return getCrewBookingsForRange(state, rStart, rEnd, order.eventId)
-  }, [deadlineDate, eventDateKey, order, startDate, state, todayKey])
+    const range = getOnsitePhaseDateRange(order, startDate || eventDateKey || todayKey)
+    return getCrewBookingsForRange(
+      state,
+      range.startDate,
+      range.endDate,
+      order.eventId,
+      approvedLeaves,
+    )
+  }, [approvedLeaves, eventDateKey, order, startDate, state, todayKey])
 
   const guestStaffing = useMemo(
     () => getOnsiteGuestRange(order?.pax ?? 0),
@@ -608,14 +722,34 @@ export default function PersonnelDeploymentModule({
   const assignmentReadOnly =
     effectiveConfirmedLock || effectiveProductionStarted || deadlinePassed
 
-  const wholePeriodPool = useMemo(() => {
+  const onsiteFreePool = useMemo(() => {
     if (!order) return []
-    return getWholePeriodFreeCrew({
+    const range = getOnsitePhaseDateRange(
+      order,
+      startDate || eventDateKey || todayKey,
+    )
+    return getPhaseFreeCrew({
       state,
       order,
-      hasCustomAssets: eventJobs.length > 0,
-      startDate: startDate || eventDateKey || todayKey,
-      deadlineDate: deadlineDate || eventDateKey || todayKey,
+      rangeStart: range.startDate,
+      rangeEnd: range.endDate,
+      availableCrew,
+      approvedLeaves,
+    })
+  }, [approvedLeaves, availableCrew, eventDateKey, order, startDate, state, todayKey])
+
+  const productionFreePool = useMemo(() => {
+    if (!order || eventJobs.length === 0) return []
+    const range = getProductionPhaseDateRange(
+      order,
+      startDate || eventDateKey || todayKey,
+      deadlineDate || eventDateKey || todayKey,
+    )
+    return getPhaseFreeCrew({
+      state,
+      order,
+      rangeStart: range.startDate,
+      rangeEnd: range.endDate,
       availableCrew,
       approvedLeaves,
     })
@@ -631,20 +765,39 @@ export default function PersonnelDeploymentModule({
     todayKey,
   ])
 
-  const shortageCount = effectiveConfirmedLock
+  const distinctPhasePoolCount = useMemo(
+    () =>
+      new Set([
+        ...onsiteFreePool.map((c) => c.email.trim().toLowerCase()),
+        ...productionFreePool.map((c) => c.email.trim().toLowerCase()),
+      ]).size,
+    [onsiteFreePool, productionFreePool],
+  )
+
+  const onsiteShortage = effectiveConfirmedLock
     ? 0
-    : Math.max(
-      0,
-      laborSummary.recommendedProductionCrew +
-      desiredOnsiteCount -
-      wholePeriodPool.length,
-    )
+    : Math.max(0, desiredOnsiteCount - onsiteFreePool.length)
+
+  const productionShortage =
+    effectiveConfirmedLock || eventJobs.length === 0
+      ? 0
+      : Math.max(
+        0,
+        laborSummary.recommendedProductionCrew - productionFreePool.length,
+      )
+
+  const shortageCount = onsiteShortage + productionShortage
+
+  const hasMatchingGeneratedSignature =
+    generatedSignature !== null &&
+    generatedSignature === currentPlanSignature
 
   useEffect(() => {
+    if (assignmentReadOnly) return
     if (
-      generatedSignature !== null &&
-      currentPlanSignature !== generatedSignature &&
-      !assignmentReadOnly
+      (generatedSignature !== null &&
+        currentPlanSignature !== generatedSignature) ||
+      (planGenerated && generatedSignature === null)
     ) {
       setGeneratedSignature(null)
       setPlanGenerated(false)
@@ -665,7 +818,7 @@ export default function PersonnelDeploymentModule({
       setOnsiteDraftEmails([])
       setOnsiteLeadDraft("")
     }
-  }, [assignmentReadOnly, currentPlanSignature, eventJobs, generatedSignature])
+  }, [assignmentReadOnly, currentPlanSignature, eventJobs, generatedSignature, planGenerated])
 
   const crewNameByEmail = useMemo(() => {
     const map = new Map<string, string>()
@@ -761,6 +914,9 @@ export default function PersonnelDeploymentModule({
   const handleDiscardDraft = () => {
     if (!order) return
     clearCrewPlanDraft(order.eventId)
+    if (order.crewShortageFlaggedAt) {
+      clearEventCrewShortageFlag(actor, order.eventId)
+    }
     setDraftReviewIssues([])
     setHasUnsavedDraft(false)
     setSyncedEventId(null)
@@ -845,22 +1001,16 @@ export default function PersonnelDeploymentModule({
     if (clamped === desiredOnsiteCount) return
     setDesiredOnsiteCount(clamped)
     if (!planGenerated) return
-    const prodSet = new Set(uniqueProductionEmails.map((e) => e.toLowerCase()))
     const freeSet = new Set(
-      wholePeriodPool.map((p) => p.email.trim().toLowerCase()),
+      onsiteFreePool.map((p) => p.email.trim().toLowerCase()),
     )
     const nextOnsite = onsiteDraftEmails
-      .filter(
-        (e) => !prodSet.has(e.toLowerCase()) && freeSet.has(e.toLowerCase()),
-      )
+      .filter((e) => freeSet.has(e.toLowerCase()))
       .slice(0, clamped)
-    for (const person of wholePeriodPool) {
+    for (const person of onsiteFreePool) {
       if (nextOnsite.length >= clamped) break
       const lower = person.email.trim().toLowerCase()
-      if (
-        !prodSet.has(lower) &&
-        !nextOnsite.some((x) => x.toLowerCase() === lower)
-      ) {
+      if (!nextOnsite.some((x) => x.toLowerCase() === lower)) {
         nextOnsite.push(person.email)
       }
     }
@@ -885,22 +1035,16 @@ export default function PersonnelDeploymentModule({
     setDesiredOnsiteCount(count)
     if (!planGenerated) return
 
-    const prodSet = new Set(uniqueProductionEmails.map((e) => e.toLowerCase()))
     const freeSet = new Set(
-      wholePeriodPool.map((p) => p.email.trim().toLowerCase()),
+      onsiteFreePool.map((p) => p.email.trim().toLowerCase()),
     )
     const nextOnsite = onsiteDraftEmails
-      .filter(
-        (e) => !prodSet.has(e.toLowerCase()) && freeSet.has(e.toLowerCase()),
-      )
+      .filter((e) => freeSet.has(e.toLowerCase()))
       .slice(0, count)
-    for (const person of wholePeriodPool) {
+    for (const person of onsiteFreePool) {
       if (nextOnsite.length >= count) break
       const lower = person.email.trim().toLowerCase()
-      if (
-        !prodSet.has(lower) &&
-        !nextOnsite.some((x) => x.toLowerCase() === lower)
-      ) {
+      if (!nextOnsite.some((x) => x.toLowerCase() === lower)) {
         nextOnsite.push(person.email)
       }
     }
@@ -1060,6 +1204,7 @@ export default function PersonnelDeploymentModule({
     isWindowValid &&
     laborSummary.allValid &&
     planGenerated &&
+    hasMatchingGeneratedSignature &&
     shortageCount === 0 &&
     onsiteDraftEmails.length > 0 &&
     (eventJobs.length === 0 ||
@@ -1629,7 +1774,12 @@ export default function PersonnelDeploymentModule({
                   )}
                 </div>
 
-                <div className="mt-3 min-h-0 max-h-[420px] space-y-1.5 overflow-y-auto">
+                <div className="relative mt-3 flex min-h-0 flex-col">
+                  <div
+                    ref={incomingScrollRef}
+                    onScroll={handleIncomingListScroll}
+                    className="incoming-events-scroll min-h-0 max-h-[420px] space-y-1.5 overflow-y-auto"
+                  >
                   {filteredEvents.length === 0 ? (
                     <div className="space-y-2 p-5 text-center text-xs text-muted-foreground">
                       <p>No events match your filter.</p>
@@ -1652,6 +1802,12 @@ export default function PersonnelDeploymentModule({
                       const status = getEventPlanningStatus(ev, evJobs)
                       const statusLabel =
                         status === "Planned" ? "Crew generated" : status
+                      const reachedStep =
+                        order?.eventId === ev.eventId
+                          ? maxReachedStep
+                          : (getCrewPlanDraft(ev.eventId)?.maxReachedStep ?? 0)
+                      const hideReceived =
+                        status === "Received" && evJobs.length > 0 && reachedStep >= 1
                       const tile = formatManilaDateTile(
                         extractManilaDateKey(ev.startDateTime),
                       )
@@ -1684,18 +1840,20 @@ export default function PersonnelDeploymentModule({
                               {ev.venue}
                             </p>
                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                              <Badge
-                                tone={
-                                  status === "Confirmed"
-                                    ? "success"
-                                    : status === "Planned"
-                                      ? "warning"
-                                      : "neutral"
-                                }
-                              >
-                                {statusLabel}
-                              </Badge>
-                              {ev.crewShortageFlaggedAt && <Badge tone="danger">Crew shortage flagged</Badge>}
+                              {!hideReceived && (
+                                <Badge
+                                  tone={
+                                    status === "Confirmed"
+                                      ? "success"
+                                      : status === "Planned"
+                                        ? "warning"
+                                        : "neutral"
+                                  }
+                                >
+                                  {statusLabel}
+                                </Badge>
+                              )}
+                              {ev.crewShortageFlaggedAt && <Badge tone="danger">Crew shortage</Badge>}
                               <span className="text-[11px] text-muted-foreground">
                                 {evJobs.length} custom{" "}
                                 {evJobs.length === 1 ? "asset" : "assets"}
@@ -1705,6 +1863,24 @@ export default function PersonnelDeploymentModule({
                         </button>
                       )
                     })
+                  )}
+                  </div>
+                  {incomingScrollMeta.canScroll && (
+                    <div
+                      aria-hidden
+                      className={cx(
+                        "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1.5 justify-end transition-opacity duration-300",
+                        incomingScrollbarVisible ? "opacity-100" : "opacity-0",
+                      )}
+                    >
+                      <div
+                        className="w-1 rounded-full bg-foreground/25"
+                        style={{
+                          height: `${incomingScrollMeta.thumbHeight}px`,
+                          transform: `translateY(${incomingScrollMeta.thumbTop}px)`,
+                        }}
+                      />
+                    </div>
                   )}
                 </div>
 
@@ -1733,20 +1909,26 @@ export default function PersonnelDeploymentModule({
                       <h2 className="text-xl font-semibold text-foreground">
                         {order.eventTitle}
                       </h2>
-                      <Badge
-                        tone={
-                          planningStatus === "Confirmed"
-                            ? "success"
-                            : planningStatus === "Planned"
-                              ? "warning"
-                              : "neutral"
-                        }
-                      >
-                        {planningStatus === "Planned"
-                          ? "Crew generated"
-                          : planningStatus}
-                      </Badge>
-                      {shortageFlagged && <Badge tone="danger">Crew shortage flagged</Badge>}
+                      {!(
+                        planningStatus === "Received" &&
+                        eventJobs.length > 0 &&
+                        maxReachedStep >= 1
+                      ) && (
+                        <Badge
+                          tone={
+                            planningStatus === "Confirmed"
+                              ? "success"
+                              : planningStatus === "Planned"
+                                ? "warning"
+                                : "neutral"
+                          }
+                        >
+                          {planningStatus === "Planned"
+                            ? "Crew generated"
+                            : planningStatus}
+                        </Badge>
+                      )}
+                      {shortageFlagged && <Badge tone="danger">Crew shortage</Badge>}
                     </div>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                       {order.venue}
@@ -2309,7 +2491,7 @@ export default function PersonnelDeploymentModule({
                             </div>
                           </div>
 
-                          {!laborSummary.allValid && (
+                          {laborSummary.hasNonPositiveInput && (
                             <p className="text-xs text-rose-400">
                               Enter positive estimated labor hours for every
                               customized asset to continue.
@@ -2587,7 +2769,7 @@ export default function PersonnelDeploymentModule({
                           {!assignmentReadOnly && (
                             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elev/40 px-4 py-3">
                               <p className="text-xs text-muted-foreground">
-                                Preview generated from whole-period crew
+                                Preview generated from phase-specific crew
                                 availability. Adjust assignments below or
                                 regenerate.
                               </p>
@@ -2682,7 +2864,7 @@ export default function PersonnelDeploymentModule({
                                           const isLead =
                                             draft.leadEmail.toLowerCase() ===
                                             email.toLowerCase()
-                                          const booked = otherEventBookings.get(
+                                          const booked = productionPhaseBookings.get(
                                             email.toLowerCase(),
                                           )
                                           return (
@@ -2747,7 +2929,7 @@ export default function PersonnelDeploymentModule({
                                     const isLead =
                                       onsiteLeadDraft.toLowerCase() ===
                                       email.toLowerCase()
-                                    const booked = otherEventBookings.get(
+                                    const booked = onsitePhaseBookings.get(
                                       email.toLowerCase(),
                                     )
                                     return (
@@ -2793,11 +2975,11 @@ export default function PersonnelDeploymentModule({
                             <div>
                               <p className="font-semibold text-rose-300">
                                 Crew shortage: need {shortageCount} more,{" "}
-                                {wholePeriodPool.length} available
+                                {distinctPhasePoolCount} available
                               </p>
                               <p className="mt-0.5 text-muted-foreground">
-                                Not enough crew are available for the full
-                                production window and event date.
+                                Not enough crew are available for the required
+                                production or onsite shifts.
                               </p>
                             </div>
                           </div>
@@ -3219,7 +3401,7 @@ export default function PersonnelDeploymentModule({
                           <div>
                             <p className="font-semibold text-rose-300">
                               Crew shortage: need {shortageCount} more,{" "}
-                              {wholePeriodPool.length} available
+                              {distinctPhasePoolCount} available
                             </p>
                             <p className="mt-0.5 text-muted-foreground">
                               Resolve coverage before confirming this

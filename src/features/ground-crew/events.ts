@@ -16,6 +16,7 @@ export type EventData = {
   time: string
   call: string
   venue: string
+  venueName: string
   progress: number
   status: string
   color: string

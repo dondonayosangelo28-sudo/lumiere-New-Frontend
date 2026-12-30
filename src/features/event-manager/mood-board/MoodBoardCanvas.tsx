@@ -497,6 +497,90 @@ export default function MoodBoardCanvas({
     }
   }
 
+  const getVisibleCanvasCenter = (): { x: number; y: number } | undefined => {
+    const vp = viewport.current
+    const pageEl = pageRefs.current[page]
+    if (!vp || !pageEl) return undefined
+    const vpRect = vp.getBoundingClientRect()
+    const pageRect = pageEl.getBoundingClientRect()
+    if (pageRect.width <= 0 || pageRect.height <= 0) return undefined
+    const visibleLeft = Math.max(vpRect.left, pageRect.left)
+    const visibleRight = Math.min(vpRect.right, pageRect.right)
+    const visibleTop = Math.max(vpRect.top, pageRect.top)
+    const visibleBottom = Math.min(vpRect.bottom, pageRect.bottom)
+    if (visibleRight <= visibleLeft || visibleBottom <= visibleTop) return undefined
+    const centerClientX = (visibleLeft + visibleRight) / 2
+    const centerClientY = (visibleTop + visibleBottom) / 2
+    const pctX = ((centerClientX - pageRect.left) / pageRect.width) * 100
+    const pctY = ((centerClientY - pageRect.top) / pageRect.height) * 100
+    return {
+      x: clamp(pctX - 15, 0, 70),
+      y: clamp(pctY - 12, 0, 60),
+    }
+  }
+
+  const handleBoardPaste = (e: ClipboardEvent | React.ClipboardEvent) => {
+    const target = e.target as HTMLElement | null
+    if (target?.closest("input,textarea,select,[contenteditable=true]")) {
+      return
+    }
+    if (!isEditing) {
+      e.preventDefault()
+      return
+    }
+    const openDialog = document.querySelector('[role="dialog"]')
+    if (openDialog && !root.current?.contains(openDialog)) {
+      return
+    }
+    const imageFiles: File[] = []
+    const items = Array.from(e.clipboardData?.items ?? [])
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile()
+        if (file) {
+          const ext = file.type.split("/")[1]?.replace("+xml", "") || "png"
+          const named = file.name
+            ? file
+            : new File([file], `pasted-image.${ext}`, { type: file.type })
+          imageFiles.push(named)
+        }
+      }
+    }
+    if (imageFiles.length === 0 && e.clipboardData?.files?.length) {
+      for (const file of Array.from(e.clipboardData.files)) {
+        if (file.type.startsWith("image/")) {
+          const ext = file.type.split("/")[1]?.replace("+xml", "") || "png"
+          const named = file.name
+            ? file
+            : new File([file], `pasted-image.${ext}`, { type: file.type })
+          imageFiles.push(named)
+        }
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault()
+      const center = getVisibleCanvasCenter()
+      void upload(imageFiles, center?.x, center?.y, page)
+      return
+    }
+    if (clipboard.current) {
+      e.preventDefault()
+      duplicate(clipboard.current, page)
+    }
+  }
+
+  const handleBoardPasteRef = useRef(handleBoardPaste)
+  handleBoardPasteRef.current = handleBoardPaste
+
+  useEffect(() => {
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (!root.current) return
+      handleBoardPasteRef.current(e)
+    }
+    window.addEventListener("paste", onWindowPaste)
+    return () => window.removeEventListener("paste", onWindowPaste)
+  }, [])
+
   const upload = async (
     files: File[],
     x?: number,
@@ -964,7 +1048,11 @@ export default function MoodBoardCanvas({
       aria-label={full ? "Full-screen mood board editor" : "Mood board editor"}
       tabIndex={-1}
       onPaste={(e) => {
-        if (!isEditing) e.preventDefault()
+        if (!isEditing) {
+          e.preventDefault()
+          return
+        }
+        // Handled by the window paste listener unless prevented above; stop propagation only when handled.
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -1004,9 +1092,6 @@ export default function MoodBoardCanvas({
         } else if (mod && k === "c" && pin) {
           e.preventDefault()
           clipboard.current = { ...pin }
-        } else if (mod && k === "v" && clipboard.current) {
-          e.preventDefault()
-          duplicate(clipboard.current, page)
         } else if ((e.key === "Delete" || e.key === "Backspace") && activeSelectedIds.length > 0) {
           e.preventDefault()
           remove()

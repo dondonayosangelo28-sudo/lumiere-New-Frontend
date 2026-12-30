@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react"
 import {
   ArrowLeft,
+  CalendarClock,
+  Clock3,
+  Pencil,
   Plus,
+  X,
 } from "lucide-react"
 import Modal from "../../../components/overlay/Modal"
+import DatePicker from "../../../components/ui/DatePicker"
+import TimePicker from "../../../components/ui/TimePicker"
 import { Badge, Button, Card, Field, Input, PageHeader, cx } from "../../../components/ui/ui"
 import {
   advanceDispatchBatchStage,
@@ -36,7 +42,11 @@ import type {
 import { notifyMutationResult, useNotify } from "../warehouse-shared"
 
 import { fmtDateTime, MANILA_TIME_ZONE } from "../../../auth/manilaTime"
-import { formatManilaLocalDateTime } from "../../../operations/staffing-calculator"
+import { shiftManilaDateKey } from "../../../operations/scheduling"
+import {
+  formatManilaLocalDateTime,
+  parseManilaDateTimeMs,
+} from "../../../operations/staffing-calculator"
 import DispatchWorkspace, { DispatchDirectory, parseManilaDateTime, type DispatchSelection } from "./DispatchWorkspace"
 
 const manilaCalendarParts = new Intl.DateTimeFormat("en-US", {
@@ -108,6 +118,17 @@ function openManifestPrintWindow(title: string, subtitle: string, rows: { code: 
   w.document.close()
   w.focus()
   w.print()
+}
+
+function formatManilaDateTimeShort(ms: number): string {
+  return new Date(ms).toLocaleString("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  })
 }
 
 export default function DispatchReturnsModule({
@@ -324,46 +345,46 @@ export default function DispatchReturnsModule({
   const exportManifest = (batch?: DispatchBatchRecord, format: "pdf" | "csv" = "pdf") => {
     const payload = batch
       ? (() => {
-          const inReturn = isBatchReturnPhase(batch)
-          const outboundSummary = `Outbound: ${batch.vehicleType} (${batch.plateNumber}) · Driver: ${batch.driverName}`
-          const returnSummary = inReturn
-            ? ` | Return: ${batch.returnVehicleType ?? batch.vehicleType} (${batch.returnPlateNumber ?? batch.plateNumber}) · Driver: ${batch.returnDriverName ?? batch.driverName}`
-            : ""
-          return {
-            title: `${order.eventTitle} — Trip ${batch.id}`,
-            subtitle: outboundSummary + returnSummary,
-            filenameBase: `lumiere-manifest-${order.id}-trip-${batch.id}`,
-            rows: batch.items.map((item) => ({
-              code: item.itemCode,
-              name: item.name,
-              planned:
-                inReturn && batch.direction === "outbound"
-                  ? (item.returnPlannedQty ?? item.actualQty ?? item.plannedQty)
-                  : item.plannedQty,
-              actual:
-                inReturn && batch.direction === "outbound"
-                  ? (item.returnActualQty ?? 0)
-                  : item.actualQty,
-              status: batch.stage,
-            })),
-          }
-        })()
-      : {
-          title: `${order.eventTitle} — Full Event Manifest`,
-          subtitle: `${order.id} · ${order.venue || "Not configured"}`,
-          filenameBase: `lumiere-manifest-${order.id}-full`,
-          rows: manifestLines.map((line) => ({
-            code: line.code,
-            name: line.name,
-            planned: line.plannedQty,
-            actual: line.loadedQty,
-            status: line.blockedByLegacyReview
-              ? "Migration Hold"
-              : line.loadedQty >= line.plannedQty
-                ? "Loaded"
-                : "Shortfall / Pending",
+        const inReturn = isBatchReturnPhase(batch)
+        const outboundSummary = `Outbound: ${batch.vehicleType} (${batch.plateNumber}) · Driver: ${batch.driverName}`
+        const returnSummary = inReturn
+          ? ` | Return: ${batch.returnVehicleType ?? batch.vehicleType} (${batch.returnPlateNumber ?? batch.plateNumber}) · Driver: ${batch.returnDriverName ?? batch.driverName}`
+          : ""
+        return {
+          title: `${order.eventTitle} — Trip ${batch.id}`,
+          subtitle: outboundSummary + returnSummary,
+          filenameBase: `lumiere-manifest-${order.id}-trip-${batch.id}`,
+          rows: batch.items.map((item) => ({
+            code: item.itemCode,
+            name: item.name,
+            planned:
+              inReturn && batch.direction === "outbound"
+                ? (item.returnPlannedQty ?? item.actualQty ?? item.plannedQty)
+                : item.plannedQty,
+            actual:
+              inReturn && batch.direction === "outbound"
+                ? (item.returnActualQty ?? 0)
+                : item.actualQty,
+            status: batch.stage,
           })),
         }
+      })()
+      : {
+        title: `${order.eventTitle} — Full Event Manifest`,
+        subtitle: `${order.id} · ${order.venue || "Not configured"}`,
+        filenameBase: `lumiere-manifest-${order.id}-full`,
+        rows: manifestLines.map((line) => ({
+          code: line.code,
+          name: line.name,
+          planned: line.plannedQty,
+          actual: line.loadedQty,
+          status: line.blockedByLegacyReview
+            ? "Migration Hold"
+            : line.loadedQty >= line.plannedQty
+              ? "Loaded"
+              : "Shortfall / Pending",
+        })),
+      }
 
     if (format === "csv") {
       downloadManifestCsv(payload.filenameBase, payload.rows)
@@ -505,30 +526,43 @@ export default function DispatchReturnsModule({
                       </Button>
                     )}
                   {(actor.role === "Warehouse Operations Manager" || actor.role === "System Admin") && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setLoadingSchedule({
-                        eventId: order.eventId,
-                        time: order.scheduledWarehouseLoadingAt
-                          ? formatManilaLocalDateTime(Date.parse(order.scheduledWarehouseLoadingAt))
-                          : "",
-                      })}
-                    >
-                      {order.scheduledWarehouseLoadingAt ? "Edit loading time" : "Schedule loading"}
-                    </Button>
+                    order.scheduledWarehouseLoadingAt ? (
+                      <button
+                        type="button"
+                        onClick={() => setLoadingSchedule({
+                          eventId: order.eventId,
+                          time: formatManilaLocalDateTime(Date.parse(order.scheduledWarehouseLoadingAt!)),
+                        })}
+                        className="inline-flex h-10 items-center gap-2 rounded-full border border-line bg-elev/70 px-3.5 text-xs transition-colors hover:border-foreground/30 hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                      >
+                        <Clock3 size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="text-muted-foreground">Loading</span>
+                        <span className="text-muted-foreground" aria-hidden="true">·</span>
+                        <span className="font-semibold text-foreground">
+                          {formatManilaDateTimeShort(Date.parse(order.scheduledWarehouseLoadingAt))} PHT
+                        </span>
+                        <Pencil size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        icon={CalendarClock}
+                        onClick={() => setLoadingSchedule({
+                          eventId: order.eventId,
+                          time: "",
+                        })}
+                      >
+                        Schedule loading
+                      </Button>
+                    )
                   )}
-                  <Button type="button" variant="outline" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
+                  <Button type="button" variant="solid" icon={Plus} onClick={() => openCreateBatchModal("outbound")}>New Outbound</Button>
                 </>
               )}
             />
           </div>
 
-          {order.scheduledWarehouseLoadingAt && (
-            <p className="text-sm text-muted-foreground">
-              Warehouse loading · {fmtDateTime(Date.parse(order.scheduledWarehouseLoadingAt))} Manila time
-            </p>
-          )}
           {renderDispatchWorkspace()}
         </>
       ) : (
@@ -542,31 +576,203 @@ export default function DispatchReturnsModule({
         onClose={() => setLoadingSchedule(null)}
         title="Warehouse loading time"
         compact
+        hideHeader
       >
-        {loadingSchedule && (
-          <form
-            className="space-y-4"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const result = scheduleWarehouseLoading(actor, order.eventId, loadingSchedule.time)
-              notifyMutationResult(notify, result, "Warehouse loading time saved.")
-              if (result.ok && !getOperationsPersistenceWarning()) setLoadingSchedule(null)
-            }}
-          >
-            <Field label="Loading starts (Manila time)">
-              <Input
-                type="datetime-local"
-                required
-                value={loadingSchedule.time}
-                onChange={(event) => setLoadingSchedule({ ...loadingSchedule, time: event.target.value })}
-              />
-            </Field>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setLoadingSchedule(null)}>Cancel</Button>
-              <Button type="submit">Save loading time</Button>
-            </div>
-          </form>
-        )}
+        {loadingSchedule && (() => {
+          const [datePart = "", timePart = ""] = loadingSchedule.time.split("T")
+          const eventStartMs =
+            parseManilaDateTimeMs(order.startDateTime) ??
+            (Number.isFinite(Date.parse(order.startDateTime))
+              ? Date.parse(order.startDateTime)
+              : null)
+          const eventStartLocal =
+            eventStartMs !== null ? formatManilaLocalDateTime(eventStartMs) : ""
+          const [eventStartDatePart = "", eventStartTimePart = ""] =
+            eventStartLocal.split("T")
+          const updateLoadingParts = (nextDate: string, nextTime: string) => {
+            let clampedTime = nextTime
+            if (
+              eventStartDatePart &&
+              nextDate &&
+              nextDate === eventStartDatePart &&
+              eventStartTimePart &&
+              clampedTime &&
+              clampedTime > eventStartTimePart
+            ) {
+              clampedTime = eventStartTimePart
+            }
+            const combined = nextDate || clampedTime ? `${nextDate}T${clampedTime}` : ""
+            setLoadingSchedule({ ...loadingSchedule, time: combined })
+          }
+          const todayManila = formatManilaLocalDateTime(Date.now()).slice(0, 10)
+          const tomorrowManila = shiftManilaDateKey(todayManila, 1)
+          const todayDisabled = Boolean(eventStartDatePart && todayManila > eventStartDatePart)
+          const tomorrowEightAmLocal = `${tomorrowManila}T08:00`
+          const tomorrowEightAmMs = parseManilaDateTimeMs(tomorrowEightAmLocal)
+          const tomorrowEightAmDisabled = Boolean(
+            eventStartMs !== null &&
+              tomorrowEightAmMs !== null &&
+              tomorrowEightAmMs > eventStartMs,
+          )
+          const twoHoursBeforeLocal =
+            eventStartMs !== null
+              ? formatManilaLocalDateTime(eventStartMs - 2 * 60 * 60 * 1000)
+              : ""
+          const previewMs = parseManilaDateTimeMs(loadingSchedule.time)
+          const afterEventStart = Boolean(
+            previewMs !== null && eventStartMs !== null && previewMs > eventStartMs,
+          )
+          const canSaveLoadingTime = previewMs !== null && !afterEventStart
+          const shortcutClass =
+            "inline-flex h-7 items-center rounded-full border border-line bg-elev/70 px-3 text-xs font-medium text-foreground/90 transition-colors hover:border-foreground/30 hover:bg-elev hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
+
+          return (
+            <form
+              className="space-y-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!canSaveLoadingTime) {
+                  notify(
+                    afterEventStart
+                      ? "Choose a loading time at or before the event start."
+                      : "Enter a valid warehouse loading date and time.",
+                  )
+                  return
+                }
+                const result = scheduleWarehouseLoading(actor, order.eventId, loadingSchedule.time)
+                notifyMutationResult(notify, result, "Warehouse loading time saved.")
+                if (result.ok && !getOperationsPersistenceWarning()) setLoadingSchedule(null)
+              }}
+            >
+              <div className="-mx-5 flex items-start justify-between gap-3 border-b border-line px-5 pb-4">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-elev text-muted-foreground">
+                    <CalendarClock size={22} aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-semibold text-foreground">
+                      Warehouse loading time
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Schedule when ground crew begins loading at the warehouse.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLoadingSchedule(null)}
+                  aria-label="Close"
+                  className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-elev hover:text-foreground"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-foreground">
+                    Loading starts
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-line bg-elev/70 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    <Clock3 size={12} aria-hidden="true" />
+                    <span>PHT · UTC+8</span>
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <div className="min-w-[160px] flex-1">
+                    <DatePicker
+                      editable
+                      aria-label="Loading starts date (Manila time)"
+                      value={datePart}
+                      max={eventStartDatePart || undefined}
+                      onChange={(d) => updateLoadingParts(d, timePart)}
+                      className="border-line bg-card dark:border-[#383838]! dark:bg-[#202020]!"
+                    />
+                  </div>
+                  <div className="w-full sm:w-[132px] sm:shrink-0">
+                    <TimePicker
+                      editable
+                      aria-label="Loading starts time (Manila time)"
+                      value={timePart}
+                      max={
+                        datePart && eventStartDatePart && datePart === eventStartDatePart
+                          ? eventStartTimePart || undefined
+                          : undefined
+                      }
+                      onChange={(t) => updateLoadingParts(datePart, t)}
+                      className="border-line bg-card dark:border-[#383838]! dark:bg-[#202020]!"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    className={shortcutClass}
+                    disabled={todayDisabled}
+                    onClick={() => updateLoadingParts(todayManila, timePart)}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className={shortcutClass}
+                    disabled={tomorrowEightAmDisabled}
+                    onClick={() =>
+                      setLoadingSchedule({
+                        ...loadingSchedule,
+                        time: tomorrowEightAmLocal,
+                      })
+                    }
+                  >
+                    Tomorrow, 8:00 AM
+                  </button>
+                  {twoHoursBeforeLocal && (
+                    <button
+                      type="button"
+                      className={shortcutClass}
+                      onClick={() =>
+                        setLoadingSchedule({
+                          ...loadingSchedule,
+                          time: twoHoursBeforeLocal,
+                        })
+                      }
+                    >
+                      2h before start
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-elev/40 px-3 py-2 text-xs text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "size-1.5 shrink-0 rounded-full",
+                    afterEventStart
+                      ? "bg-rose-400"
+                      : previewMs !== null
+                        ? "bg-emerald-400"
+                        : "bg-muted-foreground/50",
+                  )}
+                />
+                <span>
+                  {afterEventStart
+                    ? "Choose a loading time at or before the event start."
+                    : previewMs !== null
+                      ? `${formatManilaDateTimeShort(previewMs)} (Manila time)`
+                      : "Select a date and time to preview the dispatch schedule."}
+                </span>
+              </div>
+
+              <div className="-mx-5 flex justify-end gap-2 border-t border-line px-5 pt-4">
+                <Button type="button" variant="outline" onClick={() => setLoadingSchedule(null)}>Cancel</Button>
+                <Button type="submit" disabled={!canSaveLoadingTime}>Save loading time</Button>
+              </div>
+            </form>
+          )
+        })()}
       </Modal>
 
       {/* MODALS (Create Batch + Delete Batch) */}
@@ -596,6 +802,7 @@ export default function DispatchReturnsModule({
           const canSubmit =
             Boolean(batchVehicleType.trim()) &&
             Boolean(batchPlateNumber.trim()) &&
+            Boolean(batchDriverName.trim()) &&
             allSelectedValid
 
           return (

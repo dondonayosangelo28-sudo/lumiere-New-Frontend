@@ -133,10 +133,10 @@ export type Tab =
 
 export const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: "library", label: "Library", icon: Images },
+  { id: "inspiration", label: "Inspiration", icon: Compass },
   { id: "templates", label: "Templates", icon: LayoutTemplate },
   { id: "elements", label: "Elements", icon: Shapes },
   { id: "text", label: "Text", icon: Type },
-  { id: "inspiration", label: "Inspiration", icon: Compass },
   { id: "uploads", label: "Uploads", icon: CloudUpload },
   { id: "draw", label: "Draw", icon: PenTool },
   { id: "layers", label: "Edit", icon: SlidersHorizontal },

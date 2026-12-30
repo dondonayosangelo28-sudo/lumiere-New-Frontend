@@ -141,10 +141,10 @@ export default function ReturnAudit({
     return num < 0 || num > rows[i].max
   })
   const hasUnsavedChanges = rows.some((r, i) => {
+    if (r.current === undefined) return true
     const trimmed = values[i].trim()
-    if (!/^\d+$/.test(trimmed)) return false
-    const num = Number(trimmed)
-    return r.current === undefined ? true : num !== r.current
+    if (!/^\d+$/.test(trimmed)) return true
+    return Number(trimmed) !== r.current
   })
   const isEventLead =
     Boolean(order.teamLeadEmail) &&
@@ -304,12 +304,19 @@ export default function ReturnAudit({
               ))}
             </div>
           )}
-          {rows.length > 0 && (
+          {rows.length > 0 && hasUnsavedChanges ? (
             <Button
-              disabled={savingCounts || invalid || !hasUnsavedChanges}
+              disabled={savingCounts || invalid}
               onClick={saveCounts}
             >
               {savingCounts ? "Saving…" : "Save return counts"}
+            </Button>
+          ) : (
+            <Button
+              disabled={!canSubmitAudit || submittingAudit}
+              onClick={submitAudit}
+            >
+              {submittingAudit ? "Submitting…" : "Submit return audit"}
             </Button>
           )}
           {pending.length > 0 && (
@@ -366,12 +373,6 @@ export default function ReturnAudit({
               })}
             </div>
           )}
-          <Button
-            disabled={!canSubmitAudit || submittingAudit}
-            onClick={submitAudit}
-          >
-            {submittingAudit ? "Submitting…" : "Submit return audit"}
-          </Button>
         </>
       )}
       {submittedProofGroups.length > 0 && (

@@ -31,6 +31,7 @@ type Props = {
   placeholder: string
   disabled?: boolean
   className?: string
+  listClassName?: string
   openRequest?: number
   allowCustom?: boolean
   searchPlaceholder?: string
@@ -46,6 +47,7 @@ export default function SearchableDropdown({
   placeholder,
   disabled,
   className,
+  listClassName,
   allowCustom,
   openRequest = 0,
   searchPlaceholder = "Search name or category…",
@@ -163,7 +165,7 @@ export default function SearchableDropdown({
             <Combobox.Empty className="shrink-0 text-center text-sm text-muted-foreground">
               <div className="px-3 py-5">{emptyMessage}</div>
             </Combobox.Empty>
-            <Combobox.List className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <Combobox.List className={cx("min-h-0 flex-1 overflow-y-auto overscroll-contain", listClassName)}>
               {(entry: Option | OptionGroup) =>
                 "items" in entry ? (
                   <Combobox.Group key={entry.value} items={entry.items}>

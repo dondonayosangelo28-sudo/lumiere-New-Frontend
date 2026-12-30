@@ -357,11 +357,7 @@ export default function ReplenishmentDeficitsModule({
   // Events tab state
   const [query, setQuery] = useState("")
   const [eventFilter, setEventFilter] = useState<StatusFilter>("All")
-  const [expandedEvents, setExpandedEvents] = useState<string[]>(() =>
-    initialEventId && initialEventId !== GENERAL_STOCKROOM_EVENT_ID
-      ? [initialEventId]
-      : [],
-  )
+  const [expandedEvents, setExpandedEvents] = useState<string[]>([])
   const [completeExpanded, setCompleteExpanded] = useState(false)
 
   // General tab state
@@ -406,15 +402,16 @@ export default function ReplenishmentDeficitsModule({
   const navCtx = useOperationsNavigationContext()
 
   useEffect(() => {
+    if (tab === "events") {
+      setExpandedEvents([])
+    }
+  }, [tab])
+
+  useEffect(() => {
     if (initialSubView) {
       setTab(mapInitialSubViewToTab(initialSubView, initialEventId))
     }
     if (initialEventId) {
-      if (initialEventId !== GENERAL_STOCKROOM_EVENT_ID) {
-        setExpandedEvents((prev) =>
-          prev.includes(initialEventId) ? prev : [...prev, initialEventId],
-        )
-      }
       if (initialSubView === "acquisitions" || initialSubView === "history") {
         setHistoryEvent(initialEventId)
       }

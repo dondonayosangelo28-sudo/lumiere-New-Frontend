@@ -336,6 +336,17 @@ html.warehouse-hide-page-scrollbar body::-webkit-scrollbar {
   display: none;
 }
 
+.incoming-events-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.incoming-events-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 @media (max-width: 1023px) {
   html.gc-hide-mobile-scrollbar,
   html.gc-hide-mobile-scrollbar body,

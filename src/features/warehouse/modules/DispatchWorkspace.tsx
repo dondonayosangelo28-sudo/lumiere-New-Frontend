@@ -497,10 +497,7 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
     batchMeta.push(`${returnedCount}/${plannedReturnCount} returned`)
   }
   const secondary = batch ? "" : fmtStamp(order.startDateTime)
-  const showDetailedVenue = Boolean(batch && selected)
-  const venue = showDetailedVenue
-    ? formatDetailedTripAddress(order.venue, resolveOrderVenuePin(order))
-    : formatCompactTripAddress(order.venue, order.venueLocation)
+  const venue = formatCompactTripAddress(order.venue, order.venueLocation)
   return (
     <button type="button" className="dispatch-roster-card" aria-pressed={selected} onClick={onClick}>
       <span className="dispatch-roster-preview">
@@ -517,9 +514,9 @@ function RosterCard({ entry, selected, showChevron = true, onClick }: { entry: D
         <DispatchVehicleImage />
         {showChevron && <ChevronRight className="dispatch-roster-chevron" size={15} aria-hidden="true" />}
       </span>
-      <span className="dispatch-roster-venue" title={showDetailedVenue ? venue : order.venue || "Venue pending"}>
+      <span className="dispatch-roster-venue" title={order.venue || "Venue pending"}>
         <MapPin size={13} aria-hidden="true" />
-        <span className={showDetailedVenue ? "dispatch-roster-venue-text whitespace-normal!" : "dispatch-roster-venue-text"}>{venue}</span>
+        <span className="dispatch-roster-venue-text">{venue}</span>
       </span>
       <span className="dispatch-roster-foot" data-kind={batch ? "batch" : "event"}>
         {batch ? (

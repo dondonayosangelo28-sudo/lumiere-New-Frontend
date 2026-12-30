@@ -693,7 +693,7 @@ export function EventPage({
           {event.onsite && (
             <div>
               <dt>Venue</dt>
-              <dd>{event.venue}</dd>
+              <dd>{event.venueName}</dd>
             </div>
           )}
           <div>

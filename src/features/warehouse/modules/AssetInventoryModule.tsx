@@ -1137,6 +1137,7 @@ export default function AssetInventoryModule({
                       placeholder="Select category"
                       searchPlaceholder="Search categories…"
                       emptyMessage="No categories found"
+                      listClassName="max-h-45"
                       renderFooter={(closeDropdown) => (
                         <div className="flex items-center justify-between gap-2 px-1 py-0.5">
                           <button

@@ -54,6 +54,7 @@ function DateTime({
       <div className="flex flex-wrap gap-2">
         <div className="min-w-[160px] flex-1">
           <DatePicker
+            editable
             aria-labelledby={`${id}-label`}
             aria-invalid={!!error || undefined}
             aria-describedby={error ? `em-err-${errKey}` : undefined}
@@ -66,6 +67,7 @@ function DateTime({
         </div>
         <div className="w-[120px] shrink-0">
           <TimePicker
+            editable
             aria-label={`${label} time`}
             value={timePart(value)}
             disabled={disabled || !value}

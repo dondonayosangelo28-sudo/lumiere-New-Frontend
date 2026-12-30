@@ -634,6 +634,8 @@ export type AutoAssignPreviewResult = {
   onsiteEmails: string[]
   onsiteLeadEmail: string
   shortageCount: number
+  productionShortage: number
+  onsiteShortage: number
   availablePoolCount: number
   requiredProductionCount: number
   requiredOnsiteCount: number
@@ -667,6 +669,68 @@ export function assignAssetReporters(
   }
 
   return reporters
+}
+
+export function getOnsitePhaseDateRange(
+  order: WarehouseOrderRequest,
+  fallbackStart = "",
+): { startDate: string; endDate: string } {
+  const eventDay = extractManilaDateKey(order.startDateTime)
+  const eventEndDay = extractManilaDateKey(order.endDateTime) || eventDay
+  const dispatchDay = extractManilaDateKey(order.scheduledWarehouseLoadingAt)
+  const startDate =
+    dispatchDay && eventDay && dispatchDay < eventDay
+      ? dispatchDay
+      : eventDay || fallbackStart
+  const endDate =
+    eventEndDay && eventEndDay >= startDate ? eventEndDay : startDate
+  return { startDate, endDate }
+}
+
+export function getProductionPhaseDateRange(
+  order: WarehouseOrderRequest,
+  startDate: string,
+  deadlineDate: string,
+): { startDate: string; endDate: string } {
+  const eventDay = extractManilaDateKey(order.startDateTime)
+  const start = startDate || eventDay || ""
+  const end = deadlineDate && deadlineDate >= start ? deadlineDate : start
+  return { startDate: start, endDate: end }
+}
+
+export function getPhaseFreeCrew(input: {
+  state: OperationsStoreState
+  order: WarehouseOrderRequest
+  rangeStart: string
+  rangeEnd: string
+  availableCrew: ReadonlyArray<{
+    email: string
+    name: string
+  }>
+  approvedLeaves?: ReadonlyArray<ApprovedLeaveInput>
+}): Array<{
+  email: string
+  name: string
+}> {
+  const {
+    state,
+    order,
+    rangeStart,
+    rangeEnd,
+    availableCrew,
+    approvedLeaves = [],
+  } = input
+  if (!rangeStart) return [...availableCrew]
+  const bookings = getCrewBookingsForRange(
+    state,
+    rangeStart,
+    rangeEnd || rangeStart,
+    order.eventId,
+    approvedLeaves,
+  )
+  return availableCrew.filter(
+    (c) => !bookings.has(normalizeCrewEmail(c.email)),
+  )
 }
 
 export function getWholePeriodFreeCrew(input: {
@@ -743,15 +807,31 @@ export function buildAutoAssignPreview(input: {
     desiredOnsiteCount,
     approvedLeaves = [],
   } = input
-  const freePool = getWholePeriodFreeCrew({
+  const onsiteRange = getOnsitePhaseDateRange(order, startDate)
+  const onsiteFreePool = getPhaseFreeCrew({
     state,
     order,
-    hasCustomAssets: jobs.length > 0,
-    startDate,
-    deadlineDate,
+    rangeStart: onsiteRange.startDate,
+    rangeEnd: onsiteRange.endDate,
     availableCrew,
     approvedLeaves,
   })
+  const productionRange = getProductionPhaseDateRange(
+    order,
+    startDate,
+    deadlineDate,
+  )
+  const productionFreePool =
+    jobs.length > 0
+      ? getPhaseFreeCrew({
+        state,
+        order,
+        rangeStart: productionRange.startDate,
+        rangeEnd: productionRange.endDate,
+        availableCrew,
+        approvedLeaves,
+      })
+      : []
   const prodDays = Math.max(1, inclusiveManilaDays(startDate, deadlineDate))
 
   let totalHours = 0
@@ -795,13 +875,23 @@ export function buildAutoAssignPreview(input: {
     Math.floor(desiredOnsiteCount ?? guestRange.minCrew),
   )
 
-  const productionTeam = freePool.slice(0, requiredProductionCount)
-  const productionSet = new Set(
-    productionTeam.map((c) => c.email.trim().toLowerCase()),
+  const onsiteTeam = onsiteFreePool.slice(0, requiredOnsiteCount)
+  const prodFreeSet = new Set(
+    productionFreePool.map((c) => normalizeCrewEmail(c.email)),
   )
-  const onsiteTeam = freePool
-    .filter((c) => !productionSet.has(c.email.trim().toLowerCase()))
-    .slice(0, requiredOnsiteCount)
+  const onsiteEligibleForProd = onsiteTeam.filter((c) =>
+    prodFreeSet.has(normalizeCrewEmail(c.email)),
+  )
+  const onsiteEligibleSet = new Set(
+    onsiteEligibleForProd.map((c) => normalizeCrewEmail(c.email)),
+  )
+  const productionOnlyCandidates = productionFreePool.filter(
+    (c) => !onsiteEligibleSet.has(normalizeCrewEmail(c.email)),
+  )
+  const productionTeam = [
+    ...onsiteEligibleForProd,
+    ...productionOnlyCandidates,
+  ].slice(0, requiredProductionCount)
 
   const jobParticipants: Record<string, string[]> = {}
   let cursor = 0
@@ -826,8 +916,16 @@ export function buildAutoAssignPreview(input: {
     jobParticipants,
   )
 
-  const totalNeeded = requiredProductionCount + requiredOnsiteCount
-  const shortageCount = Math.max(0, totalNeeded - freePool.length)
+  const onsiteShortage = Math.max(0, requiredOnsiteCount - onsiteFreePool.length)
+  const productionShortage =
+    jobs.length === 0
+      ? 0
+      : Math.max(0, requiredProductionCount - productionFreePool.length)
+  const shortageCount = productionShortage + onsiteShortage
+  const availablePoolCount = new Set([
+    ...onsiteFreePool.map((c) => normalizeCrewEmail(c.email)),
+    ...productionFreePool.map((c) => normalizeCrewEmail(c.email)),
+  ]).size
 
   return {
     jobParticipants,
@@ -835,7 +933,9 @@ export function buildAutoAssignPreview(input: {
     onsiteEmails: onsiteTeam.map((c) => c.email),
     onsiteLeadEmail: onsiteTeam[0]?.email ?? "",
     shortageCount,
-    availablePoolCount: freePool.length,
+    productionShortage,
+    onsiteShortage,
+    availablePoolCount,
     requiredProductionCount,
     requiredOnsiteCount,
   }

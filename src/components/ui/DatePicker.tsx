@@ -5,12 +5,14 @@ import { cx } from './ui'
 import { dropdownSurface } from './Dropdown'
 import { useCloseOnOverlay, useOverlayContainer } from '../overlay/OverlayLayer'
 import { allowedDate, calendarDays, dateKey, parseDate, shiftMonth } from './calendarDates'
+import PickerTextInput, { usePickerTyping } from './PickerTextInput'
 
-type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; today?: string; disabled?: boolean; id?: string; name?: string; className?: string; children?: ReactNode }
+type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; today?: string; disabled?: boolean; id?: string; name?: string; className?: string; children?: ReactNode; editable?: boolean }
 
-export default function DatePicker({ value, onChange, min, max, today, disabled, id, name, className, children, ...aria }: Props) {
+export default function DatePicker({ value, onChange, min, max, today, disabled, id, name, className, children, editable, ...aria }: Props) {
   const todayKey = today || dateKey(new Date())
   const [open, setOpen] = useState(false)
+  const { trigger, typing, startTyping, finishTyping } = usePickerTyping(() => setOpen(false))
   const [focused, setFocused] = useState(value || todayKey)
   const [month, setMonth] = useState(() => parseDate(value || todayKey))
   const popup = useRef<HTMLDivElement>(null)
@@ -44,17 +46,27 @@ export default function DatePicker({ value, onChange, min, max, today, disabled,
   const previous = new Date(month.getFullYear(), month.getMonth(), 0, 12)
   const next = new Date(month.getFullYear(), month.getMonth() + 1, 1, 12)
   const navClass = 'grid size-7 place-items-center rounded-md outline-none hover:bg-fg/10 focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-30'
+  const fieldClass = 'flex h-10 w-full min-w-0 items-center gap-3 rounded-md border border-line bg-field px-3 text-left text-sm text-foreground outline-none aria-[invalid=true]:border-red-400'
   return (
     <Popover.Root open={open} modal={false} onOpenChange={(nextOpen) => { if (nextOpen) move(value || todayKey); setOpen(nextOpen) }}>
       {name && <input type="hidden" name={name} value={value} />}
       <Popover.Trigger
+        ref={trigger}
         id={id}
         disabled={disabled}
         {...aria}
+        hidden={typing}
+        aria-keyshortcuts={editable ? 'F2' : undefined}
+        onDoubleClick={editable ? startTyping : undefined}
+        onKeyDown={editable ? (event) => {
+          if (event.key !== 'F2') return
+          event.preventDefault()
+          startTyping()
+        } : undefined}
         className={
           children
             ? className
-            : cx('flex h-10 w-full min-w-0 items-center gap-3 rounded-md border border-line bg-field px-3 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60 aria-[invalid=true]:border-red-400', className)
+            : cx(fieldClass, 'focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-60', className, typing && 'hidden!')
         }
       >
         {children ?? (
@@ -64,9 +76,27 @@ export default function DatePicker({ value, onChange, min, max, today, disabled,
           </>
         )}
       </Popover.Trigger>
+      {typing && (
+        <div aria-invalid={aria['aria-invalid']} className={cx(fieldClass, 'focus-within:ring-2 focus-within:ring-fg/30', className)}>
+          <CalendarDays size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+          <PickerTextInput
+            {...aria}
+            value={value}
+            placeholder="YYYY-MM-DD"
+            onFinish={finishTyping}
+            onCommit={(text) => {
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || dateKey(parseDate(text)) !== text) {
+                return 'Enter a valid date in YYYY-MM-DD format.'
+              }
+              if (!allowedDate(text, min, max)) return 'Choose a date in the available range.'
+              onChange(text)
+            }}
+          />
+        </div>
+      )}
       <Popover.Portal container={container}>
         <Popover.Positioner align="start" sideOffset={5} collisionPadding={8} className="z-[100] max-w-[calc(100vw-16px)]">
-          <Popover.Popup ref={popup} aria-labelledby={heading} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false) } }} initialFocus={() => popup.current?.querySelector<HTMLButtonElement>(`[data-date="${focused}"]:not(:disabled)`) ?? popup.current} className={cx(dropdownSurface, 'max-h-[var(--available-height)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto p-3 outline-none')}>
+          <Popover.Popup ref={popup} aria-labelledby={heading} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false) } }} initialFocus={() => popup.current?.querySelector<HTMLButtonElement>(`[data-date="${focused}"]:not(:disabled)`) ?? popup.current} finalFocus={typing ? false : undefined} className={cx(dropdownSurface, 'max-h-[var(--available-height)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto p-3 outline-none')}>
             <div className="mb-3 flex items-center justify-between">
               <button type="button" aria-label="Previous month" disabled={!!min && dateKey(previous) < min} onClick={() => move(dateKey(shiftMonth(month, -1)))} className={navClass}><ChevronLeft size={16} /></button>
               <h3 id={heading} aria-live="polite" className="text-sm font-semibold">{month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</h3>

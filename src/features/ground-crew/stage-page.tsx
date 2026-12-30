@@ -514,8 +514,10 @@ export function StagePage({
               {stage === "loading" &&
                 activeOutboundBatches.length > 0 &&
                 departedOutboundBatches.length > 0 && (
-                  <div className="notice" role="status">
-                    <CheckCircle2 size={17} aria-hidden="true" />
+                  <div className="notice dispatched-notice" role="status">
+                    <span className="notice-icon-slot" aria-hidden="true">
+                      <CheckCircle2 size={19} />
+                    </span>
                     <div>
                       <b>
                         {departedOutboundBatches.length} of{" "}
@@ -597,8 +599,10 @@ export function StagePage({
               {stage === "loading" &&
                 activeOutboundBatches.length === 0 &&
                 state.dispatchConfirmedAt && (
-                  <div className="notice" role="status">
-                    <CheckCircle2 size={17} aria-hidden="true" />
+                  <div className="notice checkpoint-check-notice" role="status">
+                    <span className="notice-icon-slot" aria-hidden="true">
+                      <CheckCircle2 size={19} />
+                    </span>
                     <div>
                       <b>Truck departure confirmed</b>
                       <p>{formatSavedAt(state.dispatchConfirmedAt)}</p>
@@ -632,8 +636,10 @@ export function StagePage({
                 {activeOutboundBatches.length > 0 && isEventLead && (
                   <div className="mb-3 space-y-2">
                     {stage === "arrival" && arrivedBatches.length > 0 && (
-                      <div className="notice" role="status">
-                        <CheckCircle2 size={17} aria-hidden="true" />
+                      <div className="notice checkpoint-check-notice" role="status">
+                        <span className="notice-icon-slot" aria-hidden="true">
+                          <CheckCircle2 size={19} />
+                        </span>
                         <div>
                           <b>
                             {arrivedBatches.length} of{" "}
@@ -656,8 +662,10 @@ export function StagePage({
                       </div>
                     )}
                     {stage === "pullout" && pulledOutBatches.length > 0 && (
-                      <div className="notice" role="status">
-                        <CheckCircle2 size={17} aria-hidden="true" />
+                      <div className="notice checkpoint-check-notice" role="status">
+                        <span className="notice-icon-slot" aria-hidden="true">
+                          <CheckCircle2 size={19} />
+                        </span>
                         <div>
                           <b>
                             {pulledOutBatches.length} of{" "}
@@ -837,8 +845,10 @@ export function StagePage({
                   </>
                 )}
                 {stage === "pullout" && finished && (
-                  <div className="notice">
-                    <CheckCircle2 size={17} />
+                  <div className="notice checkpoint-check-notice">
+                    <span className="notice-icon-slot" aria-hidden="true">
+                      <CheckCircle2 size={19} />
+                    </span>
                     <div>
                       <b>Post-event pull-out submitted</b>
                     </div>
@@ -917,8 +927,10 @@ export function StagePage({
 
 function SavedRecordNotice({ record }: { record: StageRecord }) {
   return (
-    <div className="notice">
-      <CheckCircle2 size={17} />
+    <div className="notice saved-record-notice">
+      <span className="notice-icon-slot" aria-hidden="true">
+        <CheckCircle2 size={19} />
+      </span>
       <div>
         <b>Saved record</b>
         <p>

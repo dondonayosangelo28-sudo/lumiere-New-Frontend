@@ -122,11 +122,7 @@ export function AssetStep({
         ? brief.requirements.map((r) =>
           r.assetId === id ? { ...r, quantity, manualQuantity: quantity, stockConfirmation } : r,
         )
-        : [...brief.requirements, { assetId: id, quantity, manualQuantity: quantity, stockConfirmation }].sort(
-          (a, b) =>
-            assets.findIndex((x) => x.id === a.assetId) -
-            assets.findIndex((x) => x.id === b.assetId),
-        ),
+        : [...brief.requirements, { assetId: id, quantity, manualQuantity: quantity, stockConfirmation }],
     })
   }
   const removeReq = (id: string) =>

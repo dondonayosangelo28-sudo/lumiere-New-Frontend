@@ -196,6 +196,198 @@ function migrateBuiltinDisplayName(email: string | undefined, currentName: strin
   return currentName.trim() === mapping.oldName ? mapping.newName : currentName
 }
 
+const SAMPLE_EVENT_CREW_MIGRATIONS: Record<
+  string,
+  {
+    jobId: string
+    oldProdEmails: string[]
+    newProdLead: string
+    oldOnsiteEmails: string[]
+    newOnsiteEmails: string[]
+    newOnsiteLead: string
+    onsiteStart: string
+    onsiteEnd: string
+    rosterEmails: string[]
+  }
+> = {
+  "evt-angelo-22": {
+    jobId: "fab-angelo-22",
+    oldProdEmails: ["crew4@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    newProdLead: "crew4@demo.com",
+    oldOnsiteEmails: ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com"],
+    newOnsiteEmails: ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com", "crew1@demo.com"],
+    newOnsiteLead: "crew5@demo.com",
+    onsiteStart: "2026-12-18T14:00",
+    onsiteEnd: "2026-12-18T23:59",
+    rosterEmails: ["crew1@demo.com", "crew2@demo.com", "crew4@demo.com", "crew5@demo.com"],
+  },
+  "evt-silky-23": {
+    jobId: "fab-silky-23",
+    oldProdEmails: ["crew6@demo.com", "crew7@demo.com"],
+    newProdLead: "crew6@demo.com",
+    oldOnsiteEmails: ["crew6@demo.com", "crew3@demo.com"],
+    newOnsiteEmails: ["crew6@demo.com", "crew3@demo.com", "crew1@demo.com", "crew5@demo.com"],
+    newOnsiteLead: "crew6@demo.com",
+    onsiteStart: "2027-02-11T13:00",
+    onsiteEnd: "2027-02-11T23:00",
+    rosterEmails: ["crew1@demo.com", "crew3@demo.com", "crew5@demo.com", "crew6@demo.com"],
+  },
+  "evt-shunrenn-22": {
+    jobId: "fab-shunrenn-22",
+    oldProdEmails: ["crew4@demo.com", "crew7@demo.com"],
+    newProdLead: "crew4@demo.com",
+    oldOnsiteEmails: ["crew7@demo.com", "crew2@demo.com"],
+    newOnsiteEmails: ["crew7@demo.com", "crew2@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    newOnsiteLead: "crew7@demo.com",
+    onsiteStart: "2027-02-13T13:00",
+    onsiteEnd: "2027-02-13T23:30",
+    rosterEmails: ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew7@demo.com"],
+  },
+  "evt-alexia-23": {
+    jobId: "fab-alexia-23",
+    oldProdEmails: ["crew6@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    newProdLead: "crew6@demo.com",
+    oldOnsiteEmails: ["crew5@demo.com", "crew4@demo.com"],
+    newOnsiteEmails: ["crew5@demo.com", "crew4@demo.com", "crew1@demo.com", "crew2@demo.com", "crew3@demo.com"],
+    newOnsiteLead: "crew5@demo.com",
+    onsiteStart: "2027-10-27T14:00",
+    onsiteEnd: "2027-10-27T23:59",
+    rosterEmails: ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com", "crew6@demo.com"],
+  },
+}
+
+const SAMPLE_CREW_DISPLAY_NAME: Record<string, string> = {
+  "crew1@demo.com": "Ground Crew 1",
+  "crew2@demo.com": "Ground Crew 2",
+  "crew3@demo.com": "Ground Crew 3",
+  "crew4@demo.com": "Ground Crew 4",
+  "crew5@demo.com": "Ground Crew 5",
+  "crew6@demo.com": "Ground Crew 6",
+  "crew7@demo.com": "Ground Crew 7",
+}
+
+function sameEmailSet(a: readonly string[], b: readonly string[]): boolean {
+  const setA = new Set(a.map((e) => e.trim().toLowerCase()).filter(Boolean))
+  const setB = new Set(b.map((e) => e.trim().toLowerCase()).filter(Boolean))
+  if (setA.size !== setB.size) return false
+  for (const e of setA) if (!setB.has(e)) return false
+  return true
+}
+
+function migrateSampleEventCrewsIfUnmodified(
+  order: WarehouseOrderRequest,
+  jobs: FabricationJob[],
+): void {
+  const spec = SAMPLE_EVENT_CREW_MIGRATIONS[order.eventId]
+  if (!spec) return
+
+  const currentOnsiteEmails = (order.eventSchedules ?? [])
+    .filter((s) => s.status === "scheduled")
+    .map((s) => s.crewEmail)
+  const onsiteMatchesOldSeed =
+    sameEmailSet(currentOnsiteEmails, spec.oldOnsiteEmails) &&
+    (order.teamLeadEmail ?? "").trim().toLowerCase() === spec.newOnsiteLead
+
+  if (onsiteMatchesOldSeed) {
+    const schedule = validateAndComputeShiftSchedule({
+      startDateTime: spec.onsiteStart,
+      endDateTime: spec.onsiteEnd,
+    })
+    const breakMinutes = schedule.ok ? schedule.breakMinutes : 60
+    const plannedProductiveHours = schedule.ok ? schedule.plannedProductiveHours : 8
+    const dailyProductiveHoursByManilaDate = schedule.ok
+      ? schedule.dailyProductiveHoursByManilaDate
+      : { [spec.onsiteStart.slice(0, 10)]: plannedProductiveHours }
+
+    const roster = (order.eventRoster ??= [])
+    for (const email of spec.rosterEmails) {
+      if (!roster.some((r) => r.crewEmail.trim().toLowerCase() === email)) {
+        roster.push({
+          crewEmail: email,
+          crewName: SAMPLE_CREW_DISPLAY_NAME[email] ?? email,
+          addedAt: order.approvedAt,
+          addedByEmail: "warehouseops@demo.com",
+          needsWarehouseReview: false,
+        })
+      }
+    }
+
+    const asgs = (order.eventAssignments ??= [])
+    const scheds = (order.eventSchedules ??= [])
+    for (const email of spec.newOnsiteEmails) {
+      const crewName = SAMPLE_CREW_DISPLAY_NAME[email] ?? email
+      const asgId = `evasg-${order.eventId}-${email.split("@")[0]}`
+      if (!asgs.some((a) => a.crewEmail.trim().toLowerCase() === email)) {
+        asgs.push({
+          id: asgId,
+          eventId: order.eventId,
+          kind: "event-ops",
+          phase: "event",
+          activityType: "event",
+          crewEmail: email,
+          crewName,
+          role: email === spec.newOnsiteLead ? "working-lead" : "crew",
+          instructions:
+            email === spec.newOnsiteLead
+              ? "Onsite Event Lead: coordinate venue arrival, asset handoff, and post-event pull-out."
+              : "Onsite Crew: assist with dispatch loading, setup, and strike.",
+          status: "Assigned",
+          updatedAt: order.approvedAt,
+        })
+      }
+      if (!scheds.some((s) => s.status === "scheduled" && s.crewEmail.trim().toLowerCase() === email)) {
+        scheds.push({
+          id: `evsch-${order.eventId}-${email.split("@")[0]}`,
+          eventId: order.eventId,
+          assignmentId: asgId,
+          crewEmail: email,
+          crewName,
+          startDateTime: spec.onsiteStart,
+          endDateTime: spec.onsiteEnd,
+          breakMinutes,
+          plannedProductiveHours,
+          dailyProductiveHoursByManilaDate,
+          activityType: "event",
+          status: "scheduled",
+        })
+      }
+    }
+    if (order.dispatchBatches?.length) {
+      const batch = order.dispatchBatches[0]
+      if (batch && Array.isArray(batch.assignedCrewEmails) && sameEmailSet(batch.assignedCrewEmails, spec.oldOnsiteEmails)) {
+        batch.assignedCrewEmails = [...spec.newOnsiteEmails]
+      }
+    }
+  }
+
+  const fabJob = jobs.find((j) => j.id === spec.jobId)
+  if (fabJob) {
+    const currentProdEmails = fabJob.participantEmails?.length
+      ? fabJob.participantEmails
+      : fabJob.assignedCrewEmails
+    const prodMatchesOldSeed =
+      sameEmailSet(currentProdEmails, spec.oldProdEmails) &&
+      (fabJob.productionLeadEmail ?? fabJob.inheritedLeadEmail ?? "").trim().toLowerCase() === spec.newProdLead
+    if (prodMatchesOldSeed) {
+      fabJob.participantEmails = [spec.newProdLead]
+      fabJob.assignedCrewEmails = [spec.newProdLead]
+      fabJob.assignments = (fabJob.assignments ?? []).filter(
+        (a) => a.crewEmail.trim().toLowerCase() === spec.newProdLead,
+      )
+      fabJob.schedules = (fabJob.schedules ?? []).filter(
+        (s) => s.crewEmail.trim().toLowerCase() === spec.newProdLead,
+      )
+      if (fabJob.id === "fab-angelo-22" && Array.isArray(fabJob.contributions)) {
+        fabJob.contributions = fabJob.contributions.filter(
+          (c) =>
+            !c.id.startsWith("wcl-seed-fab-angelo-22-") ||
+            c.crewEmail.trim().toLowerCase() === spec.newProdLead,
+        )
+      }
+    }
+  }
+}
+
 function backfillAngeloOnsiteAttendance(order: WarehouseOrderRequest): void {
   const targetDate = "2026-12-18"
   const submittedAt = "2026-12-18T06:15:00.000Z"
@@ -589,6 +781,10 @@ export function migrateOperationsStore(
           ? { moodBoardId: `pitch:${order.projectId}` }
           : {}),
     }
+    if (migratedOrder.eventId === "evt-angelo-22") {
+      backfillAngeloOnsiteAttendance(migratedOrder)
+    }
+    migrateSampleEventCrewsIfUnmodified(migratedOrder, state.fabricationJobs)
     if (migratedOrder.eventId === "evt-angelo-22") {
       backfillAngeloOnsiteAttendance(migratedOrder)
     }
@@ -1064,7 +1260,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
   const angeloOnsite = makeOnsiteDutiesAndSchedules(
     "evt-angelo-22",
     "crew5@demo.com",
-    ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com"],
+    ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com", "crew1@demo.com"],
     "2026-12-18T14:00",
     "2026-12-18T23:59",
   )
@@ -1179,7 +1375,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     crewAssignments: [],
     eventRoster: makeRoster(
       "evt-angelo-22",
-      ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com"],
+      ["crew1@demo.com", "crew2@demo.com", "crew4@demo.com", "crew5@demo.com"],
       "2026-12-03T09:00:00.000Z",
     ),
     eventAssignments: angeloOnsite.eventAssignments,
@@ -1214,7 +1410,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
       vehicleType: "Box truck",
       plateNumber: angeloDeparture.vehiclePlate,
       driverName: angeloDeparture.driverName,
-      assignedCrewEmails: ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com"],
+      assignedCrewEmails: ["crew5@demo.com", "crew2@demo.com", "crew4@demo.com", "crew1@demo.com"],
       createdAt: "2026-12-18T04:00:00.000Z",
       createdByEmail: angeloWarehouse.email,
       createdByName: angeloWarehouse.name,
@@ -1281,7 +1477,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventDateKey: "2026-12-18",
     spec: specAngelo,
     leadEmail: "crew4@demo.com",
-    crewEmails: ["crew4@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    crewEmails: ["crew4@demo.com"],
     startDateTime: "2026-12-15T09:00",
     endDateTime: "2026-12-15T17:00",
     createdAt: "2026-12-03T09:00:00.000Z",
@@ -1345,7 +1541,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
   const silkyOnsite = makeOnsiteDutiesAndSchedules(
     "evt-silky-23",
     "crew6@demo.com",
-    ["crew6@demo.com", "crew3@demo.com"],
+    ["crew6@demo.com", "crew3@demo.com", "crew1@demo.com", "crew5@demo.com"],
     "2027-02-11T13:00",
     "2027-02-11T23:00",
   )
@@ -1407,7 +1603,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     crewAssignments: [],
     eventRoster: makeRoster(
       "evt-silky-23",
-      ["crew3@demo.com", "crew6@demo.com", "crew7@demo.com"],
+      ["crew1@demo.com", "crew3@demo.com", "crew5@demo.com", "crew6@demo.com"],
       "2026-12-04T09:30:00.000Z",
     ),
     eventAssignments: silkyOnsite.eventAssignments,
@@ -1444,7 +1640,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventDateKey: "2027-02-11",
     spec: specSilky,
     leadEmail: "crew6@demo.com",
-    crewEmails: ["crew6@demo.com", "crew7@demo.com"],
+    crewEmails: ["crew6@demo.com"],
     startDateTime: "2027-02-08T09:00",
     endDateTime: "2027-02-08T17:00",
     createdAt: "2026-12-04T09:30:00.000Z",
@@ -1467,7 +1663,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
   const shunrennOnsite = makeOnsiteDutiesAndSchedules(
     "evt-shunrenn-22",
     "crew7@demo.com",
-    ["crew7@demo.com", "crew2@demo.com"],
+    ["crew7@demo.com", "crew2@demo.com", "crew1@demo.com", "crew3@demo.com"],
     "2027-02-13T13:00",
     "2027-02-13T23:30",
   )
@@ -1529,7 +1725,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     crewAssignments: [],
     eventRoster: makeRoster(
       "evt-shunrenn-22",
-      ["crew2@demo.com", "crew4@demo.com", "crew7@demo.com"],
+      ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew7@demo.com"],
       "2026-12-05T11:00:00.000Z",
     ),
     eventAssignments: shunrennOnsite.eventAssignments,
@@ -1566,7 +1762,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventDateKey: "2027-02-13",
     spec: specShunrenn,
     leadEmail: "crew4@demo.com",
-    crewEmails: ["crew4@demo.com", "crew7@demo.com"],
+    crewEmails: ["crew4@demo.com"],
     startDateTime: "2027-02-09T09:00",
     endDateTime: "2027-02-09T17:00",
     createdAt: "2026-12-05T11:00:00.000Z",
@@ -1589,7 +1785,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
   const alexiaOnsite = makeOnsiteDutiesAndSchedules(
     "evt-alexia-23",
     "crew5@demo.com",
-    ["crew5@demo.com", "crew4@demo.com"],
+    ["crew5@demo.com", "crew4@demo.com", "crew1@demo.com", "crew2@demo.com", "crew3@demo.com"],
     "2027-10-27T14:00",
     "2027-10-27T23:59",
   )
@@ -1651,7 +1847,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     crewAssignments: [],
     eventRoster: makeRoster(
       "evt-alexia-23",
-      ["crew1@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com", "crew6@demo.com"],
+      ["crew1@demo.com", "crew2@demo.com", "crew3@demo.com", "crew4@demo.com", "crew5@demo.com", "crew6@demo.com"],
       "2026-12-06T12:00:00.000Z",
     ),
     eventAssignments: alexiaOnsite.eventAssignments,
@@ -1688,7 +1884,7 @@ function buildInitialOperationsStore(): OperationsStoreState {
     eventDateKey: "2027-10-27",
     spec: specAlexia,
     leadEmail: "crew6@demo.com",
-    crewEmails: ["crew6@demo.com", "crew1@demo.com", "crew3@demo.com"],
+    crewEmails: ["crew6@demo.com"],
     startDateTime: "2027-10-24T09:00",
     endDateTime: "2027-10-24T17:00",
     createdAt: "2026-12-06T12:00:00.000Z",

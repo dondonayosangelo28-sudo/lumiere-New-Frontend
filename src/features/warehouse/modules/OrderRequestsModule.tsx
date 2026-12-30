@@ -1110,16 +1110,9 @@ export default function OrderRequestsModule({
                 </Card>
 
                 <Card className="p-6">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-bold text-foreground">Custom Fabrication</h3>
-                      <p className="mt-1 text-xs text-muted-foreground">Approved custom pieces and their production status.</p>
-                    </div>
-                    {eventFabJobs.length > 0 && (
-                      <Button type="button" variant="outline" icon={Hammer} onClick={() => setWorkspaceTab("production")}>
-                        Open in Production
-                      </Button>
-                    )}
+                  <div>
+                    <h3 className="text-base font-bold text-foreground">Custom Fabrication</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">Approved custom pieces and their production status.</p>
                   </div>
                   {order.customSpecs.length === 0 ? (
                     <p className="mt-4 text-sm text-muted-foreground">No custom fabrication items requested for this event.</p>
@@ -1130,14 +1123,33 @@ export default function OrderRequestsModule({
                         return (
                           <li key={spec.id} className="flex items-start gap-3 py-3">
                             <Visual src={spec.referenceImages[0]} label={spec.name} icon={Hammer} className="size-12 shrink-0 rounded-md" />
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                                 <span>{spec.name}</span>
                                 <Badge tone="info">{spec.requestedQty} requested</Badge>
                                 {job && <Badge tone="neutral">{job.status}</Badge>}
                               </div>
-                              <p className="mt-1 text-xs text-muted-foreground">{[spec.dimensions || "Not specified", spec.materials, spec.colors, spec.finish].filter(Boolean).join(" · ")}</p>
-                              <p className="mt-1 text-xs text-muted-foreground">{spec.buildInstructions}</p>
+                              <div className="mt-1.5 grid grid-cols-1 gap-x-8 gap-y-1 text-xs md:grid-cols-2">
+                                <div className="min-w-0 space-y-1">
+                                  <p className="break-words text-muted-foreground">
+                                    <span className="font-semibold text-foreground">Dimensions:</span> {spec.dimensions || "Not specified"}
+                                  </p>
+                                  <p className="break-words text-muted-foreground">
+                                    <span className="font-semibold text-foreground">Colors:</span> {spec.colors || "Not specified"}
+                                  </p>
+                                </div>
+                                <div className="min-w-0 space-y-1">
+                                  <p className="break-words text-muted-foreground">
+                                    <span className="font-semibold text-foreground">Materials:</span> {spec.materials || "Not specified"}
+                                  </p>
+                                  <p className="break-words text-muted-foreground">
+                                    <span className="font-semibold text-foreground">Finish:</span> {spec.finish || "Not specified"}
+                                  </p>
+                                </div>
+                              </div>
+                              <p className="mt-1 break-words text-xs text-muted-foreground">
+                                <span className="font-semibold text-foreground">Build instructions:</span> {spec.buildInstructions || "Not specified"}
+                              </p>
                             </div>
                           </li>
                         )
