@@ -1,7 +1,7 @@
 import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import { useState } from "react"
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, ShieldCheck } from "lucide-react"
 import { Button } from "../../components/ui/ui"
 import {
   saveLeadAttendanceRoster,
@@ -242,7 +242,12 @@ export function ProductionPage({
             </Button>
           </section>
         ) : (
-          <p className="text-muted-foreground">{job.status}</p>
+          <p className="flex items-center gap-2 text-muted-foreground">
+            {job.status === "Awaiting Verification" && (
+              <ShieldCheck size={16} className="shrink-0" aria-hidden />
+            )}
+            {job.status}
+          </p>
         )}
       </div>
     </>
