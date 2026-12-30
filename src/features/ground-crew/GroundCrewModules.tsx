@@ -266,7 +266,7 @@ export default function GroundCrewModulePage({
             ({ event, scope }) =>
               !scope.order.warehouseClosed && event.days.includes(todayKey),
           )
-          .map(({ event, scope }) => {
+          .map(({ event, scope, location }) => {
             const linkedNotification =
               notifications.find(
                 (n) =>
@@ -282,13 +282,15 @@ export default function GroundCrewModulePage({
                 (scope.isOnsiteLead ? "Onsite Event Lead" : "Onsite Crew"),
             ]
               .filter(Boolean)
-              .join(" + ")
+              .join(" · ")
             return {
               id: event.id,
               notificationId: linkedNotification?.id,
               eventId: event.id,
               title: event.name,
-              message: `${role || event.roleLabel} · ${shortDate(scope.eventStartDate)}\n${event.venue}`,
+              role: role || event.roleLabel,
+              ...location,
+              eventDate: shortDate(scope.eventStartDate),
               time: shortDate(todayKey),
             }
           })}
@@ -361,13 +363,10 @@ export default function GroundCrewModulePage({
         <CrewCalendar
           requests={requests}
           setRequests={sendLeave}
-          events={entries.map((e) => e.event)}
+          events={entries.map(({ event, eventMarks, location }) => ({ ...event, eventMarks, location }))}
           eventScopes={entries.map((e) => e.scope)}
           workerEmail={account.email}
           attendanceMarks={marks}
-          personalAttendance={Object.fromEntries(
-            Object.entries(marks).map(([day, values]) => [day, values[0]]),
-          )}
           onsiteEventLead={
             entries.find((e) => e.event.onsite && e.event.dateKey === todayKey)
               ?.scope.order.teamLeadName ?? ""

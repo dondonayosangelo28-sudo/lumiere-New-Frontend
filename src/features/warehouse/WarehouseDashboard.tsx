@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react"
 import Modal from "../../components/overlay/Modal"
 import StatCards from "../../components/dashboard/StatCards"
+import Dropdown from "../../components/ui/Dropdown"
 import { Badge, Button, Card, PageHeader, cx } from "../../components/ui/ui"
 import { currentSession as summarySession } from "../../auth/session"
 import { fmtStamp } from "../event-manager/shared"
@@ -1356,28 +1358,31 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
         title="Warehouse Action Queue"
       >
         <div className="space-y-3">
-          <select
-            aria-label="Filter action queue by category"
-            value={selectedActionCategory}
-            onChange={(e) =>
-              setSelectedActionCategory(
-                e.target.value as "all" | WarehouseActionQueueCategory,
-              )
-            }
-            className="h-9 w-full rounded-md border border-line bg-elev px-3 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
-          >
-            {ACTION_CATEGORY_FILTERS.map((cat) => {
-              const count =
-                cat.key === "all"
-                  ? overviewData.actionQueue.length
-                  : overviewData.actionCountsByCategory[cat.key]
-              return (
-                <option key={cat.key} value={cat.key}>
-                  {cat.label} ({count})
-                </option>
-              )
-            })}
-          </select>
+          <div className="relative">
+            <Dropdown
+              aria-label="Filter action queue by category"
+              value={selectedActionCategory}
+              onChange={(e) =>
+                setSelectedActionCategory(
+                  e.target.value as "all" | WarehouseActionQueueCategory,
+                )
+              }
+              className="h-9 w-full rounded-md border border-line bg-elev pl-3 pr-9 text-xs"
+            >
+              {ACTION_CATEGORY_FILTERS.map((cat) => {
+                const count =
+                  cat.key === "all"
+                    ? overviewData.actionQueue.length
+                    : overviewData.actionCountsByCategory[cat.key]
+                return (
+                  <option key={cat.key} value={cat.key}>
+                    {cat.label} ({count})
+                  </option>
+                )
+              })}
+            </Dropdown>
+            <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          </div>
 
           {filteredActionQueue.length === 0 ? (
             <div className="rounded-xl border border-line p-6 text-center text-xs text-muted-foreground">

@@ -1,6 +1,6 @@
 import { useCloseOnOverlay } from '../overlay/OverlayLayer'
 import { useState, useSyncExternalStore } from 'react'
-import { FlaskConical, LifeBuoy, X, Link2, Clock, Ban, Repeat, WifiOff, RotateCcw, KeyRound, ShieldAlert } from 'lucide-react'
+import { ChevronRight, FlaskConical, LifeBuoy, X, Link2, Clock, Ban, Repeat, WifiOff, RotateCcw, KeyRound, ShieldAlert } from 'lucide-react'
 import { accountsVersion, subscribeAccounts } from '../../auth/mockAuthService'
 import { demoAccounts, prototypeAuth, prototypeToolsEnabled } from '../../auth/prototypeAuth'
 import { formatWait } from '../../auth/messages'
@@ -8,16 +8,20 @@ import { qualityInspectionAvailable, qualityInspectionEnabled, toggleQualityInsp
 import { useNow } from '../auth/AuthShell'
 import { cx, Toggle } from '../ui/ui'
 
+function showToolsDialog(dialog: HTMLDialogElement | null) {
+  dialog?.showModal()
+}
+
 export default function PrototypeTools({
   openInvitation,
   openRecovery,
   onReset,
-  hideMobileTrigger = false,
+  inSettings = false,
 }: {
   openInvitation: (token: string) => void
   openRecovery: () => void
   onReset: () => void
-  hideMobileTrigger?: boolean
+  inSettings?: boolean
 }) {
   const [open, setOpen] = useState(false)
   useCloseOnOverlay(() => setOpen(false))
@@ -41,17 +45,8 @@ export default function PrototypeTools({
     { icon: RotateCcw, label: 'Restore default demo state', disabled: false, run: () => setConfirmReset(true) },
   ]
 
-  return (
-    <div
-      className={cx(
-        'fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-[80] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] print:hidden',
-        hideMobileTrigger && (qualityInspectionAvailable
-          ? 'max-lg:bottom-[calc(5rem+env(safe-area-inset-bottom))]!'
-          : 'hidden lg:block'),
-      )}
-    >
-      {open ? (
-        <section role="dialog" aria-label="Prototype tools" className="max-h-[calc(100dvh-7rem)] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-line bg-card p-4 text-foreground shadow-2xl animate-fade-up">
+  const panel = open && (
+        <section role={inSettings ? undefined : 'dialog'} aria-label="Prototype tools" className="max-h-[calc(100dvh-7rem)] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-line bg-card p-4 text-foreground shadow-2xl animate-fade-up">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-[14px] font-semibold text-foreground"><FlaskConical size={16} aria-hidden /> Prototype tools</h2>
@@ -151,7 +146,38 @@ export default function PrototypeTools({
             </>
           )}
         </section>
-      ) : (
+  )
+
+  if (inSettings) {
+    return (
+      <>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+          className="flex min-h-[52px] w-full items-center gap-3.5 px-4 py-3 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-fg/[0.06] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring lg:min-h-0 lg:gap-2 lg:rounded-md lg:text-[14px] lg:font-semibold"
+        >
+          <FlaskConical size={18} className="shrink-0 text-muted-foreground lg:size-4 lg:text-foreground" aria-hidden />
+          <span className="flex-1">Prototype tools</span>
+          <ChevronRight size={17} className="shrink-0 text-muted-foreground lg:hidden" aria-hidden />
+        </button>
+        {open && (
+          <dialog
+            aria-label="Prototype tools"
+            ref={showToolsDialog}
+            onCancel={() => setOpen(false)}
+            className="m-auto rounded-2xl bg-transparent p-0 backdrop:bg-black/60"
+          >
+            {panel}
+          </dialog>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-[80] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] print:hidden">
+      {panel || (
         <button type="button" onClick={() => setOpen(true)} className="flex h-9 items-center gap-2 rounded-full border border-line bg-card px-3 text-[12px] font-semibold text-foreground shadow-lg transition-colors hover:bg-elev">
           <FlaskConical size={15} aria-hidden /> Prototype tools
         </button>

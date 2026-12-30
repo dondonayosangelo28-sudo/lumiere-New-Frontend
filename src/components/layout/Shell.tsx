@@ -1,5 +1,6 @@
 import { useCloseOnOverlay } from '../overlay/OverlayLayer'
 import Tooltip from '../ui/Tooltip'
+import { PageScrollIndicator } from '../ui/ScrollIndicator'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   Menu,
@@ -769,7 +770,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
       )}
       <div
         className={cx(
-          'sticky top-0 z-40 bg-bg pr-[calc(15px+env(safe-area-inset-right))] lg:pr-[calc(20px+env(safe-area-inset-right))]',
+          'sticky top-0 z-40 bg-bg pb-[10px] pr-[calc(15px+env(safe-area-inset-right))] lg:pr-[calc(20px+env(safe-area-inset-right))]',
           isGroundCrew && 'hidden lg:block',
         )}
         style={{
@@ -907,12 +908,10 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
   }, [studio])
   const isGroundCrew = account.role === 'Ground Crew'
   const isSettingsRoute = route.startsWith('settings')
-  const isWarehouse = account.role === 'Warehouse Operations Manager'
   useEffect(() => {
-    if (!isWarehouse) return
-    document.documentElement.classList.add('warehouse-hide-page-scrollbar')
-    return () => document.documentElement.classList.remove('warehouse-hide-page-scrollbar')
-  }, [isWarehouse])
+    document.documentElement.classList.add('app-hide-page-scrollbar')
+    return () => document.documentElement.classList.remove('app-hide-page-scrollbar')
+  }, [])
   useEffect(() => {
     if (!isGroundCrew) return
     document.documentElement.classList.add('gc-hide-mobile-scrollbar')
@@ -923,6 +922,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
     <ShellContext.Provider value={{ collapsed, setCollapsed }}>
       <NavigationContext.Provider value={{ route, go }}>
         <div className="relative min-h-viewport bg-bg text-foreground">
+          <PageScrollIndicator controlsId="app-page-content" />
           {sidebarDimmer.rendered && (
             <div
               aria-hidden="true"
@@ -948,7 +948,8 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
           />
           <div
             className={cx(
-              'flex pt-[11px] transition-[filter] duration-150',
+              'flex transition-[filter] duration-150',
+              isGroundCrew ? 'pt-[11px] lg:pt-px' : 'pt-px',
               isGroundCrew && isIosMobile && !isSettingsRoute && 'gc-ios-shell-body',
               palette && 'blur-md pointer-events-none select-none',
             )}
@@ -977,6 +978,7 @@ export default function Shell({ account, route, go, dark, setDark, onLogout, chi
             </div>
             <div className="shell-content-height flex min-w-0 flex-1 flex-col">
               <main
+                id="app-page-content"
                 key={route}
                 className={cx(
                   'shell-main-enter min-w-0 w-full flex-1',

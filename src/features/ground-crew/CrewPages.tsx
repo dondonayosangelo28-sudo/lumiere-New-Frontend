@@ -14,6 +14,7 @@ import {
   Users,
 } from "lucide-react"
 import type { HomeAsset } from "./home-production"
+import VenueDetails from "./VenueDetails"
 import {
   TodaySection,
   type PersonalStatus,
@@ -33,8 +34,34 @@ type UpdateItem = {
   notificationId?: string
   eventId?: string
   title: string
-  message: string
+  role: string
+  venue: string
+  address: string
+  eventDate: string
   time: string
+}
+
+function AssignmentCard({ update, onOpen }: { update: UpdateItem; onOpen: () => void }) {
+  return (
+    <article className="assignment-card flat-card mt-3.5">
+      <button type="button" onClick={onOpen} className="flat-row work-row">
+        <span className="flat-icon">
+          <Users size={18} aria-hidden />
+        </span>
+        <span className="flat-row-main">
+          <span className="flex items-baseline justify-between gap-2">
+            <b>{update.title}</b>
+            <span className="shrink-0 text-[12px] text-muted-foreground">{update.time}</span>
+          </span>
+          <small>{update.role}</small>
+        </span>
+      </button>
+      <div className="mx-4 flex items-start justify-between gap-3 border-t border-edge py-2.5">
+        <VenueDetails venue={update.venue} address={update.address} />
+        <span className="work-status" data-tone="done">{update.eventDate}</span>
+      </div>
+    </article>
+  )
 }
 type SheetName = "settings" | "password"
 function PageTitle({
@@ -268,6 +295,9 @@ export function HomeView({
     if (matchIndex >= 0) searchProps.openEvent(matchIndex)
     else onOpenNotifications()
   }
+  const assignmentCards = updates.map((update) => (
+    <AssignmentCard key={update.id} update={update} onOpen={() => openUpdateCard(update)} />
+  ))
 
   return (
     <>
@@ -359,23 +389,7 @@ export function HomeView({
           )}
         </Card>
 
-        {updates.map((update) => (
-          <button
-            type="button"
-            className="update-banner"
-            key={update.id}
-            onClick={() => openUpdateCard(update)}
-          >
-            <span className="update-icon">
-              <Users size={18} />
-            </span>
-            <span className="update-banner-copy">
-              <b>{update.title}</b>
-              <p>{update.message}</p>
-            </span>
-            <span className="update-time">{update.time}</span>
-          </button>
-        ))}
+        {assignmentCards}
       </div>
 
       <div className="lg:hidden">
@@ -408,23 +422,7 @@ export function HomeView({
           attendanceRows={attendanceRows}
           hasScheduledAssignments={updates.length > 0}
         />
-        {updates.map((update) => (
-          <button
-            type="button"
-            className="update-banner"
-            key={update.id}
-            onClick={() => openUpdateCard(update)}
-          >
-            <span className="update-icon">
-              <Users size={18} />
-            </span>
-            <span className="update-banner-copy">
-              <b>{update.title}</b>
-              <p>{update.message}</p>
-            </span>
-            <span className="update-time">{update.time}</span>
-          </button>
-        ))}
+        {assignmentCards}
       </div>
     </>
   )

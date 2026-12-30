@@ -227,7 +227,7 @@ export function ProductionPage({
               <textarea
                 id="finished-work-description"
                 placeholder="Describe the completed work"
-                className="w-full min-h-[96px]! rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="w-full min-h-[96px]! rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-[13px] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
               />

@@ -266,6 +266,7 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
         ...assignedJobs.flatMap((j) => crewWorkDays(order, email, j.job)),
       ]),
     ]
+    const eventMarks: typeof marks = {}
     function addMarks(logs?: WorkerContributionLog[]) {
       for (const l of logs ?? []) {
         if (normalizeEmail(l.crewEmail) !== normalizeEmail(email)) continue
@@ -277,6 +278,8 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
               ? "Absent"
               : "Present"
         if (!list.includes(mark)) list.push(mark)
+        const eventList = (eventMarks[l.manilaDate] ??= [])
+        if (!eventList.includes(mark)) eventList.push(mark)
       }
     }
     if (scope.hasOnsite) addMarks(order.eventContributions)
@@ -385,7 +388,14 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
     }
     for (const js of assignedJobs) addAttendance(js)
     if (scope.hasOnsite) addAttendance()
-    return { event, index, scope, assets, attendance, ...checkpointsForEvent }
+    const address = order.venueLocation?.address?.trim() ||
+      event.venue.split(" — ").slice(1).join(" — ").trim()
+    const city = address.split(",").at(-1)?.trim()
+    const venue = city && event.venueName.endsWith(", " + city)
+      ? event.venueName.slice(0, -city.length - 2)
+      : event.venueName
+    const location = { venue, address: address === venue ? "" : address }
+    return { event, eventMarks, location, index, scope, assets, attendance, ...checkpointsForEvent }
   })
   return { ...data, entries, marks }
 }

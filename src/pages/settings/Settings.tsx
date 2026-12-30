@@ -1,5 +1,5 @@
 import { useNotify } from '../../components/ui/Notifications'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Pencil, UserRound, Shield, Settings as Gear, SquarePen, Lock, Check, Sun, Moon } from 'lucide-react'
 import { Button, Card, Field, IconButton, Input, PageHeader, Segmented, Toggle, cx } from '../../components/ui/ui'
 import { type Route } from '../../navigation'
@@ -280,9 +280,11 @@ export default function SettingsPage({
   onHome,
   dark,
   setDark,
+  prototypeTools,
 }: {
   account: Account
   tab: Tab
+  prototypeTools?: ReactNode
   go: (r: Route) => void
   onHome: () => void
   dark: boolean
@@ -428,6 +430,7 @@ export default function SettingsPage({
                             <ChevronRight size={17} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                           </button>
                         ))}
+                      {prototypeTools}
                     </div>
                   </>
                 )}
@@ -487,6 +490,7 @@ export default function SettingsPage({
                 <t.icon size={16} /> {t.label}
               </button>
             ))}
+            {prototypeTools}
           </Card>
           <Card className="p-5 sm:p-6">
             {tab === 'settings-profile' && <Profile key={account.id} account={account} />}

@@ -7,11 +7,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Plus,
   Star,
   X,
 } from "lucide-react"
 import DateField from "./date-field"
+import VenueDetails from "./VenueDetails"
 import { fmtDateTime } from "../../auth/manilaTime"
 import Modal from "../../components/overlay/Modal"
 import { OverlayContainerProvider } from "../../components/overlay/OverlayLayer"
@@ -25,7 +27,10 @@ import { addDays, toDateKey } from "./schedule-dates"
 import { lockModalScroll } from "./modal-scroll"
 import { PageHeader } from "../../components/ui/ui"
 
-type CalendarEvent = EventData
+type CalendarEvent = EventData & {
+  eventMarks: Record<string, AttendanceMark[]>
+  location: { venue: string; address: string }
+}
 type LeavePhoto = { id: string; label: string; file?: File; src?: string }
 export type LeaveRequest = {
   id: number
@@ -56,7 +61,6 @@ const formatRequestDates = (from: string, to: string, currentYear?: number) =>
     ? formatDate(from, currentYear)
     : `${formatDate(from, currentYear)} – ${formatDate(to, currentYear)}`
 type AttendanceMark = "Present" | "Absent" | "No report"
-type PersonalStatus = AttendanceMark | "Not yet taken"
 const attendanceMarkClass: Record<AttendanceMark, string> = {
   Present: "mark-present",
   Absent: "mark-absent",
@@ -130,7 +134,7 @@ export function getSelectedDayAttendanceNotes(
 
     const notes: string[] = []
     if (hasProdLead && hasProdCrew) {
-      notes.push(`Production: ${LEAD_ATTENDANCE_NOTE} / ${CREW_ATTENDANCE_NOTE}`)
+      notes.push("You manage attendance for some production tasks. Your team lead handles the others.")
     } else if (hasProdLead) {
       notes.push(`Production: ${LEAD_ATTENDANCE_NOTE}`)
     } else if (hasProdCrew) {
@@ -162,7 +166,6 @@ export default function CrewCalendar({
   eventScopes = [],
   workerEmail = "",
   attendanceMarks,
-  personalAttendance,
   requests,
   setRequests,
   onsiteEventLead,
@@ -172,7 +175,6 @@ export default function CrewCalendar({
   workerEmail?: string
   onsiteEventLead: string
   attendanceMarks: Record<string, AttendanceMark[]>
-  personalAttendance: Record<string, PersonalStatus>
   requests: LeaveRequest[]
   setRequests: (value: LeaveRequest) => Promise<boolean>
 }) {
@@ -749,8 +751,11 @@ export default function CrewCalendar({
           </div>
         </section>
         <aside className="panel-card calendar-selected">
-          <div className="eyebrow">
-            {selectedDay !== null ? "SELECTED DAY" : detailDay !== null ? "TODAY" : "SELECTED DAY"}
+          <div className="text-[11px] font-semibold tracking-[0.06em] text-muted-foreground">
+            {selectedKey === toDateKey(today) && (
+              <><span className="text-foreground">TODAY</span> · </>
+            )}
+            SELECTED DAY
           </div>
           <h2>
             {detailDay !== null
@@ -763,14 +768,8 @@ export default function CrewCalendar({
             </p>
           ) : (
             <>
-              <div className="calendar-day-status">
-                {selectedAssigned && (
-                  <span className="task-state calendar-chip">
-                    <i className="calendar-mark mark-assigned" />
-                    Assigned
-                  </span>
-                )}
-                {selectedAttendance.map((status) => (
+              <div className="calendar-day-status empty:hidden!">
+                {selectedAttendance.filter((status) => status !== "Present").map((status) => (
                   <span className="task-state calendar-chip" key={status}>
                     <i className={`calendar-mark ${attendanceMarkClass[status]}`} />
                     {status}
@@ -791,33 +790,43 @@ export default function CrewCalendar({
               {selectedEvents.length ? (
                 <div className="calendar-event-list">
                   {selectedEvents.map((event) => (
-                    <div className="calendar-event-line" key={event.id}>
-                      <span className="calendar-event-dot" aria-hidden="true" />
-                      <div>
+                    <div className="calendar-event-line" key={event.id + selectedKey}>
+                      <div className="flex items-baseline justify-between gap-3">
                         <b>{event.name}</b>
-                        <small>
-                          {[
-                            event.production && "Production",
-                            event.onsite && "Onsite",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                          {event.onsite && ` · ${event.time} · ${event.venue}`}
-                        </small>
-                        {selectedAttendanceNotes.perEventNotes[event.id]?.map((note) => (
-                          <small key={note}>{note}</small>
-                        ))}
+                        <span className="flex shrink-0 flex-col items-end" aria-label="Your attendance">
+                          {event.eventMarks[selectedKey]?.map((mark) => (
+                            <span key={mark} className="work-status" data-tone={
+                              mark === "Present" ? "done" : mark === "Absent" ? "urgent" : "open"
+                            }>{mark}</span>
+                          ))}
+                        </span>
                       </div>
+                      <small className="mt-1 flex items-center gap-2">
+                        <span className="calendar-event-dot" aria-hidden="true" />
+                        {[event.production && "Production", event.onsite && "Onsite"].filter(Boolean).join(" · ")}
+                      </small>
+                      {event.onsite && event.time && (
+                        <small className="mt-3 flex items-center gap-2">
+                          <Clock size={16} aria-hidden /> {event.time}
+                        </small>
+                      )}
+                      {event.onsite && event.location.venue && (
+                        <div className="mt-2.5">
+                          <VenueDetails {...event.location} />
+                        </div>
+                      )}
+                      {selectedAttendanceNotes.perEventNotes[event.id]?.length > 0 && (
+                        <div className="calendar-note">
+                          {selectedAttendanceNotes.perEventNotes[event.id].map((note) => (
+                            <p key={note}>{note}</p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               ) : (
                 <p className="form-intro">No events assigned for this day.</p>
-              )}
-              {personalAttendance[selectedKey] && (
-                <p className="personal-attendance-note">
-                  Your attendance: <b>{personalAttendance[selectedKey]}</b>
-                </p>
               )}
             </>
           )}

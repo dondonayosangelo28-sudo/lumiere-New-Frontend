@@ -1,3 +1,4 @@
+import ScrollIndicator, { useScrollIndicator } from "../../../components/ui/ScrollIndicator"
 import { qualityInspectionEnabled } from "../../../operations/quality-inspection"
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { Popover } from "@base-ui/react/popover"
@@ -152,64 +153,13 @@ export default function PersonnelDeploymentModule({
   const [crewAvailabilityOpen, setCrewAvailabilityOpen] = useState(false)
 
   const incomingScrollRef = useRef<HTMLDivElement | null>(null)
-  const incomingScrollTimerRef = useRef<number | null>(null)
-  const [incomingScrollbarVisible, setIncomingScrollbarVisible] = useState(false)
-  const [incomingScrollMeta, setIncomingScrollMeta] = useState({
-    canScroll: false,
-    thumbHeight: 0,
-    thumbTop: 0,
-  })
-
-  const syncIncomingScrollMetrics = useCallback(() => {
-    const el = incomingScrollRef.current
-    if (!el) return
-    const { scrollTop, scrollHeight, clientHeight } = el
-    const canScroll = scrollHeight > clientHeight + 1
-    if (!canScroll) {
-      setIncomingScrollMeta((prev) =>
-        prev.canScroll ? { canScroll: false, thumbHeight: 0, thumbTop: 0 } : prev,
-      )
-      setIncomingScrollbarVisible(false)
-      return
-    }
-    const trackPadding = 2
-    const trackHeight = Math.max(0, clientHeight - trackPadding * 2)
-    const thumbHeight = Math.min(
-      trackHeight,
-      Math.max(24, (clientHeight / scrollHeight) * trackHeight),
-    )
-    const maxScrollTop = Math.max(1, scrollHeight - clientHeight)
-    const maxThumbTop = Math.max(0, trackHeight - thumbHeight)
-    const thumbTop =
-      trackPadding + Math.min(maxThumbTop, (scrollTop / maxScrollTop) * maxThumbTop)
-    setIncomingScrollMeta((prev) => {
-      if (
-        prev.canScroll === true &&
-        Math.abs(prev.thumbHeight - thumbHeight) < 0.5 &&
-        Math.abs(prev.thumbTop - thumbTop) < 0.5
-      ) {
-        return prev
-      }
-      return { canScroll: true, thumbHeight, thumbTop }
-    })
-  }, [])
-
-  const handleIncomingListScroll = useCallback(() => {
-    syncIncomingScrollMetrics()
-    const el = incomingScrollRef.current
-    if (!el || el.scrollHeight <= el.clientHeight + 1) {
-      setIncomingScrollbarVisible(false)
-      return
-    }
-    setIncomingScrollbarVisible(true)
-    if (incomingScrollTimerRef.current !== null) {
-      window.clearTimeout(incomingScrollTimerRef.current)
-    }
-    incomingScrollTimerRef.current = window.setTimeout(() => {
-      setIncomingScrollbarVisible(false)
-      incomingScrollTimerRef.current = null
-    }, 900)
-  }, [syncIncomingScrollMetrics])
+  const readIncomingScrollElement = useCallback(() => incomingScrollRef.current, [])
+  const {
+    thumb: incomingThumb,
+    visible: incomingScrollbarVisible,
+    sync: syncIncomingScrollMetrics,
+    onScroll: handleIncomingListScroll,
+  } = useScrollIndicator(readIncomingScrollElement)
 
   // Incoming events sidebar filters
   const [eventSearch, setEventSearch] = useState("")
@@ -331,14 +281,6 @@ export default function PersonnelDeploymentModule({
     syncIncomingScrollMetrics,
     topTab,
   ])
-
-  useEffect(() => {
-    return () => {
-      if (incomingScrollTimerRef.current !== null) {
-        window.clearTimeout(incomingScrollTimerRef.current)
-      }
-    }
-  }, [])
 
   const eventDateKey = extractManilaDateKey(order?.startDateTime)
   const receivedDateKey = extractManilaDateKey(order?.approvedAt)
@@ -1866,23 +1808,7 @@ export default function PersonnelDeploymentModule({
                     })
                   )}
                   </div>
-                  {incomingScrollMeta.canScroll && (
-                    <div
-                      aria-hidden
-                      className={cx(
-                        "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1.5 justify-end transition-opacity duration-300",
-                        incomingScrollbarVisible ? "opacity-100" : "opacity-0",
-                      )}
-                    >
-                      <div
-                        className="w-1 rounded-full bg-foreground/25"
-                        style={{
-                          height: `${incomingScrollMeta.thumbHeight}px`,
-                          transform: `translateY(${incomingScrollMeta.thumbTop}px)`,
-                        }}
-                      />
-                    </div>
-                  )}
+                  <ScrollIndicator thumb={incomingThumb} visible={incomingScrollbarVisible} className="absolute z-10" />
                 </div>
 
                 <div className="mt-3 shrink-0 border-t border-line pt-3 text-xs text-muted-foreground">

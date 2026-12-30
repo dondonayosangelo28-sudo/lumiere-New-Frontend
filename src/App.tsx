@@ -97,6 +97,7 @@ export default function App() {
   }
   const projectProps = { all: projects, setAll: setProjects, trash: deletedProjects, setTrash: setDeletedProjects, onHome: home }
 
+  const crewSettingsTools = account?.role === 'Ground Crew' && path !== '/set-password' && path !== '/forgot-password'
   const tools = PrototypeTools && (
     <Suspense fallback={null}>
       <PrototypeTools
@@ -104,7 +105,7 @@ export default function App() {
         openInvitation={(token) => (signOut(), navigate('/set-password', token))}
         openRecovery={() => (signOut(), navigate('/forgot-password'))}
         onReset={() => (setNotice(signOutForDemoReset()), setProjects(seedProjects), setDeletedProjects(seedDeletedProjects), resetRoute())}
-        hideMobileTrigger={account?.role === 'Ground Crew'}
+        inSettings={crewSettingsTools}
       />
     </Suspense>
   )
@@ -133,7 +134,7 @@ export default function App() {
       {route === 'accounts-deleted' && <AccountsPage key="deleted" deleted actor={account} onHome={home} />}
       {route === 'projects' && <ProjectsPage {...projectProps} />}
       {route === 'projects-deleted' && <ProjectsPage deleted {...projectProps} />}
-      {route.startsWith('settings') && <SettingsPage account={account} tab={route as 'settings-profile'} go={go} onHome={home} dark={dark} setDark={setDark} />}
+      {route.startsWith('settings') && <SettingsPage account={account} tab={route as 'settings-profile'} go={go} onHome={home} dark={dark} setDark={setDark} prototypeTools={crewSettingsTools && tools} />}
     </>
   )
 
@@ -148,7 +149,7 @@ export default function App() {
           {!canAccess(account.role, route) ? <AccessDenied go={go} /> : page}
         </Suspense>
       </Shell>
-      {tools}
+      {!crewSettingsTools && tools}
       <IosThemeDiagnostic dark={dark} setDark={setDark} />
     </>
   )

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, Camera, Check, ChevronDown, ChevronUp, History } from "lucide-react"
+import { ArrowLeft, Camera, Check, History, Minus, Plus } from "lucide-react"
 import {
   ProductionDisclosure,
   productionStatus,
@@ -136,6 +136,14 @@ export function AssetPage({
               Cumulative count
             </label>
             <div className="home-count-stepper">
+              <button
+                type="button"
+                aria-label={`Decrease cumulative count for ${asset.name}`}
+                disabled={!canDecrement}
+                onClick={() => stepCount(-1)}
+              >
+                <Minus size={19} aria-hidden="true" />
+              </button>
               <input
                 id={`asset-count-${asset.id}-input`}
                 type="text"
@@ -155,24 +163,14 @@ export function AssetPage({
                   }
                 }}
               />
-              <div className="home-count-arrows">
-                <button
-                  type="button"
-                  aria-label={`Increase cumulative count for ${asset.name}`}
-                  disabled={!canIncrement}
-                  onClick={() => stepCount(1)}
-                >
-                  <ChevronUp size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Decrease cumulative count for ${asset.name}`}
-                  disabled={!canDecrement}
-                  onClick={() => stepCount(-1)}
-                >
-                  <ChevronDown size={13} aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                type="button"
+                aria-label={`Increase cumulative count for ${asset.name}`}
+                disabled={!canIncrement}
+                onClick={() => stepCount(1)}
+              >
+                <Plus size={19} aria-hidden="true" />
+              </button>
             </div>
             <small>
               Current {asset.count} of {asset.total}

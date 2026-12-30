@@ -326,13 +326,13 @@ body {
   scrollbar-color: var(--line) transparent;
 }
 
-html.warehouse-hide-page-scrollbar,
-html.warehouse-hide-page-scrollbar body {
+html.app-hide-page-scrollbar,
+html.app-hide-page-scrollbar body {
   scrollbar-width: none;
 }
 
-html.warehouse-hide-page-scrollbar::-webkit-scrollbar,
-html.warehouse-hide-page-scrollbar body::-webkit-scrollbar {
+html.app-hide-page-scrollbar::-webkit-scrollbar,
+html.app-hide-page-scrollbar body::-webkit-scrollbar {
   display: none;
 }
 
