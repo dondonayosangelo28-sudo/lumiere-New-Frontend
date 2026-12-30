@@ -599,7 +599,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
                 icon: Truck,
                 disabled: order.warehouseClosed
                   ? "Event accountability is closed."
-                  : pullOutReadiness && !pullOutReadiness.eventEndPassed
+                  : pullOutReadiness && !pullOutReadiness.canConfirmPullOut
                     ? (pullOutReadiness.blockReason ?? "Available after scheduled event end time.")
                     : undefined,
                 onClick: () => onStartReturn(batch),

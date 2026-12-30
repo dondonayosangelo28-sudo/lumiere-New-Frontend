@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import { productionStatus } from "./home-production"
 import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import "./ground-crew.css"
@@ -178,6 +179,7 @@ export default function GroundCrewModulePage({
       for (const asset of assets) {
         const job = scope.assignedJobs.find((j) => j.job.id === asset.id)!
         if (
+          !qualityInspectionEnabled &&
           !job.mySchedules.some((s) => shiftDays(s).includes(todayKey)) &&
           !(
             asset.starts &&
@@ -201,6 +203,7 @@ export default function GroundCrewModulePage({
         })
       }
       const showOnsiteSteps =
+        qualityInspectionEnabled ||
         scope.myOnsiteSchedules.some((s) => shiftDays(s).includes(todayKey)) ||
           (event.dispatchDate <= todayKey && todayKey <= scope.eventEndDate) ||
           (scope.stageStatus.departedWarehouse && !scope.stageStatus.pulloutDone)

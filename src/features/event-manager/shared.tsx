@@ -2,7 +2,7 @@ import { emailPattern } from "../../auth/store"
 import { validateBudget } from "./pitch-editor/budget"
 import {
   computeEventSchedulingBuffer,
-  hasEventStartedInManila,
+  isEventStartBlockedInManila,
 } from "../../operations/scheduling"
 import { useState, type KeyboardEvent, type ReactNode } from "react"
 import { ImageIcon, type LucideIcon } from "lucide-react"
@@ -254,7 +254,7 @@ export function validateBrief(
 
   if (complete && !startTime) {
     e.start = "Choose a start date and time."
-  } else if (startDate && hasEventStartedInManila(b.start)) {
+  } else if (startDate && isEventStartBlockedInManila(b.start)) {
     e.start = "Start date and time cannot be in the past or already started."
   } else if (
     startDate &&

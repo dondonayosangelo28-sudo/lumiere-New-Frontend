@@ -5,7 +5,7 @@ import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS, type VenueLocation } from 
 import { validateBudget } from './pitch-editor/budget';
 import {
   computeEventSchedulingBuffer,
-  hasEventStartedInManila,
+  isEventStartBlockedInManila,
 } from '../../operations/scheduling';
 import { datePart } from './shared';
 import { assets, themes, type ApprovalCheckRecord, type Availability, type Brief, type Project } from './model';
@@ -766,7 +766,7 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
     if (!startDate) {
       throw new Error('Set an event start date before recording approval.');
     }
-    if (hasEventStartedInManila(brief.start)) {
+    if (isEventStartBlockedInManila(brief.start)) {
       throw new Error('Cannot approve an event that has already started or is in the past.');
     }
     if (endDate && endDate < startDate) {

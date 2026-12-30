@@ -304,14 +304,14 @@ export function Segmented<T extends string>({
   )
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ checked, onChange, label, className }: { checked: boolean; onChange: (v: boolean) => void; label: string; className?: string }) {
   return (
     <button
       role="switch"
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={cx('relative h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-invert' : 'bg-elev ring-1 ring-line')}
+      className={cx('relative h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-invert' : 'bg-elev ring-1 ring-line', className)}
     >
       <span className={cx('absolute top-0.5 size-4 rounded-full transition-all', checked ? 'left-[18px] bg-invert-fg' : 'left-0.5 bg-muted')} />
     </button>

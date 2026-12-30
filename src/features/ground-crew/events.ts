@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import { shortDate, addDays } from "./schedule-dates"
 import type { CrewReport } from "./reported-items"
 import type { StageRecord } from "./stage-record"
@@ -98,11 +99,11 @@ export function attendanceWindowState(
   const blockedByApproval =
     group === "Onsite" && requiresApproval && !event.productionApproved
   const withinDates = dateKey >= startKey && dateKey <= endKey
-  const open = withinDates && !closedByApproval && !blockedByApproval
-  const closed = closedByApproval || dateKey > endKey
+  const open = (qualityInspectionEnabled || withinDates) && !closedByApproval && !blockedByApproval
+  const closed = closedByApproval || (!qualityInspectionEnabled && dateKey > endKey)
 
   if (open) return { open: true, text: "Open", startKey, endKey }
-  if (!closed && dateKey < startKey)
+  if (!qualityInspectionEnabled && !closed && dateKey < startKey)
     return {
       open: false,
       text: `Opens ${shortDate(startKey)}`,
@@ -132,7 +133,7 @@ export function onsiteLockReason(
 ) {
   const dispatchKey = event.dispatchDate
   if (!todayKey || !dispatchKey) return "Starts soon"
-  if (todayKey < dispatchKey) return `Starts ${shortDate(dispatchKey)}`
+  if (!qualityInspectionEnabled && todayKey < dispatchKey) return `Starts ${shortDate(dispatchKey)}`
   if (event.production && event.onsite && !event.productionApproved)
     return "Opens after the warehouse approves production"
   const stageIndex = onsiteStages.indexOf(stage)

@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import { useState } from "react"
 import { ArrowLeft } from "lucide-react"
@@ -150,7 +151,7 @@ export function ProductionPage({
   const today = getManilaTodayKey()
   const job = entry.scope.assignedJobs.find((j) => j.job.id === asset.id)!.job
   const startsLabel =
-    today < asset.starts ? formatShortDateKey(asset.starts) : undefined
+    !qualityInspectionEnabled && today < asset.starts ? formatShortDateKey(asset.starts) : undefined
   function saveAsset(jobId: string, count: number) {
     const result = submitDailyGroupProgressReport(actor, {
       jobId,

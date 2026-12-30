@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import type { VenueLocation } from "../../operations/venue-location"
 import {
   getEventManifestLines,
@@ -352,8 +353,12 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
     const attendance: Attendance[] = []
     function addAttendance(js?: JobScopeInfo) {
       const logs = js ? js.job.contributions : order.eventContributions
+      const scheduledDays = qualityInspectionEnabled
+        ? crewWorkDays(order, email, js?.job).sort()
+        : []
+      const inspectionDay = scheduledDays.find((day) => day >= todayKey) ?? scheduledDays.at(-1)
       const dates = new Set([
-        todayKey,
+        inspectionDay ?? todayKey,
         ...(logs ?? [])
           .filter((l) => l.status === "Sent back")
           .map((l) => l.manilaDate),

@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import Shell from './components/layout/Shell'
+import { qualityInspectionAvailable } from './operations/quality-inspection'
 import BoneRegion from './components/ui/BoneRegion'
 import { useAppNavigation, type Route } from './navigation'
 import { useTheme } from './theme'
@@ -49,8 +50,9 @@ function routeBoneName(role: Role, route: Route): string {
   return 'route-role-module'
 }
 
-// Excluded from production builds unless VITE_ENABLE_PROTOTYPE_TOOLS=true is set.
-const PrototypeTools = prototypeToolsEnabled ? lazy(() => import('./components/prototype/PrototypeTools')) : null
+const PrototypeTools = prototypeToolsEnabled || qualityInspectionAvailable
+  ? lazy(() => import('./components/prototype/PrototypeTools'))
+  : null
 
 export default function App() {
   const [dark, setDark] = useTheme()

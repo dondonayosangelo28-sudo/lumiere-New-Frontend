@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../operations/quality-inspection"
 import { Check, Package } from "lucide-react"
 import { productionStatus, type HomeAsset } from "./home-production"
 import { stageIcons } from "./stage-page"
@@ -67,7 +68,7 @@ export function EventDetail({
           <div className="flat-card">
             {assets.map((asset) => {
               const productionStarts =
-                todayKey < asset.starts ? shortDate(asset.starts) : null
+                !qualityInspectionEnabled && todayKey < asset.starts ? shortDate(asset.starts) : null
               const complete = asset.verified
               const pending = asset.canUpdate && needsUpdate(asset)
               const tone: RowTone = productionStarts

@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../../operations/quality-inspection"
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { Popover } from "@base-ui/react/popover"
 import {
@@ -136,7 +137,7 @@ export default function PersonnelDeploymentModule({
   const notify = useNotify()
   const availableCrew = getAvailableGroundCrewAccounts()
   const todayKey = getManilaTodayKey()
-  const tomorrowKey = shiftManilaDateKey(todayKey, 1)
+  const earliestStartKey = qualityInspectionEnabled ? todayKey : shiftManilaDateKey(todayKey, 1)
 
   const leaveLetters = state.leaveLetters ?? []
   const pendingLeaveCount = leaveLetters.filter(
@@ -441,15 +442,15 @@ export default function PersonnelDeploymentModule({
 
       const twoWeekStart = shiftManilaDateKey(savedDeadline, -14)
       const defaultStart =
-        twoWeekStart >= tomorrowKey
+        twoWeekStart >= earliestStartKey
           ? twoWeekStart
-          : tomorrowKey <= savedDeadline
-            ? tomorrowKey
+          : earliestStartKey <= savedDeadline
+            ? earliestStartKey
             : savedDeadline
 
       const initialStart = isConfirmed
         ? (savedStart ?? defaultStart)
-        : savedStart && savedStart >= tomorrowKey && savedStart <= savedDeadline
+        : savedStart && savedStart >= earliestStartKey && savedStart <= savedDeadline
           ? savedStart
           : defaultStart
 
@@ -534,7 +535,7 @@ export default function PersonnelDeploymentModule({
     eventJobs.length > 0 &&
     !isConfirmedProductionInStore &&
     Boolean(deadlineDate) &&
-    tomorrowKey > deadlineDate
+    earliestStartKey > deadlineDate
 
   const deadlinePassed =
     eventJobs.length > 0 && Boolean(deadlineDate) && deadlineDate < todayKey
@@ -568,7 +569,7 @@ export default function PersonnelDeploymentModule({
       productionDays > 0 &&
       ((isConfirmedProductionInStore && !isEditingConfirmed) ||
         productionStarted ||
-        startDate >= tomorrowKey))
+        startDate >= earliestStartKey))
 
   const laborSummary = useMemo(() => {
     let totalHours = 0
@@ -836,10 +837,10 @@ export default function PersonnelDeploymentModule({
     const computedDeadline = computeProductionDeadlineDateKey(evDate)
     const twoWeekStart = shiftManilaDateKey(computedDeadline, -14)
     const defaultStart =
-      twoWeekStart >= tomorrowKey
+      twoWeekStart >= earliestStartKey
         ? twoWeekStart
-        : tomorrowKey <= computedDeadline
-          ? tomorrowKey
+        : earliestStartKey <= computedDeadline
+          ? earliestStartKey
           : computedDeadline
     const normalizedDefaultStart =
       defaultStart <= computedDeadline ? defaultStart : computedDeadline
@@ -908,7 +909,7 @@ export default function PersonnelDeploymentModule({
     step,
     syncedEventId,
     todayKey,
-    tomorrowKey,
+    earliestStartKey,
   ])
 
   const handleDiscardDraft = () => {
@@ -2122,8 +2123,9 @@ export default function PersonnelDeploymentModule({
                                 Set the production window
                               </h3>
                               <p className="mt-0.5 text-sm text-muted-foreground">
-                                Production must finish two days before the event
-                                for quality assurance.
+                                {qualityInspectionEnabled
+                                  ? "QA mode allows a shorter production window for testing."
+                                  : "Production must finish two days before the event for quality assurance."}
                               </p>
                             </div>
                           </div>
@@ -2133,8 +2135,7 @@ export default function PersonnelDeploymentModule({
                               role="alert"
                               className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-400"
                             >
-                              No production window left: the deadline is today
-                              or has passed.
+                              No production window left before the deadline.
                             </div>
                           )}
 
@@ -2187,7 +2188,7 @@ export default function PersonnelDeploymentModule({
                                 min={
                                   effectiveConfirmedLock
                                     ? undefined
-                                    : tomorrowKey
+                                    : earliestStartKey
                                 }
                                 max={deadlineDate || undefined}
                                 disabled={
@@ -2197,8 +2198,8 @@ export default function PersonnelDeploymentModule({
                               />
                               {!effectiveConfirmedLock && (
                                 <p className="text-[11px] text-muted-foreground">
-                                  Earliest start date is tomorrow. Choose a date
-                                  through the production deadline.
+                                  Earliest start date is {qualityInspectionEnabled ? "today" : "tomorrow"}.
+                                  Choose a date through the production deadline.
                                 </p>
                               )}
                             </div>
@@ -2548,8 +2549,7 @@ export default function PersonnelDeploymentModule({
                               role="alert"
                               className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
                             >
-                              No production window left: the deadline is today
-                              or has passed.
+                              No production window left before the deadline.
                             </div>
                           )}
 

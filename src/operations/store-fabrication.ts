@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "./quality-inspection"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import {
   parseManilaDateTimeMs,
@@ -663,7 +664,7 @@ export function submitDailyGroupProgressReport(
     if(qty!==undefined){
       const order=draft.orderRequests.find(o=>o.eventId===job.eventId)
       const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila"}).format(new Date())
-      if(!order || order.warehouseClosed || !job.productionWindow?.confirmed || today<job.productionWindow.startDate || ["Ready to Load","Awaiting Verification"].includes(job.status))
+      if(!order || order.warehouseClosed || !job.productionWindow?.confirmed || (!qualityInspectionEnabled && today < job.productionWindow.startDate) || ["Ready to Load","Awaiting Verification"].includes(job.status))
         return {ok:false,error:"This production job is locked."}
       if(!Number.isInteger(qty)||qty<job.completedQty||qty>job.spec.requestedQty)
         return {ok:false,error:"Check the current asset count."}

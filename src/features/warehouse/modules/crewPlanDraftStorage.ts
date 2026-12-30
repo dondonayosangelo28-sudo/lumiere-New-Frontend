@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "../../../operations/quality-inspection"
 import { DEMO_STATE_RESET_EVENT } from "../../../auth/store"
 import {
   computeProductionDeadlineDateKey,
@@ -127,7 +128,7 @@ export function revalidateRestoredCrewPlanDraft(params: {
 }): RevalidatedCrewPlanDraft {
   const { draft, state, order, eventJobs, availableCrew } = params
   const todayKey = params.todayKey ?? getManilaTodayKey()
-  const tomorrowKey = shiftManilaDateKey(todayKey, 1)
+  const earliestStartKey = qualityInspectionEnabled ? todayKey : shiftManilaDateKey(todayKey, 1)
   const approvedLeaves =
     params.approvedLeaves ??
     getValidApprovedLeaves(state.leaveLetters, availableCrew)
@@ -150,13 +151,13 @@ export function revalidateRestoredCrewPlanDraft(params: {
     if (!nextStart) {
       const twoWeekStart = shiftManilaDateKey(nextDeadline, -14)
       nextStart =
-        twoWeekStart >= tomorrowKey
+        twoWeekStart >= earliestStartKey
           ? twoWeekStart
-          : tomorrowKey <= nextDeadline
-            ? tomorrowKey
+          : earliestStartKey <= nextDeadline
+            ? earliestStartKey
             : nextDeadline
     }
-    if (nextStart < tomorrowKey) {
+    if (nextStart < earliestStartKey) {
       reviewIssues.push(
         `Saved production start date (${nextStart}) is now in the past and needs review.`,
       )

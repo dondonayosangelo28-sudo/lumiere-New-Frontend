@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "./quality-inspection"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import { recordWorkflowAudit } from "../auth/crossRoleAudit"
 import { fmtDateTime } from "../auth/manilaTime"
@@ -408,7 +409,7 @@ export function getScheduledLoadingLock(
   if (!order.scheduledWarehouseLoadingAt) return null
   const scheduledMs = Date.parse(order.scheduledWarehouseLoadingAt)
   if (!Number.isFinite(scheduledMs)) return "Waiting for Warehouse to set a valid loading time"
-  if (now < scheduledMs) return `Opens ${fmtDateTime(scheduledMs)} (Manila time)`
+  if (!qualityInspectionEnabled && now < scheduledMs) return `Opens ${fmtDateTime(scheduledMs)} (Manila time)`
 
   const readyBuilds = new Set(
     state.fabricationJobs
@@ -2131,11 +2132,12 @@ export function getPostEventPullOutReadiness(
     ? parseManilaDateTimeMs(`${rawEnd}T23:59:59`)
     : parseManilaDateTimeMs(rawEnd)
   const eventEndPassed = eventEndMs !== null && nowMs >= eventEndMs
+  const pullOutTimeAllowed = eventEndMs !== null && (qualityInspectionEnabled || eventEndPassed)
 
   let blockReason: string | null = null
   if (order.warehouseClosed) {
     blockReason = "Cannot confirm Post-Event Pull-Out after Warehouse event accountability is closed."
-  } else if (!venueArrivalRecorded && !eventEndPassed) {
+  } else if (!venueArrivalRecorded && !pullOutTimeAllowed) {
     blockReason =
       eventEndMs === null
         ? "Confirm Venue Arrival and ensure a valid scheduled event end time has passed before confirming Post-Event Pull-Out."
@@ -2144,7 +2146,7 @@ export function getPostEventPullOutReadiness(
     blockReason = "Confirm Venue Arrival before confirming Post-Event Pull-Out."
   } else if (eventEndMs === null) {
     blockReason = "Scheduled event end time must be set and passed before confirming Post-Event Pull-Out."
-  } else if (!eventEndPassed) {
+  } else if (!pullOutTimeAllowed) {
     blockReason = "Post-Event Pull-Out can only be confirmed after the scheduled event end time has passed."
   }
 
@@ -2152,7 +2154,7 @@ export function getPostEventPullOutReadiness(
     venueArrivalRecorded,
     eventEndMs,
     eventEndPassed,
-    canConfirmPullOut: !order.warehouseClosed && venueArrivalRecorded && eventEndPassed,
+    canConfirmPullOut: !order.warehouseClosed && venueArrivalRecorded && pullOutTimeAllowed,
     blockReason,
   }
 }

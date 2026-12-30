@@ -1,3 +1,4 @@
+import { qualityInspectionEnabled } from "./quality-inspection"
 import { MANILA_TIME_ZONE } from "../auth/manilaTime"
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
@@ -50,14 +51,16 @@ export function shiftManilaDateKey(dateKey: string, deltaDays: number): string {
 }
 
 export function computeProductionDeadlineDateKey(eventDateKey: string): string {
-  return shiftManilaDateKey(eventDateKey, -PRE_EVENT_PRODUCTION_DEADLINE_DAYS)
+  const deadline = shiftManilaDateKey(eventDateKey, -PRE_EVENT_PRODUCTION_DEADLINE_DAYS)
+  if (!qualityInspectionEnabled) return deadline
+  const today = getManilaNowParts().dateKey
+  return deadline < today && eventDateKey >= today ? today : deadline
 }
 
 /**
- * Returns true if the event start date/time has already passed or started
- * in Asia/Manila.
+ * Checks whether Event Manager may use the start time in Asia/Manila.
  */
-export function hasEventStartedInManila(
+export function isEventStartBlockedInManila(
   startDateTime: string,
   now = new Date(),
 ): boolean {
@@ -67,7 +70,7 @@ export function hasEventStartedInManila(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return false
   const nowParts = getManilaNowParts(now)
   if (startDate < nowParts.dateKey) return true
-  if (startDate > nowParts.dateKey) return false
+  if (startDate > nowParts.dateKey || qualityInspectionEnabled) return false
   const timeMatch = trimmed.match(/T(\d{2}):(\d{2})/)
   if (!timeMatch) return true
   const startMinutes = Number(timeMatch[1]) * 60 + Number(timeMatch[2])
@@ -147,7 +150,7 @@ export interface EventOperationalReadiness {
 
 /**
  * Single source of truth for event scheduling and Warehouse workload metrics.
- * Enforces the fixed 3-calendar-day Event Manager buffer (Asia/Manila) while
+ * Applies the Event Manager booking buffer (Asia/Manila) while
  * calculating Warehouse fabrication, shared-crew capacity, and vendor lead times.
  */
 export function computeEventSchedulingBuffer(
@@ -279,10 +282,11 @@ export function computeEventSchedulingBuffer(
     if (days !== null && days > vendorLeadDays) vendorLeadDays = days
   }
 
+  const bufferDays = qualityInspectionEnabled ? 0 : EVENT_SCHEDULING_BUFFER_DAYS
   return {
     todayKey,
-    minStartDateKey: shiftManilaDateKey(todayKey, EVENT_SCHEDULING_BUFFER_DAYS),
-    bufferDays: EVENT_SCHEDULING_BUFFER_DAYS,
+    minStartDateKey: shiftManilaDateKey(todayKey, bufferDays),
+    bufferDays,
     preEventDeadlineDays: PRE_EVENT_PRODUCTION_DEADLINE_DAYS,
     preparationDays,
     vendorLeadDays,
@@ -322,11 +326,11 @@ export function assessEventOperationalReadiness(
       const approvedDateKey = getManilaNowParts(approvedDt).dateKey
       if (
         eventDateKey <
-        shiftManilaDateKey(approvedDateKey, EVENT_SCHEDULING_BUFFER_DAYS)
+        shiftManilaDateKey(approvedDateKey, metrics.bufferDays)
       ) {
         warnings.push({
           kind: "late-approval",
-          message: `Late client approval (${approvedDateKey}): approved within the ${EVENT_SCHEDULING_BUFFER_DAYS}-day scheduling buffer for ${eventDateKey}.`,
+          message: `Late client approval (${approvedDateKey}): approved within the ${metrics.bufferDays}-day scheduling buffer for ${eventDateKey}.`,
         })
       }
     }
