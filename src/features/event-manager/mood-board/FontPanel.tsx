@@ -337,7 +337,7 @@ export function FontPanel({
               <Search
                 size={15}
                 aria-hidden
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
               />
               <input
                 type="search"
@@ -352,7 +352,7 @@ export function FontPanel({
                   type="button"
                   aria-label="Clear font search"
                   onClick={() => setQuery("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  className="absolute right-2 top-1/2 z-10 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
                 >
                   <X size={13} aria-hidden />
                 </button>

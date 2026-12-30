@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { ArrowLeft, Check, Pipette, Plus, Search, X } from "lucide-react"
+import ColourPicker from "../../../components/ui/ColourPicker"
 import {
   hexRGB,
   parseGradient,
@@ -312,7 +313,7 @@ export function TextColorPanel({
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel text-foreground">
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
+      <div className="flex shrink-0 items-center justify-between px-4 py-3">
         <h2 className="text-sm font-semibold tracking-tight text-foreground">
           Text color
         </h2>
@@ -328,12 +329,12 @@ export function TextColorPanel({
       </div>
 
       {/* Search */}
-      <div className="shrink-0 border-b border-line p-3">
+      <div className="shrink-0 p-3">
         <div className="relative">
           <Search
             size={15}
             aria-hidden
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
           />
           <input
             type="search"
@@ -348,7 +349,7 @@ export function TextColorPanel({
               type="button"
               aria-label="Clear color search"
               onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="absolute right-2 top-1/2 z-10 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
             >
               <X size={13} aria-hidden />
             </button>
@@ -419,26 +420,22 @@ export function TextColorPanel({
             </div>
           </div>
 
-          {customOpen && (
+          {customOpen && !readOnly && selectedTextPin && (
             <div className="mt-2.5 rounded-lg border border-line bg-field/70 p-2.5">
               <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  aria-label="Choose custom color"
-                  disabled={readOnly || !selectedTextPin}
+                <ColourPicker
+                  label="Choose custom color"
                   value={activeSolidHex}
-                  onChange={(e) => {
-                    const next = e.target.value.toLowerCase()
+                  onChange={(next) => {
                     setHexInput(next)
                     setHexError(null)
                     applyColor(next)
                   }}
-                  className="h-8 w-8 shrink-0 cursor-pointer rounded border border-line bg-transparent p-0"
+                  className="shrink-0 border border-line bg-panel"
                 />
                 <input
                   type="text"
                   aria-label="Custom HEX color"
-                  disabled={readOnly || !selectedTextPin}
                   value={hexInput}
                   placeholder="#292524"
                   onChange={(e) => handleHexChange(e.target.value)}

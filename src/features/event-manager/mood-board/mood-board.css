@@ -1800,13 +1800,17 @@
   border-radius: 0 8px 8px 0;
 }
 
+.mb-page-add-dropdown>span {
+  display: none;
+}
+
 .mb-page-add-dropdown::after {
   content: "";
   width: 6px;
   height: 6px;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg);
+  transform: translateY(-1px) rotate(45deg);
 }
 
 /* Canva-style bottom bar */

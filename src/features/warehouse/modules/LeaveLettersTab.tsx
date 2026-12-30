@@ -210,7 +210,7 @@ export default function LeaveLettersTab({
           <div className="relative min-w-[200px] flex-1">
             <Search
               size={14}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+              className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               value={search}

@@ -420,6 +420,30 @@ export function CanvasSidebarPanels({
                     type="button"
                     className="mb-tile cursor-pointer"
                     disabled={readOnly}
+                    draggable={!readOnly}
+                    onDragStart={(e) => {
+                      if (readOnly) return
+                      e.dataTransfer.setData(
+                        "application/x-em-inspiration",
+                        JSON.stringify({
+                          title: item.title,
+                          image: item.imageUrl,
+                          source: item.attributionUrl ?? item.sourceLabel,
+                          width: item.width ?? 220,
+                          height: item.height ?? 165,
+                        }),
+                      )
+                      e.dataTransfer.effectAllowed = "copy"
+                      const img = e.currentTarget.querySelector("img")
+                      if (img && img.complete && img.naturalWidth > 0) {
+                        const rect = img.getBoundingClientRect()
+                        e.dataTransfer.setDragImage(
+                          img,
+                          Math.round(rect.width / 2),
+                          Math.round(rect.height / 2),
+                        )
+                      }
+                    }}
                     aria-label={`Pin ${item.title} to page ${page + 1}`}
                     onClick={() =>
                       add({

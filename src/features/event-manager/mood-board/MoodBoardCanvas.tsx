@@ -1,5 +1,6 @@
 import { useNotify } from '../../../components/ui/Notifications'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { flushSync } from "react-dom"
 import { Menu } from "@base-ui/react/menu"
 import {
   Check,
@@ -27,8 +28,10 @@ import {
 
 import { Badge, Button, IconButton, cx } from "../../../components/ui/ui"
 import { ghostBtn } from "../../../components/admin/AdminKit"
-import Board, { PAGE_H, pinHeight } from "./Board"
+import Board, { PAGE_H, pinHeight, pinWidthPct } from "./Board"
 import BoardSlideshow from "./BoardSlideshow"
+import { ImageCropControls } from "./ImageCropEditor"
+import { cropOffset, cropRatioInPercent, fitCropRatio, FULL_CROP, getCropImageBox, type CropRatio, type PinCrop } from "./image-crop"
 import OverlayLayer, {
   useCloseOnOverlay,
   useOverlayContainer,
@@ -117,6 +120,13 @@ export default function MoodBoardCanvas({
   const [draftPin, setDraftPin] = useState<DraftNoteAnchor | null>(null)
   const [notesPanelOpen, setNotesPanelOpen] = useState(false)
   const [notesScope, setNotesScope] = useState<NotesFilterScope>("current")
+  const [cropSession, setCropSession] = useState<{
+    pinId: string
+    draft: PinCrop
+    ratio: CropRatio
+    imageAspect?: number
+    center?: { x: number; y: number }
+  } | null>(null)
   const notes = useBoardNotes(effectiveBoardId)
 
   useEffect(() => {
@@ -327,11 +337,77 @@ export default function MoodBoardCanvas({
     if (!latest.current.readOnly) latest.current.update(patch)
   }
   const setPins = (pins: Pin[]) => commit({ pins })
+  const cropPin = isEditing && cropSession
+    ? brief.pins.find((p) => p.id === cropSession.pinId && p.image && !p.locked && !p.hidden)
+    : undefined
+  const sourceBox = cropPin && getCropImageBox(cropPin, pinWidthPct(cropPin) * 8, pinHeight(cropPin), PAGE_H, cropSession?.imageAspect)
+  const cropBox = sourceBox && (cropSession?.center
+    ? { ...sourceBox, centerX: cropSession.center.x, centerY: cropSession.center.y }
+    : sourceBox)
+  const cropAspect = cropBox ? cropBox.width / cropBox.height : 1
+  const cropRatio = cropSession && cropRatioInPercent(cropSession.ratio, cropAspect, cropSession.imageAspect ?? cropAspect)
+  const setCropDraft = (draft: PinCrop) => setCropSession((session) => session && { ...session, draft })
+  const chooseCropRatio = (ratio: CropRatio) => {
+    setCropSession((session) => {
+      if (!session) return session
+      const constraint = cropRatioInPercent(ratio, cropAspect, session.imageAspect ?? cropAspect)
+      return {
+        ...session, ratio,
+        draft: constraint ? fitCropRatio({ ...FULL_CROP, angle: session.draft.angle }, constraint) : session.draft,
+      }
+    })
+  }
+  const finishCrop = () => {
+    if (!cropPin || !cropBox || !cropSession) return
+    const draft = cropSession.draft
+    const previous = cropPin.crop ?? FULL_CROP
+    if (cropSession.center || draft.x !== previous.x || draft.y !== previous.y || draft.width !== previous.width ||
+        draft.height !== previous.height || (draft.angle ?? 0) !== (previous.angle ?? 0)) {
+      const [dx, dy] = cropOffset(cropPin, draft, cropBox.width, cropBox.height)
+      const width = cropBox.width * draft.width / 100
+      const height = cropBox.height * draft.height / 100
+      const isFull = draft.width === 100 && draft.height === 100 && !draft.angle
+      setPins(brief.pins.map((p) => p.id === cropPin.id ? {
+        ...p,
+        width, height,
+        x: (cropBox.centerX + dx - width / 2) / 8,
+        y: (cropBox.centerY + dy - height / 2) * 100 / PAGE_H,
+        crop: isFull ? undefined : draft,
+      } : p))
+    }
+    setCropSession(null)
+  }
+  const cropFinishingControl = (target: EventTarget) => {
+    if (!cropPin || !(target instanceof Element)) return null
+    const control = target.closest<HTMLButtonElement | HTMLInputElement>(
+      'button:not(:disabled), input[type="range"]:not(:disabled)',
+    )
+    return control?.title === "Crop image" ? null : control
+  }
+
+  useEffect(() => {
+    if (!cropPin) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return
+      e.preventDefault()
+      e.stopPropagation()
+      setCropSession(null)
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [cropPin])
   const select = (id: string | null) => {
     setSelectedIds(id ? [id] : [])
     onSelect(id)
     const target = id ? brief.pins.find((p) => p.id === id) : undefined
     if (target) setPage(target.page ?? 0)
+  }
+  const startCrop = (image: Pin) => {
+    if (!isEditing || cropPin || !image.image || image.locked || image.hidden) return
+    select(image.id)
+    setTool("select")
+    setPageGrid(false)
+    setCropSession({ pinId: image.id, draft: image.crop ?? FULL_CROP, ratio: "free" })
   }
   const selectIds = (ids: string[]) => {
     setSelectedIds(ids)
@@ -442,14 +518,41 @@ export default function MoodBoardCanvas({
     }[where]
     patchPin(next)
   }
-  const fillFrame = (frameId: string, item: { key?: string; files?: File[] }) => {
+  const fillFrame = (
+    frameId: string,
+    item: {
+      key?: string
+      files?: File[]
+      image?: string
+      title?: string
+      source?: string
+    },
+  ) => {
     if (!isEditing) return
     if (item.files) return void upload(item.files, undefined, undefined, page, frameId)
+    if (item.image) {
+      setPins(
+        brief.pins.map((p) =>
+          p.id === frameId
+            ? {
+                ...p,
+                kind: "image",
+                image: item.image,
+                title: item.title || p.title,
+                source: item.source ?? "",
+                crop: undefined,
+              }
+            : p,
+        ),
+      )
+      onSelect(frameId)
+      return
+    }
     const ref = shelf.find((s) => s.key === item.key)
     if (!ref) return
     setPins(
       brief.pins.map((p) =>
-        p.id === frameId ? { ...p, kind: "image", image: ref.image, title: ref.title, source: "" } : p,
+        p.id === frameId ? { ...p, kind: "image", image: ref.image, title: ref.title, source: "", crop: undefined } : p,
       ),
     )
     onSelect(frameId)
@@ -520,11 +623,12 @@ export default function MoodBoardCanvas({
   }
 
   const handleBoardPaste = (e: ClipboardEvent | React.ClipboardEvent) => {
+    if (e.defaultPrevented) return
     const target = e.target as HTMLElement | null
     if (target?.closest("input,textarea,select,[contenteditable=true]")) {
       return
     }
-    if (!isEditing) {
+    if (!isEditing || cropPin) {
       e.preventDefault()
       return
     }
@@ -919,6 +1023,7 @@ export default function MoodBoardCanvas({
     if (next === "editing" && !permissions.canEdit) return
     if (next === "notes" && !permissions.canReadNotes) return
     if (next !== "editing") {
+      setCropSession(null)
       onSelect(null)
       if (tool === "draw") setTool("select")
       setTab(null)
@@ -978,11 +1083,11 @@ export default function MoodBoardCanvas({
         type="button"
         aria-label={`Board mode: ${activeModeOption.label}`}
         data-board-mode-trigger
-        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border-0 bg-panel px-2.5 text-[13px] font-semibold text-white shadow-none transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#737373]"
+        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border-0 bg-panel px-2.5 text-[13px] font-semibold text-foreground shadow-none transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#737373] disabled:pointer-events-none disabled:opacity-40"
       >
-        <ActiveModeIcon size={14} className="shrink-0 text-white" aria-hidden />
+        <ActiveModeIcon size={14} className="shrink-0" aria-hidden />
         <span>{activeModeOption.label}</span>
-        <ChevronDown size={14} className="shrink-0 text-white" aria-hidden />
+        <ChevronDown size={14} className="shrink-0" aria-hidden />
       </Menu.Trigger>
       <Menu.Portal container={menuPortalContainer}>
         <Menu.Positioner
@@ -1048,7 +1153,7 @@ export default function MoodBoardCanvas({
       aria-label={full ? "Full-screen mood board editor" : "Mood board editor"}
       tabIndex={-1}
       onPaste={(e) => {
-        if (!isEditing) {
+        if (!isEditing || cropPin) {
           e.preventDefault()
           return
         }
@@ -1056,6 +1161,7 @@ export default function MoodBoardCanvas({
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
+          if (cropPin) { e.preventDefault(); e.stopPropagation(); setCropSession(null); return }
           if (modeMenuOpen) { e.preventDefault(); e.stopPropagation(); setModeMenuOpen(false); return }
           if (exportOpen) { e.preventDefault(); e.stopPropagation(); setExportOpen(false); return }
           if (draftPin) { e.preventDefault(); e.stopPropagation(); setDraftPin(null); return }
@@ -1078,7 +1184,7 @@ export default function MoodBoardCanvas({
           fit()
           return
         }
-        if (!isEditing) return
+        if (!isEditing || cropPin) return
         const k = e.key.toLowerCase()
         if (mod && k === "z") {
           e.preventDefault()
@@ -1109,12 +1215,32 @@ export default function MoodBoardCanvas({
         className="mb-context"
         role="toolbar"
         aria-label="Edit selection"
+        onPointerDownCapture={(event) => {
+          if (event.button === 0 && cropFinishingControl(event.target)) flushSync(finishCrop)
+        }}
+        onKeyDownCapture={(event) => {
+          const control = cropFinishingControl(event.target)
+          if (!control) return
+          const activation = event.key === "Enter" || event.key === " "
+          const adjustRange = control instanceof HTMLInputElement &&
+            /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(event.key)
+          if (activation || adjustRange) flushSync(finishCrop)
+        }}
+        onClickCapture={(event) => {
+          const control = cropFinishingControl(event.target)
+          if (!(control instanceof HTMLButtonElement)) return
+          event.preventDefault()
+          event.stopPropagation()
+          // Re-dispatch activation after the button receives the newly cropped pin.
+          flushSync(finishCrop)
+          control.click()
+        }}
       >
         <div className="mb-context-tools">
           {isEditing && (
             <>
               {iconButton(Undo2, "Undo (Ctrl/⌘ Z)", () => travel("past"), {
-                disabled: !history.current.past.length,
+                disabled: !history.current.past.length && !cropPin,
               })}
               {iconButton(
                 Redo2,
@@ -1127,6 +1253,7 @@ export default function MoodBoardCanvas({
               <CanvasContextToolbar
                 pin={pin}
                 readOnly={!isEditing}
+                cropping={Boolean(cropPin)}
                 tool={tool}
                 setTool={setTool}
                 patchPin={patchPin}
@@ -1151,6 +1278,7 @@ export default function MoodBoardCanvas({
                 onToggleTextColorPanel={() =>
                   setTab((t) => (t === "textColor" ? null : "textColor"))
                 }
+                onCrop={pin?.image && !pin.locked && !pin.hidden ? () => startCrop(pin) : undefined}
               />
             </>
           )}
@@ -1261,7 +1389,7 @@ export default function MoodBoardCanvas({
 
       <div
         className="mb-body"
-        data-panel={isEditing && tab ? "open" : "closed"}
+        data-panel={isEditing && (tab || cropPin) ? "open" : "closed"}
       >
         {isEditing && (
           <nav className="mb-rail" aria-label="Editor panels">
@@ -1270,7 +1398,10 @@ export default function MoodBoardCanvas({
                 key={id}
                 type="button"
                 aria-pressed={tab === id}
-                onClick={() => setTab(tab === id ? null : id)}
+                onClick={() => {
+                  if (cropPin) finishCrop()
+                  setTab(!cropPin && tab === id ? null : id)
+                }}
               >
                 <span className="mb-rail-icon">
                   <Icon size={20} strokeWidth={1.6} aria-hidden />
@@ -1280,7 +1411,19 @@ export default function MoodBoardCanvas({
             ))}
           </nav>
         )}
-        {isEditing && tab && (
+        {cropPin && cropSession && (
+          <aside className="mb-panel" aria-label="Image crop controls">
+            <ImageCropControls
+              draft={cropSession.draft}
+              ratio={cropSession.ratio}
+              onRatio={chooseCropRatio}
+              onChange={setCropDraft}
+              onCancel={() => setCropSession(null)}
+              onDone={finishCrop}
+            />
+          </aside>
+        )}
+        {isEditing && tab && !cropPin && (
           <aside
             className="mb-panel"
             aria-label={
@@ -1496,6 +1639,24 @@ export default function MoodBoardCanvas({
             onPointerDown={(e) => {
               if (e.button !== 0) return
               const target = e.target as HTMLElement
+              if (cropPin) {
+                if (target.closest("[aria-label='On-canvas crop']")) return
+                const hitPinId = target.closest<HTMLElement>("[data-pin-id]")?.dataset.pinId
+                if (hitPinId) {
+                  finishCrop()
+                  select(hitPinId)
+                  return
+                }
+                if (
+                  target.closest(
+                    ".mb-page-head, .mb-add-page, button, input, textarea, select, a, [contenteditable='true']",
+                  )
+                ) {
+                  return
+                }
+                finishCrop()
+                return
+              }
               if (isEditing && tool === "select") {
                 if (
                   target.closest(
@@ -1635,7 +1796,20 @@ export default function MoodBoardCanvas({
                         page={i}
                         theme={brief.theme}
                         background={p.background}
-                        editable={isEditing && tool !== "pan"}
+                        editable={isEditing && tool !== "pan" && !cropPin}
+                        onCropImage={startCrop}
+                        cropEditor={cropPin && cropSession && cropBox && (cropPin.page ?? 0) === i ? {
+                          pin: cropPin,
+                          box: cropBox,
+                          draft: cropSession.draft,
+                          ratio: cropRatio,
+                          onChange: setCropDraft,
+                          onPan: (draft, x, y) => setCropSession((session) => session && {
+                            ...session, draft, center: { x, y },
+                          }),
+                          onImageSize: (imageAspect) => setCropSession((session) =>
+                            session && session.imageAspect !== imageAspect ? { ...session, imageAspect } : session),
+                        } : undefined}
                         selected={selected}
                         onSelect={select}
                         selectedIds={activeSelectedIds}
@@ -1652,6 +1826,21 @@ export default function MoodBoardCanvas({
                           if (active) history.current.recorded = false
                         }}
                         onDropItem={(key, x, y) => onDropItem(key, x, y, i)}
+                        onDropInspiration={(item, x, y) => {
+                          const width = item.width ?? 220
+                          const height = item.height ?? 165
+                          add({
+                            title: item.title,
+                            kind: "image",
+                            image: item.image,
+                            source: item.source,
+                            width,
+                            height,
+                            page: i,
+                            x: Math.round(clamp(x - width / 16, 0, 97)),
+                            y: Math.round(clamp(y - (height / PAGE_H) * 50, 0, 95)),
+                          })
+                        }}
                         onFillFrame={fillFrame}
                         onFiles={(files, x, y) => void upload(files, x, y, i)}
                         onDraw={(points) => {

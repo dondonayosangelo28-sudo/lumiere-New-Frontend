@@ -6,6 +6,7 @@ import {
   Bold,
   ChevronDown,
   Copy,
+  Crop,
   Droplet,
   FlipHorizontal2,
   FlipVertical2,
@@ -49,6 +50,8 @@ export function CanvasContextToolbar({
   onToggleFontPanel,
   textColorPanelOpen,
   onToggleTextColorPanel,
+  onCrop,
+  cropping = false,
 }: {
   pin: Pin | undefined
   readOnly: boolean
@@ -72,7 +75,10 @@ export function CanvasContextToolbar({
   onToggleFontPanel?: () => void
   textColorPanelOpen?: boolean
   onToggleTextColorPanel?: () => void
+  onCrop?: () => void
+  cropping?: boolean
 }) {
+  const controlsDisabled = readOnly
   const currentFontSize = pin?.fontSize ?? 22
   const [sizeInput, setSizeInput] = useState(String(currentFontSize))
 
@@ -105,7 +111,11 @@ export function CanvasContextToolbar({
     text ? (
       <button
         type="button"
-        className={cx(ghostBtn, active && "bg-fg/[0.18]")}
+        className={cx(
+          ghostBtn,
+          "disabled:opacity-40",
+          active && "bg-fg/[0.18]",
+        )}
         title={label}
         disabled={disabled}
         aria-pressed={active || undefined}
@@ -382,22 +392,33 @@ export function CanvasContextToolbar({
           )}
         {pin.image && (
           <>
+            {onCrop &&
+              iconButton(Crop, "Crop image", onCrop, {
+                text: "Crop",
+                active: cropping,
+              })}
             {iconButton(
               FlipHorizontal2,
               "Flip horizontal",
               () => patchPin({ flipX: !pin.flipX }),
-              { active: pin.flipX },
+              { active: pin.flipX, disabled: controlsDisabled },
             )}
             {iconButton(
               FlipVertical2,
               "Flip vertical",
               () => patchPin({ flipY: !pin.flipY }),
-              { active: pin.flipY },
+              { active: pin.flipY, disabled: controlsDisabled },
             )}
           </>
         )}
         {divider}
-        <label className="mb-opacity" title="Transparency">
+        <label
+          className={cx(
+            "mb-opacity",
+            controlsDisabled && "pointer-events-none opacity-40",
+          )}
+          title="Transparency"
+        >
           <Droplet size={15} strokeWidth={1.75} aria-hidden />
           <input
             type="range"
@@ -405,6 +426,7 @@ export function CanvasContextToolbar({
             max={100}
             step={5}
             aria-label="Transparency"
+            disabled={controlsDisabled}
             value={Math.round((pin.opacity ?? 1) * 100)}
             onChange={(e) =>
               patchPin({ opacity: Number(e.target.value) / 100 })
@@ -413,12 +435,19 @@ export function CanvasContextToolbar({
         </label>
         {iconButton(SlidersHorizontal, "Edit, align and effects", () => setTab("layers"), {
           text: "Edit",
-          active: tab === "layers",
+          active: !cropping && tab === "layers",
+          disabled: controlsDisabled,
         })}
         {divider}
-        {iconButton(Lock, "Lock", () => patchPin({ locked: true }))}
-        {iconButton(Copy, "Duplicate", () => duplicate(pin))}
-        {iconButton(Trash2, "Delete", remove)}
+        {iconButton(Lock, "Lock", () => patchPin({ locked: true }), {
+          disabled: controlsDisabled,
+        })}
+        {iconButton(Copy, "Duplicate", () => duplicate(pin), {
+          disabled: controlsDisabled,
+        })}
+        {iconButton(Trash2, "Delete", remove, {
+          disabled: controlsDisabled,
+        })}
       </>
     )
   ) : null

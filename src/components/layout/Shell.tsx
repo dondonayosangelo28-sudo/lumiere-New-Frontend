@@ -537,6 +537,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
 
   const toggle = (m: typeof menu) => setMenu((cur) => (cur === m ? null : m))
   const chip = 'border border-edge bg-chip text-foreground transition-colors duration-150 not-dark:hover:bg-[#eef2f6] dark:hover:brightness-110'
+  const topbarChip = 'border border-transparent bg-field text-foreground transition-colors hover:bg-fg/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:border-white/5 dark:bg-chip dark:hover:bg-elev'
   const pop = 'absolute right-0 top-[calc(100%+8px)] z-[100] max-h-[calc(100dvh-88px)] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-card text-foreground shadow-xl animate-pop [&_button]:outline-none [&_button:focus-visible]:bg-fg/10 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-fg/30 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60'
   const menuKeys = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
@@ -767,47 +768,42 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
         </>
       )}
       <div
-        className={cx('sticky top-0 z-40', isGroundCrew && 'hidden lg:block')}
+        className={cx(
+          'sticky top-0 z-40 bg-bg pr-[calc(15px+env(safe-area-inset-right))] lg:pr-[calc(20px+env(safe-area-inset-right))]',
+          isGroundCrew && 'hidden lg:block',
+        )}
         style={{
           paddingTop: 'calc(10px + env(safe-area-inset-top))',
           paddingLeft: 'calc(15px + env(safe-area-inset-left))',
-          paddingRight: 'calc(15px + env(safe-area-inset-right))',
         }}
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 bg-bg"
-          style={{ height: 'calc(10px + env(safe-area-inset-top))' }}
-        />
-        <header ref={ref} className="app-topbar relative z-10 flex h-14 lg:h-16 items-center rounded-[14px] border border-edge not-dark:bg-chrome/95 backdrop-blur-xl">
-          <div className="pointer-events-none absolute inset-0 rounded-[14px] dark:hidden" style={{ backgroundImage: 'radial-gradient(2800px 900px at 0% 0%, rgba(205,205,205,0.04) 0%, rgba(205,205,205,0) 30%, rgba(0,0,0,0) 70%)' }} />
-          <div className="relative flex w-full items-center">
-            <div className="relative flex w-60 items-center px-3">
-              <button onClick={onMenu} aria-label="Toggle sidebar" className={cx('mr-2 grid size-8 place-items-center rounded-full text-muted-foreground', chip)}>
+        <header ref={ref} className="app-topbar relative flex h-14 items-center rounded-2xl border border-transparent bg-panel lg:h-16">
+          <div className="flex w-full items-center justify-between gap-3 px-3 lg:pr-6">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button onClick={onMenu} aria-label="Toggle sidebar" className={cx('grid size-8 shrink-0 place-items-center rounded-full [&>svg]:text-muted-foreground', topbarChip)}>
                 <Menu size={16} />
               </button>
               <Logo />
             </div>
-            <div className="flex-1" />
-            <div className="relative flex items-center gap-4 pr-6">
-              <button onClick={() => setPalette(true)} className={cx('search-control hidden h-8 w-52 items-center justify-between rounded-full px-3 text-[14px] text-muted-foreground md:flex', chip)}>
-                <span className="flex items-center gap-2"><Search size={16} /> Search...</span>
-                <kbd className="rounded-md border border-edge bg-nav px-1.5 py-0.5 font-mono text-[10px] leading-[14px]">Ctrl+K</kbd>
+            <div className="flex shrink-0 items-center gap-3 sm:gap-4">
+              <button onClick={() => setPalette(true)} className={cx('hidden h-8 w-52 items-center justify-between rounded-full px-3 text-[14px] md:flex', topbarChip)}>
+                <span className="flex items-center gap-2 text-muted-foreground"><Search size={16} aria-hidden /> Search...</span>
+                <kbd className="rounded-md border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] leading-[14px] text-muted-foreground">Ctrl+K</kbd>
               </button>
-              <div className="flex items-center gap-3">
-                <button onClick={() => setDark(!dark)} aria-label="Toggle theme" className={cx('grid size-8 place-items-center rounded-full', chip)}>
+              <div className="flex items-center gap-2 sm:gap-3">
+                <button onClick={() => setDark(!dark)} aria-label="Toggle theme" className={cx('grid size-8 place-items-center rounded-full', topbarChip)}>
                   {dark ? <Sun size={16} /> : <Moon size={16} />}
                 </button>
                 <div className="relative">
-                  <button onClick={() => toggle('bell')} aria-label="Notifications" aria-expanded={menu === 'bell'} className={cx('relative grid size-8 place-items-center rounded-full', chip)}>
+                  <button onClick={() => toggle('bell')} aria-label="Notifications" aria-expanded={menu === 'bell'} className={cx('relative grid size-8 place-items-center rounded-full', topbarChip)}>
                     <Bell size={16} />
                     {unread > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-[#f87171] text-[12px] leading-4 text-white">{unread}</span>}
                   </button>
                   {bellPopover}
                 </div>
                 <div className="relative">
-                  <button onClick={() => toggle('user')} aria-expanded={menu === 'user'} aria-haspopup="menu" className={cx('flex h-8 items-center gap-2 rounded-full pl-1 pr-2', chip)}>
-                    <span className="grid size-6 place-items-center rounded-full border-2 border-edge bg-[#3c3d41] text-[10px] text-white" aria-hidden>{ini}</span>
+                  <button onClick={() => toggle('user')} aria-expanded={menu === 'user'} aria-haspopup="menu" className={cx('flex h-8 items-center gap-2 rounded-full pl-1 pr-2', topbarChip)}>
+                    <span className="grid size-6 place-items-center rounded-full border border-line bg-panel text-[10px] font-medium text-foreground dark:border-white/10 dark:bg-[#3c3d41]" aria-hidden>{ini}</span>
                     <span className="hidden max-w-[160px] truncate text-[14px] font-semibold sm:inline">{accountMenuLabel}</span>
                     <span className="sr-only">Account menu for {name}</span>
                     <ChevronDown size={16} className={cx('text-muted-foreground transition-transform duration-200', menu === 'user' && 'rotate-180')} />
@@ -853,7 +849,6 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
             </div>
           </div>
         </header>
-        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-full z-0 h-3 bg-linear-to-b from-bg via-bg/80 to-transparent" />
       </div>
       <CommandPalette role={account.role} open={palette} onClose={() => setPalette(false)} go={go} />
     </>

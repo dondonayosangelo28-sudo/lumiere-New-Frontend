@@ -123,7 +123,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 export function Input({ icon: Icon, className, ...rest }: InputHTMLAttributes<HTMLInputElement> & { icon?: LucideIcon }) {
   return (
     <div className="relative">
-      {Icon && <Icon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />}
+      {Icon && <Icon size={16} className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted-foreground" />}
       <input
         {...rest}
         className={cx(

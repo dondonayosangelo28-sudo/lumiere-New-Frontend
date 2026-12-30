@@ -405,7 +405,7 @@ export default function ProductionWorkspaceModule({
                     <Search
                       size={14}
                       aria-hidden
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       value={query}

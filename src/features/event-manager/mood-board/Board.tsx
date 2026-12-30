@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react"
+import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent } from "react"
 import { ImageIcon, Lock, RotateCw } from "lucide-react"
 import { safeImage, type Pin } from "../model"
 import { themeByName } from "../shared"
@@ -6,9 +6,11 @@ import { parseGradient, safePaint } from "../../../components/ui/colourValues"
 import { cx } from "../../../components/ui/ui"
 import { ensureBoardFontsLoaded, resolvePinFontWeight } from "./board-fonts"
 import { applyPartialEraser, type Pt } from "./eraser-utils"
+import ImageCropEditor from "./ImageCropEditor"
+import { cropImageTransform } from "./image-crop"
 
 const clamp = (n: number, a: number, b: number) => Math.min(b, Math.max(a, n))
-export const pinWidthPct = (p: Pin) => clamp(p.width / 8, 3, 100)
+export const pinWidthPct = (p: Pin) => clamp(p.width / 8, p.crop ? 0.01 : 3, 100)
 export const pinHeight = (p: Pin) =>
   p.height ?? (p.image ? p.width * 0.75 + 32 : 100)
 const isText = (p: Pin) =>
@@ -25,9 +27,29 @@ export type BoardProps = {
   onSelectIds?: (ids: string[]) => void
   onChange?: (pins: Pin[]) => void
   onDropItem?: (key: string, x: number, y: number) => void
+  onDropInspiration?: (
+    item: {
+      title: string
+      image: string
+      source?: string
+      width?: number
+      height?: number
+    },
+    x: number,
+    y: number,
+  ) => void
   onFiles?: (files: File[], x: number, y: number) => void
   /** Called when a shelf item or image file is dropped onto a photo frame. */
-  onFillFrame?: (frameId: string, item: { key?: string; files?: File[] }) => void
+  onFillFrame?: (
+    frameId: string,
+    item: {
+      key?: string
+      files?: File[]
+      image?: string
+      title?: string
+      source?: string
+    },
+  ) => void
   onDraw?: (points: number[]) => void
   draw?: boolean
   drawColor?: string
@@ -39,6 +61,8 @@ export type BoardProps = {
   className?: string
   pages?: { title: string; background: string }[]
   onGesture?: (active: boolean) => void
+  onCropImage?: (pin: Pin) => void
+  cropEditor?: Omit<ComponentProps<typeof ImageCropEditor>, "filter" | "pageHeight">
 }
 
 type Gesture = {
@@ -100,6 +124,7 @@ export default function Board({
   onSelectIds,
   onChange,
   onDropItem,
+  onDropInspiration,
   onFiles,
   onFillFrame,
   onDraw,
@@ -113,6 +138,8 @@ export default function Board({
   label,
   className,
   onGesture,
+  onCropImage,
+  cropEditor,
 }: BoardProps) {
   const ref = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
@@ -256,7 +283,7 @@ export default function Board({
       const h0 = pinHeight(p)
       const width = clamp(p.width + d.hx * dx, 24, 800)
       const height =
-        p.image || e.shiftKey || p.kind === "circle"
+        p.image || e.shiftKey
           ? clamp((h0 * width) / p.width, 12, PAGE_H)
           : clamp(h0 + d.hy * dy, 12, PAGE_H)
       patch(d.id, {
@@ -512,6 +539,7 @@ export default function Board({
         if (
           editable &&
           (e.dataTransfer.types.includes("application/x-em-ref") ||
+            e.dataTransfer.types.includes("application/x-em-inspiration") ||
             e.dataTransfer.types.includes("Files"))
         ) {
           e.preventDefault()
@@ -523,6 +551,24 @@ export default function Board({
         e.preventDefault()
         const [x, y] = point(e)
         const item = e.dataTransfer.getData("application/x-em-ref")
+        const inspirationRaw = e.dataTransfer.getData("application/x-em-inspiration")
+        let inspiration: {
+          title: string
+          image: string
+          source?: string
+          width?: number
+          height?: number
+        } | null = null
+        if (inspirationRaw) {
+          try {
+            const parsed = JSON.parse(inspirationRaw)
+            if (parsed && typeof parsed.image === "string") {
+              inspiration = parsed
+            }
+          } catch {
+            inspiration = null
+          }
+        }
         const px = x / 8,
           py = (y / PAGE_H) * 100
         const frame = [...visible]
@@ -536,9 +582,17 @@ export default function Board({
               py >= f.y &&
               py <= f.y + (pinHeight(f) / PAGE_H) * 100,
           )
-        if (frame && onFillFrame && (item || e.dataTransfer.files.length))
-          onFillFrame(frame.id, item ? { key: item } : { files: Array.from(e.dataTransfer.files) })
+        if (frame && onFillFrame && (item || inspiration || e.dataTransfer.files.length))
+          onFillFrame(
+            frame.id,
+            item
+              ? { key: item }
+              : inspiration
+                ? { image: inspiration.image, title: inspiration.title, source: inspiration.source }
+                : { files: Array.from(e.dataTransfer.files) },
+          )
         else if (item) onDropItem?.(item, px, py)
+        else if (inspiration) onDropInspiration?.(inspiration, px, py)
         else if (e.dataTransfer.files.length)
           onFiles?.(Array.from(e.dataTransfer.files), x / 8, (y / PAGE_H) * 100)
       }}
@@ -549,6 +603,7 @@ export default function Board({
         </p>
       )}
       {visible.map((p) => {
+        if (p.id === cropEditor?.pin.id) return null
         const active = editable && selectedSet.has(p.id)
         const kind = p.kind ?? (p.image ? "image" : "sticky")
         const h = pinHeight(p)
@@ -591,7 +646,9 @@ export default function Board({
             onPointerUp={end}
             onLostPointerCapture={end}
             onDoubleClick={() => {
-              if (editable && !draw && !erase && isText(p) && !p.locked) setEditing(p.id)
+              if (!editable || draw || erase || p.locked) return
+              if (isText(p)) setEditing(p.id)
+              else if (p.image && safeImage(p.image)) onCropImage?.(p)
             }}
             onKeyDown={(e) => key(e, p)}
             className={cx(
@@ -620,18 +677,38 @@ export default function Board({
             >
               {kind === "image" || (kind === "frame" && p.image && safeImage(p.image)) ? (
                 <div
-                  className="h-full w-full overflow-hidden"
+                  className="relative h-full w-full overflow-hidden"
                   style={{ borderRadius: radius, border, boxSizing: "border-box" }}
                 >
                   {p.image && safeImage(p.image) ? (
-                    <img
-                      src={p.image}
-                      alt={p.title}
-                      draggable={false}
-                      referrerPolicy="no-referrer"
-                      className={cx("h-full w-full", kind === "frame" ? "object-cover" : "object-contain")}
-                      style={{ filter: imageFilter(p.adjust) }}
-                    />
+                    p.crop ? (
+                      <img
+                        src={p.image}
+                        alt={p.title}
+                        draggable={false}
+                        referrerPolicy="no-referrer"
+                        className="pointer-events-none absolute block max-h-none max-w-none select-none object-fill"
+                        style={{
+                          width: `${10000 / Math.max(0.01, p.crop.width)}%`,
+                          height: `${10000 / Math.max(0.01, p.crop.height)}%`,
+                          left: `${-p.crop.x / Math.max(0.01, p.crop.width) * 100}%`,
+                          top: `${-p.crop.y / Math.max(0.01, p.crop.height) * 100}%`,
+                          filter: imageFilter(p.adjust),
+                          transform: p.crop.angle
+                            ? cropImageTransform(p.crop.angle, pinWidthPct(p) * 8 * p.crop.height / (h * p.crop.width))
+                            : undefined,
+                        }}
+                      />
+                    ) : (
+                      <img
+                        src={p.image}
+                        alt={p.title}
+                        draggable={false}
+                        referrerPolicy="no-referrer"
+                        className={cx("h-full w-full", kind === "frame" ? "object-cover" : "object-contain")}
+                        style={{ filter: imageFilter(p.adjust) }}
+                      />
+                    )
                   ) : (
                     <div className="h-full w-full bg-stone-200" />
                   )}
@@ -817,6 +894,7 @@ export default function Board({
           </div>
         )
       })()}
+      {cropEditor && <ImageCropEditor {...cropEditor} pageHeight={PAGE_H} filter={imageFilter(cropEditor.pin.adjust)} />}
       {preview.length > 3 && (
         <svg
           viewBox={`0 0 800 ${PAGE_H}`}
