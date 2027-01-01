@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { ChevronRight } from "lucide-react"
+import { ChevronRight, Lock } from "lucide-react"
 
 export type RowTone = "done" | "open" | "urgent" | "locked"
 
@@ -11,6 +11,7 @@ export function WorkRow({
   tone,
   onOpen,
   disabled = false,
+  showLock = false,
 }: {
   icon: ReactNode
   title: string
@@ -19,7 +20,9 @@ export function WorkRow({
   tone: RowTone
   onOpen?: () => void
   disabled?: boolean
+  showLock?: boolean
 }) {
+  const locked = showLock && tone === "locked"
   return (
     <button
       type="button"
@@ -33,9 +36,10 @@ export function WorkRow({
         <small>{detail}</small>
       </span>
       <span className="work-status" data-tone={tone}>
+        {locked && <Lock size={13} aria-hidden="true" />}
         {status}
       </span>
-      {onOpen && (
+      {onOpen && !locked && (
         <ChevronRight className="row-chevron" size={17} aria-hidden="true" />
       )}
     </button>

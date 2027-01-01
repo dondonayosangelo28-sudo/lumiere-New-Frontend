@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react"
 import { fieldCls } from "../../../components/admin/AdminKit"
+import { currentAccount } from "../../../auth/session"
+import { accountName } from "../../../auth/store"
 import Modal from "../../../components/overlay/Modal"
 import OverlayLayer from "../../../components/overlay/OverlayLayer"
 import DatePicker from "../../../components/ui/DatePicker"
@@ -89,6 +91,7 @@ type NewItemDraft = {
   color: string
   stock: string
   availableStock: string
+  adjustmentReason: string
   primaryVendorId: string
   estimatedHoursPerUnitOrSet: string
   estimateBasis: "per-unit" | "complete-set"
@@ -106,6 +109,7 @@ const emptyDraft = (): NewItemDraft => ({
   color: "",
   stock: "",
   availableStock: "",
+  adjustmentReason: "",
   primaryVendorId: "",
   estimatedHoursPerUnitOrSet: "",
   estimateBasis: "per-unit",
@@ -215,6 +219,12 @@ export default function AssetInventoryModule({
 
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [editingAssetId, setEditingAssetId] = useState<string | null>(null)
+  const [editingBaseline, setEditingBaseline] = useState<{
+    totalStock: number
+    availableStock: number
+    stockRevision?: number
+    recordRevision: number
+  } | null>(null)
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null)
   const [draft, setDraft] = useState<NewItemDraft>(emptyDraft)
   const [errors, setErrors] = useState<WarehouseInventoryValidationErrors>({})
@@ -233,6 +243,9 @@ export default function AssetInventoryModule({
     useState<StudioSnapshot | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
+  const pendingOpIdRef = useRef<string | null>(null)
+  const pendingOpFingerprintRef = useRef<string | null>(null)
+  const categoryOperationIdRef = useRef<string | null>(null)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deleteError, setDeleteError] = useState("")
   const [deleting, setDeleting] = useState(false)
@@ -301,10 +314,12 @@ export default function AssetInventoryModule({
   const [requestVendorId, setRequestVendorId] = useState("")
   const [requestNeededBy, setRequestNeededBy] = useState("")
   const [requestError, setRequestError] = useState("")
+  const requestOperationIdRef = useRef<string | null>(null)
 
   const todayManila = getManilaNowParts().dateKey
 
   const openRequestReplenishment = (item: WarehouseInventoryItem) => {
+    requestOperationIdRef.current = `rep-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     setRequestAssetId(item.assetId)
     setRequestQtyInput("1")
     setRequestVendorId("")
@@ -324,7 +339,7 @@ export default function AssetInventoryModule({
     ) ?? null
     : null
 
-  const handleSubmitReplenishment = (e: FormEvent) => {
+  const handleSubmitReplenishment = async (e: FormEvent) => {
     e.preventDefault()
     if (!requestAsset) return
     setRequestError("")
@@ -333,16 +348,23 @@ export default function AssetInventoryModule({
       setRequestError("Enter a positive whole-number quantity.")
       return
     }
-    const res = createReplenishmentRequest(actor, {
+    const res = await createReplenishmentRequest(actor, {
+      operationId: requestOperationIdRef.current ?? undefined,
       assetId: requestAsset.assetId,
       quantity: qty,
       preferredVendorId: requestVendorId.trim() || undefined,
       neededByDate: requestNeededBy.trim() || undefined,
     })
-    if (!res.ok) {
-      setRequestError(res.error)
+    if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+      setRequestError(
+        !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again.",
+      )
       return
     }
+    requestOperationIdRef.current = null
     setRequestAssetId(null)
     notify("Request added to the General queue")
   }
@@ -373,14 +395,19 @@ export default function AssetInventoryModule({
     setDeleteConfirmOpen(true)
   }
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!editingAsset || deleting) return
     setDeleteError("")
     setDeleting(true)
-    const res = deleteWarehouseInventoryItem(editingAsset.assetId)
+    const res = await deleteWarehouseInventoryItem(editingAsset.assetId, editingBaseline?.recordRevision)
     setDeleting(false)
-    if (!res.ok) {
-      setDeleteError(res.error)
+    if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+      setDeleteError(
+        !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again.",
+      )
       return
     }
     setDeleteConfirmOpen(false)
@@ -398,6 +425,8 @@ export default function AssetInventoryModule({
     setSavedStudioSnapshot(null)
     setErrors({})
     setSubmitError("")
+    pendingOpIdRef.current = null
+    pendingOpFingerprintRef.current = null
     setAddingCategory(false)
     setNewCategoryName("")
     setNewCategoryError("")
@@ -406,6 +435,12 @@ export default function AssetInventoryModule({
 
   const openEditModal = (item: WarehouseInventoryItem) => {
     setEditingAssetId(item.assetId)
+    setEditingBaseline({
+      totalStock: item.totalStock,
+      availableStock: item.availableStock,
+      stockRevision: item.stockRevision,
+      recordRevision: item.recordRevision ?? 0,
+    })
     setDraft({
       name: item.name,
       category: item.category,
@@ -416,6 +451,7 @@ export default function AssetInventoryModule({
       color: item.color ?? "",
       stock: String(item.totalStock),
       availableStock: String(item.availableStock),
+      adjustmentReason: "",
       primaryVendorId: item.primaryVendorId ?? "",
       image: item.image,
       thumbnailFraming: item.thumbnailFraming,
@@ -432,9 +468,12 @@ export default function AssetInventoryModule({
     setSavedStudioSnapshot(null)
     setErrors({})
     setSubmitError("")
+    pendingOpIdRef.current = null
+    pendingOpFingerprintRef.current = null
     setAddingCategory(false)
     setNewCategoryName("")
     setNewCategoryError("")
+    categoryOperationIdRef.current = null
     setAddModalOpen(true)
   }
 
@@ -442,6 +481,10 @@ export default function AssetInventoryModule({
     if (submittingRef.current || studioSession) return
     setAddModalOpen(false)
     setEditingAssetId(null)
+    setEditingBaseline(null)
+    pendingOpIdRef.current = null
+    pendingOpFingerprintRef.current = null
+    categoryOperationIdRef.current = null
     setAddingCategory(false)
     setNewCategoryName("")
     setNewCategoryError("")
@@ -463,15 +506,20 @@ export default function AssetInventoryModule({
     setManageCategoryError("")
   }
 
-  const handleConfirmDeleteCategory = () => {
+  const handleConfirmDeleteCategory = async () => {
     if (!pendingDeleteCategory) return
     const inUseCount = getCategoryAssetCount(pendingDeleteCategory)
-    const res = deleteWarehouseInventoryCategory(
+    const res = await deleteWarehouseInventoryCategory(
       pendingDeleteCategory,
       inUseCount > 0 ? replacementCategory : undefined,
     )
-    if (!res.ok) {
-      setManageCategoryError(res.error)
+    if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+      setManageCategoryError(
+        !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again.",
+      )
       return
     }
     const deletedLower = res.deletedCategory.toLowerCase()
@@ -489,15 +537,25 @@ export default function AssetInventoryModule({
     )
   }
 
-  const handleSaveCategory = () => {
-    const res = addWarehouseInventoryCategory(
+  const handleSaveCategory = async () => {
+    if (!categoryOperationIdRef.current) {
+      categoryOperationIdRef.current = `cat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    }
+    const res = await addWarehouseInventoryCategory(
       newCategoryName,
       INVENTORY_CATEGORY_OPTIONS,
+      { operationId: categoryOperationIdRef.current },
     )
-    if (!res.ok) {
-      setNewCategoryError(res.error)
+    if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+      setNewCategoryError(
+        !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again.",
+      )
       return
     }
+    categoryOperationIdRef.current = null
     updateField("category", res.category)
     setAddingCategory(false)
     setNewCategoryName("")
@@ -515,8 +573,14 @@ export default function AssetInventoryModule({
       setErrors((prev) => {
         const next = { ...prev }
         delete next[key as keyof WarehouseInventoryValidationErrors]
-        if (key === "stock") delete next.availableStock
-        if (key === "availableStock") delete next.stock
+        if (key === "stock") {
+          delete next.availableStock
+          delete next.adjustmentReason
+        }
+        if (key === "availableStock") {
+          delete next.stock
+          delete next.adjustmentReason
+        }
         return next
       })
     }
@@ -538,10 +602,17 @@ export default function AssetInventoryModule({
     }
   }
 
-  const handleCreateItem = (e: FormEvent<HTMLFormElement>) => {
+  const handleCreateItem = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (submittingRef.current || studioSession) return
     setSubmitError("")
+
+    const stockChanged = Boolean(
+      editingAssetId &&
+      editingBaseline &&
+      (draft.stock.trim() !== String(editingBaseline.totalStock) ||
+        draft.availableStock.trim() !== String(editingBaseline.availableStock)),
+    )
 
     const payload = {
       name: draft.name,
@@ -553,6 +624,7 @@ export default function AssetInventoryModule({
       color: draft.color,
       stock: draft.stock,
       ...(editingAssetId ? { availableStock: draft.availableStock } : {}),
+      ...(stockChanged ? { adjustmentReason: draft.adjustmentReason } : {}),
       primaryVendorId: draft.primaryVendorId,
       image: draft.image,
       thumbnailFraming: draft.thumbnailFraming,
@@ -566,22 +638,82 @@ export default function AssetInventoryModule({
       requireImage: !editingAssetId,
     })
 
-    if (!check.parsed) {
-      setErrors(check.errors)
+    if (!check.parsed || (stockChanged && !draft.adjustmentReason.trim())) {
+      setErrors({
+        ...check.errors,
+        ...(stockChanged && !draft.adjustmentReason.trim()
+          ? { adjustmentReason: "Enter a reason for the stock adjustment." }
+          : {}),
+      })
       return
+    }
+
+    const activeAccount = currentAccount()
+    const actor = activeAccount
+      ? {
+        accountId: activeAccount.id,
+        name: accountName(activeAccount),
+        email: activeAccount.email,
+        role: activeAccount.role,
+      }
+      : undefined
+
+    let operationId: string | undefined
+    if (stockChanged && editingAssetId) {
+      const fingerprint = JSON.stringify([
+        editingAssetId,
+        editingBaseline?.totalStock ?? null,
+        editingBaseline?.availableStock ?? null,
+        editingBaseline?.stockRevision ?? null,
+        draft.name.trim(),
+        draft.category,
+        draft.description.trim(),
+        draft.height.trim(),
+        draft.width.trim(),
+        draft.material.trim(),
+        draft.color.trim(),
+        draft.stock.trim(),
+        draft.availableStock.trim(),
+        draft.primaryVendorId,
+        draft.image,
+        draft.thumbnailFraming,
+        draft.estimatedHoursPerUnitOrSet,
+        draft.estimateBasis,
+        draft.defaultSharedShiftMinCrew,
+        draft.adjustmentReason.trim(),
+      ])
+      if (pendingOpFingerprintRef.current !== fingerprint || !pendingOpIdRef.current) {
+        pendingOpFingerprintRef.current = fingerprint
+        pendingOpIdRef.current = `ADJ-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+      }
+      operationId = pendingOpIdRef.current
     }
 
     submittingRef.current = true
     setSubmitting(true)
     try {
       const res = editingAssetId
-        ? updateWarehouseInventoryItem(editingAssetId, payload)
-        : createWarehouseInventoryItem(payload)
+        ? await updateWarehouseInventoryItem(editingAssetId, payload, {
+          actor,
+          expectedTotalStock: editingBaseline?.totalStock,
+          expectedAvailableStock: editingBaseline?.availableStock,
+          expectedStockRevision: editingBaseline?.stockRevision,
+          expectedRecordRevision: editingBaseline?.recordRevision,
+          operationId,
+        })
+        : await createWarehouseInventoryItem(payload)
 
-      if (!res.ok) {
-        setErrors(res.errors)
-        if (Object.keys(res.errors).length === 0 && res.error) {
-          setSubmitError(res.error)
+      if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+        if (!res.ok) {
+          setErrors(res.errors)
+          if (Object.keys(res.errors).length === 0 && res.error) {
+            setSubmitError(res.error)
+          }
+        } else {
+          setSubmitError(
+            (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again.",
+          )
         }
         return
       }
@@ -589,6 +721,9 @@ export default function AssetInventoryModule({
       setDraft(emptyDraft())
       setSavedStudioSnapshot(null)
       setEditingAssetId(null)
+      setEditingBaseline(null)
+      pendingOpIdRef.current = null
+      pendingOpFingerprintRef.current = null
       setErrors({})
       setSubmitError("")
       setAddModalOpen(false)
@@ -1388,6 +1523,38 @@ export default function AssetInventoryModule({
                 <FieldError id="inv-err-stock" text={errors.stock} />
               </div>
 
+              {editingAssetId &&
+                editingBaseline &&
+                (draft.stock.trim() !== String(editingBaseline.totalStock) ||
+                  draft.availableStock.trim() !==
+                  String(editingBaseline.availableStock)) && (
+                  <div className="sm:col-span-2">
+                    <Field label="Reason for adjustment">
+                      <Input
+                        id="inv-item-adjustment-reason"
+                        value={draft.adjustmentReason}
+                        placeholder="Explain why total or available stock changed"
+                        aria-invalid={!!errors.adjustmentReason || undefined}
+                        aria-describedby={
+                          errors.adjustmentReason
+                            ? "inv-err-adjustment-reason"
+                            : undefined
+                        }
+                        className={cx(
+                          errors.adjustmentReason && "border-red-400",
+                        )}
+                        onChange={(e) =>
+                          updateField("adjustmentReason", e.target.value)
+                        }
+                      />
+                    </Field>
+                    <FieldError
+                      id="inv-err-adjustment-reason"
+                      text={errors.adjustmentReason}
+                    />
+                  </div>
+                )}
+
               <div className={editingAssetId ? "sm:col-span-2" : undefined}>
                 <span className="mb-1.5 block text-[14px] font-semibold text-foreground">
                   Primary vendor
@@ -1456,7 +1623,19 @@ export default function AssetInventoryModule({
               </Button>
               <Button
                 type="submit"
-                disabled={submitting || deleting || Boolean(studioSession)}
+                disabled={
+                  submitting ||
+                  deleting ||
+                  Boolean(studioSession) ||
+                  Boolean(
+                    editingAssetId &&
+                    editingBaseline &&
+                    (draft.stock.trim() !== String(editingBaseline.totalStock) ||
+                      draft.availableStock.trim() !==
+                      String(editingBaseline.availableStock)) &&
+                    !draft.adjustmentReason.trim(),
+                  )
+                }
               >
                 {submitting
                   ? "Saving…"

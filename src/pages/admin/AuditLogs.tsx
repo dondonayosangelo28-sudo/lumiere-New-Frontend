@@ -125,10 +125,10 @@ function AuditBody({ go }: { go: (r: Route) => void }) {
               </Field>
             ))}
             <Field label="From Date">
-              <DatePicker aria-label="From Date" value={draft.from} max={draft.to || undefined} onChange={(value) => { setDraft({ ...draft, from: value }); setDateError('') }} aria-invalid={!!dateError} aria-describedby={dateError ? 'audit-date-error' : undefined} />
+              <DatePicker editable aria-label="From Date" value={draft.from} max={draft.to || undefined} onChange={(value) => { setDraft({ ...draft, from: value }); setDateError('') }} aria-invalid={!!dateError} aria-describedby={dateError ? 'audit-date-error' : undefined} />
             </Field>
             <Field label="To Date">
-              <DatePicker aria-label="To Date" value={draft.to} min={draft.from || undefined} onChange={(value) => { setDraft({ ...draft, to: value }); setDateError('') }} aria-invalid={!!dateError} aria-describedby={dateError ? 'audit-date-error' : undefined} />
+              <DatePicker editable aria-label="To Date" value={draft.to} min={draft.from || undefined} onChange={(value) => { setDraft({ ...draft, to: value }); setDateError('') }} aria-invalid={!!dateError} aria-describedby={dateError ? 'audit-date-error' : undefined} />
             </Field>
             <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-2 lg:col-span-2 lg:min-h-9 lg:self-end">
               <Button type="submit" className="h-8! rounded-full px-3! text-xs!"><Search size={14} aria-hidden /> Filter</Button>

@@ -32,6 +32,7 @@ import {
   storeRevision,
   subscribe,
   update,
+  updateCoordinated,
   verifyPassword,
   type Account,
   type Session,
@@ -128,10 +129,10 @@ export async function signIn(input: { email: string; password: string; remember:
   try {
     await new Promise((r) => setTimeout(r, 500 + Math.random() * 300))
     if (getState().failNextRequest) {
-      update((d) => void (d.failNextRequest = false))
+      await updateCoordinated((d) => void (d.failNextRequest = false))
       return { ok: false, message: 'We could not reach the sign-in service. Check your connection and try again.' }
     }
-    return update((d): SignInResult => {
+    return await updateCoordinated((d): SignInResult => {
       const account = findAccountByEmail(email)
       const fail = (result: 'Failed' | 'Blocked', reason: string, message: string): SignInResult => {
         recordLoginAttempt(d, { correlationId: operationId, email, accountId: account?.id ?? null, role: account?.role ?? null, result, reason })
@@ -180,8 +181,11 @@ export async function signIn(input: { email: string; password: string; remember:
       recordAudit(d, { operationId, correlationId: operationId, actor: { account, role: account.role }, action: 'Login succeeded', target: accountTarget(account), description: `${accountName(account)} signed in${input.remember ? ' with Remember me' : ''}.` })
       writePointer(session.id, session.persistence)
       recordQualifyingEngagement(account.id, now)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('lumiere-auth-signed-in', { detail: { accountId: account.id } }))
+      }
       return { ok: true, account: { ...account, lastLoginAt: now } }
-    })
+    }, true)
   } finally {
     signingIn = false
   }
@@ -195,18 +199,20 @@ export const isSessionLive = (s: Session, now = Date.now()) => s.status === 'act
 export const liveSessions = (now = Date.now()) => getState().sessions.filter((s) => isSessionLive(s, now))
 
 /** Ends records that are still marked active but are no longer valid. Only the writer that ends one records its expiration. */
-export function expireStaleSessions(now = Date.now()) {
+export async function expireStaleSessions(now = Date.now()): Promise<number> {
   const stale = getState().sessions.filter((s) => s.status === 'active' && !isSessionLive(s, now))
   if (!stale.length) return 0
-  update((d) => {
-    for (const s of stale) {
-      const a = findAccount(s.accountId)
+  return updateCoordinated((d) => {
+    let count = 0
+    for (const s of d.sessions.filter((x) => x.status === 'active' && !isSessionLive(x, now))) {
+      const a = d.accounts.find((acc) => acc.id === s.accountId)
       const idle = !!a && a.status === 'Active'
       const ended = endSessions(d, (x) => x.id === s.id, idle ? 'expired' : 'deactivated')
+      if (ended.length) count += ended.length
       if (ended.length && idle) recordAudit(d, { actor: SYSTEM_ACTOR, action: 'Session expired', target: { type: 'session', id: sessionRef(s.id), label: `${accountName(a!)} (${a!.email})` }, description: `Session for ${accountName(a!)} (${s.device}) expired after 30 minutes of inactivity.` })
     }
+    return count
   })
-  return stale.length
 }
 
 /* ---------- Current session ---------- */
@@ -224,14 +230,14 @@ export function currentAccount(): Account | null {
   return a && a.status === 'Active' ? a : null
 }
 
-export function signOut() {
+export async function signOut(): Promise<void> {
   const s = currentSession()
   if (s?.status === 'active') {
-    update((d) => {
+    await updateCoordinated((d) => {
       const ended = endSessions(d, (x) => x.id === s.id, 'logout')
-      const a = findAccount(s.accountId)
+      const a = d.accounts.find((acc) => acc.id === s.accountId)
       if (ended.length && a) recordAudit(d, { actor: { account: a, role: s.role }, action: 'Logout', target: accountTarget(a), description: `${accountName(a)} signed out.` })
-    })
+    }, true)
   }
   if (s) removeSessionPresence(s.id)
   else removeTabPresence()
@@ -243,7 +249,7 @@ export function signOut() {
  * Validates the held session: idle timeout, ended sessions, and inactive accounts.
  * Returns a sign-out explanation when the session is no longer usable.
  */
-export function validateSession(now = Date.now()): string | null {
+export async function validateSession(now = Date.now()): Promise<string | null> {
   const id = pointer()
   if (!id) return null
   const s = getState().sessions.find((x) => x.id === id)
@@ -251,11 +257,11 @@ export function validateSession(now = Date.now()): string | null {
   if (s.status === 'ended') return (clearPointer(id), s.endReason ? endNotices[s.endReason] : '')
   const a = findAccount(s.accountId)
   if (!a || a.status !== 'Active') {
-    update((d) => void endSessions(d, (x) => x.id === id, 'deactivated'))
+    await updateCoordinated((d) => void endSessions(d, (x) => x.id === id, 'deactivated'))
     return (clearPointer(id), endNotices.deactivated)
   }
   if (now - s.lastActivityAt > P.sessionIdleTimeoutMs) {
-    update((d) => {
+    await updateCoordinated((d) => {
       // Only the tab that actually ends the session records the expiration.
       const ended = endSessions(d, (x) => x.id === id, 'expired')
       if (ended.length) recordAudit(d, { actor: SYSTEM_ACTOR, action: 'Session expired', target: { type: 'session', id: sessionRef(s.id), label: `${accountName(a)} (${a.email})` }, description: `Session for ${accountName(a)} (${s.device}) expired after 30 minutes of inactivity.` })
@@ -267,13 +273,13 @@ export function validateSession(now = Date.now()): string | null {
 
 // Activity writes are throttled to at most one per minute.
 const ACTIVITY_WRITE_INTERVAL = 60_000
-function touch() {
+async function touch() {
   const s = currentSession()
   if (!s || s.status !== 'active') return
   const now = Date.now()
   if (now - s.lastActivityAt < ACTIVITY_WRITE_INTERVAL) return
-  if (validateSession(now)) return
-  update((d) => void (d.sessions = d.sessions.map((x) => (x.id === s.id ? { ...x, lastActivityAt: now } : x))))
+  if (await validateSession(now)) return
+  await updateCoordinated((d) => void (d.sessions = d.sessions.map((x) => (x.id === s.id ? { ...x, lastActivityAt: now } : x))))
 }
 
 /**
@@ -287,24 +293,33 @@ export function useSession(onForcedSignOut: (message: string) => void) {
 
   useEffect(() => {
     if (!held) return
+    let cancelled = false
     const check = () => {
-      const message = validateSession()
-      if (message !== null) {
-        setNotice(message)
-        onForcedSignOut(message)
-      }
+      void validateSession().then((message) => {
+        if (!cancelled && message !== null) {
+          setNotice(message)
+          onForcedSignOut(message)
+        }
+      })
     }
     check()
     const unsub = subscribe(check)
     const timer = window.setInterval(check, 15_000)
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
-    events.forEach((e) => window.addEventListener(e, touch, { passive: true }))
-    const onFocus = () => (check(), touch())
+    const onActivity = () => {
+      void touch()
+    }
+    events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }))
+    const onFocus = () => {
+      check()
+      void touch()
+    }
     window.addEventListener('focus', onFocus)
     return () => {
+      cancelled = true
       unsub()
       window.clearInterval(timer)
-      events.forEach((e) => window.removeEventListener(e, touch))
+      events.forEach((e) => window.removeEventListener(e, onActivity))
       window.removeEventListener('focus', onFocus)
     }
   }, [held, onForcedSignOut])

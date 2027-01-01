@@ -26,6 +26,20 @@ export function getCheckpointPhotos(
 export const maxReferencePhotos = 5
 const swipeDistance = 40
 
+function ReferenceThumbnail({ src }: { src?: string }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) return <ImageIcon size={18} aria-hidden="true" />
+
+  return (
+    <img
+      src={src}
+      alt=""
+      className="size-full rounded-[7px] object-cover"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
 export function ReferencePhotos({
   assetName,
   photos,
@@ -50,7 +64,7 @@ export function ReferencePhotos({
             aria-label={`Open ${photo.label}`}
             onClick={() => setViewIndex(index)}
           >
-            <ImageIcon size={18} aria-hidden="true" />
+            <ReferenceThumbnail key={photo.src} src={photo.src} />
           </button>
         ))}
       </div>

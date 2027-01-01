@@ -1,12 +1,13 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { currentAccount } from '../../auth/session'
-import { getState, subscribe as subscribeAuth } from '../../auth/store'
+import { getState, storeRevision, subscribe as subscribeAuth } from '../../auth/store'
 import { accountsVersion, subscribeAccounts } from '../../auth/mockAuthService'
 import { presenceRevision, subscribePresence } from '../../auth/presence'
 import { engagementRevision, subscribeEngagement } from '../../auth/engagement'
 import { useNow } from '../../components/admin/AdminKit'
 import { insightsMetrics } from '../../dashboard/dashboardMetrics'
 import { useNotify } from '../../components/ui/Notifications'
+import { getStorageErrorMessage, STORAGE_MESSAGES, verifiedStorageSetItem } from '../../operations/storage-errors'
 import {
   ChevronLeft,
   ChevronRight,
@@ -192,12 +193,131 @@ function Insights() {
   )
 }
 
+type QuickTask = { id: number; title: string; done: boolean }
+
+const QUICK_TASKS_STORAGE_PREFIX = 'lumiere.admin.quickTasks.v1:'
+
+function quickTasksStorageKey(accountId: number) {
+  return `${QUICK_TASKS_STORAGE_PREFIX}${accountId}`
+}
+
+function defaultQuickTasks(): QuickTask[] {
+  return initialTasks.map((t) => ({ ...t }))
+}
+
+function isValidQuickTask(value: unknown): value is QuickTask {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.id === 'number' &&
+    Number.isFinite(candidate.id) &&
+    typeof candidate.title === 'string' &&
+    typeof candidate.done === 'boolean'
+  )
+}
+
+type QuickTasksReadStatus = 'valid' | 'missing' | 'corrupted' | 'inaccessible'
+
+function readQuickTasksWithStatus(accountId: number | null): {
+  status: QuickTasksReadStatus
+  tasks: QuickTask[]
+} {
+  if (!accountId || typeof localStorage === 'undefined') {
+    return { status: 'inaccessible', tasks: defaultQuickTasks() }
+  }
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(quickTasksStorageKey(accountId))
+  } catch {
+    return { status: 'inaccessible', tasks: defaultQuickTasks() }
+  }
+  if (raw === null) {
+    return { status: 'missing', tasks: defaultQuickTasks() }
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return { status: 'corrupted', tasks: defaultQuickTasks() }
+    }
+    if (parsed.length === 0) {
+      return { status: 'valid', tasks: [] }
+    }
+    const valid = parsed.filter(isValidQuickTask).map((t) => ({
+      ...t,
+      id: t.id,
+      title: t.title,
+      done: t.done,
+    }))
+    if (valid.length !== parsed.length) {
+      return { status: 'corrupted', tasks: defaultQuickTasks() }
+    }
+    return { status: 'valid', tasks: valid }
+  } catch {
+    return { status: 'corrupted', tasks: defaultQuickTasks() }
+  }
+}
+
+function loadQuickTasks(accountId: number | null): QuickTask[] {
+  return readQuickTasksWithStatus(accountId).tasks
+}
+
+function saveQuickTasks(
+  accountId: number | null,
+  tasks: QuickTask[],
+): { ok: true } | { ok: false; error: string } {
+  if (!accountId || typeof localStorage === 'undefined') {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
+  }
+  const current = readQuickTasksWithStatus(accountId)
+  if (current.status === 'corrupted') {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
+  }
+  if (current.status === 'inaccessible') {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
+  }
+  try {
+    verifiedStorageSetItem(localStorage, quickTasksStorageKey(accountId), JSON.stringify(tasks))
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err) }
+  }
+}
+
 function QuickTasks() {
-  const [tasks, setTasks] = useState(initialTasks)
+  useSyncExternalStore(subscribeAuth, storeRevision)
+  const accountId = currentAccount()?.id ?? null
+  const [tasks, setTasks] = useState<QuickTask[]>(() => loadQuickTasks(accountId))
   const [tab, setTab] = useState<'active' | 'done'>('active')
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null)
+
+  useEffect(() => {
+    setTasks(loadQuickTasks(accountId))
+    setEditing(null)
+  }, [accountId])
+
   const notifyToast = useNotify()
+
+  const updateTasks = (updater: (prev: QuickTask[]) => QuickTask[]): boolean => {
+    const current = readQuickTasksWithStatus(accountId)
+    if (current.status === 'inaccessible') {
+      notifyToast({ tone: 'error', text: STORAGE_MESSAGES.unavailable })
+      return false
+    }
+    if (current.status === 'corrupted') {
+      notifyToast({ tone: 'error', text: STORAGE_MESSAGES.saveFailed })
+      return false
+    }
+    const next = updater(current.tasks)
+    const res = saveQuickTasks(accountId, next)
+    if (!res.ok) {
+      notifyToast({ tone: 'error', text: res.error })
+      return false
+    }
+    setTasks(next)
+    return true
+  }
+
   const loading = false
   const active = tasks.filter((t) => !t.done)
   const done = tasks.filter((t) => t.done)
@@ -205,13 +325,19 @@ function QuickTasks() {
   const notify = (text: string) => notifyToast({ tone: 'success', text })
   const add = () => {
     if (!draft.trim()) return
-    setTasks((ts) => [{ id: Date.now(), title: draft.trim(), done: false }, ...ts])
+    if (!updateTasks((ts) => [{ id: Date.now(), title: draft.trim(), done: false }, ...ts])) {
+      return
+    }
     setDraft('')
     setTab('active')
     notify('Task added')
   }
   const saveEdit = () => {
-    if (editing && editing.text.trim()) setTasks((ts) => ts.map((x) => (x.id === editing.id ? { ...x, title: editing.text.trim() } : x)))
+    if (editing && editing.text.trim()) {
+      if (!updateTasks((ts) => ts.map((x) => (x.id === editing.id ? { ...x, title: editing.text.trim() } : x)))) {
+        return
+      }
+    }
     setEditing(null)
   }
   return (
@@ -254,8 +380,9 @@ function QuickTasks() {
                   aria-label={`${t.done ? 'Mark active' : 'Mark complete'}: ${t.title}`}
                   onChange={(event) => {
                     const checked = event.currentTarget.checked
-                    setTasks((ts) => ts.map((x) => (x.id === t.id && x.done !== checked ? { ...x, done: checked } : x)))
-                    notify(checked ? 'Task completed' : 'Task moved to Active')
+                    if (updateTasks((ts) => ts.map((x) => (x.id === t.id && x.done !== checked ? { ...x, done: checked } : x)))) {
+                      notify(checked ? 'Task completed' : 'Task moved to Active')
+                    }
                   }}
                   className="size-4 shrink-0 cursor-pointer accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
                 />
@@ -281,8 +408,9 @@ function QuickTasks() {
                   <button
                     aria-label="Delete task"
                     onClick={() => {
-                      setTasks((ts) => ts.filter((x) => x.id !== t.id))
-                      notify('Task deleted')
+                      if (updateTasks((ts) => ts.filter((x) => x.id !== t.id))) {
+                        notify('Task deleted')
+                      }
                     }}
                     className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-elev hover:text-danger"
                   >

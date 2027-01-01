@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,6 +21,7 @@ import {
 import Modal from "../../components/overlay/Modal"
 import StatCards from "../../components/dashboard/StatCards"
 import Dropdown from "../../components/ui/Dropdown"
+import { ElementScrollIndicator } from "../../components/ui/ScrollIndicator"
 import { Badge, Button, Card, PageHeader, cx } from "../../components/ui/ui"
 import { currentSession as summarySession } from "../../auth/session"
 import { fmtStamp } from "../event-manager/shared"
@@ -377,6 +378,11 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
     [overviewData.eventSummaries],
   )
 
+  const recentActivityScrollRef = useRef<HTMLUListElement | null>(null)
+  const readRecentActivityScrollElement = useCallback(
+    () => recentActivityScrollRef.current,
+    [],
+  )
   const recentActivity = useMemo(() => {
     type ActivityItem = {
       id: string
@@ -684,40 +690,50 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                 No recent Warehouse or crew updates yet.
               </div>
             ) : (
-              <ul className="mt-3 max-h-[340px] min-h-0 flex-1 divide-y divide-line overflow-y-auto pr-1 xl:max-h-none">
-                {recentActivity.map((item) => {
-                  const Icon = item.icon
-                  return (
-                    <li key={item.id} className="py-1 first:pt-0 last:pb-0">
-                      <button
-                        type="button"
-                        onClick={item.onClick}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-fg/[0.04] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-fg"
-                      >
-                        <span
-                          className={cx(
-                            "grid size-8 shrink-0 place-items-center rounded-lg",
-                            item.tintClass,
-                          )}
+              <div className="relative mt-3 flex min-h-0 flex-1 flex-col">
+                <ul
+                  ref={recentActivityScrollRef}
+                  className="incoming-events-scroll max-h-[340px] min-h-0 flex-1 divide-y divide-line overflow-y-auto pr-1 xl:max-h-none"
+                >
+                  {recentActivity.map((item) => {
+                    const Icon = item.icon
+                    return (
+                      <li key={item.id} className="py-1 first:pt-0 last:pb-0">
+                        <button
+                          type="button"
+                          onClick={item.onClick}
+                          className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-fg/[0.04] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-fg"
                         >
-                          <Icon className="size-4" aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-semibold text-foreground">
-                            {item.title}
+                          <span
+                            className={cx(
+                              "grid size-8 shrink-0 place-items-center rounded-lg",
+                              item.tintClass,
+                            )}
+                          >
+                            <Icon className="size-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-semibold text-foreground">
+                              {item.title}
+                            </div>
+                            <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                              {item.eventTitle}
+                            </div>
                           </div>
-                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                            {item.eventTitle}
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-right text-[11px] text-muted-foreground">
-                          {fmtStamp(item.timestamp)}
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
+                          <span className="shrink-0 text-right text-[11px] text-muted-foreground">
+                            {fmtStamp(item.timestamp)}
+                          </span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+                <ElementScrollIndicator
+                  getElement={readRecentActivityScrollElement}
+                  label="Recent activity scroll"
+                  deps={[recentActivity.length]}
+                />
+              </div>
             )}
           </Card>
         </div>

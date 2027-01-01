@@ -175,11 +175,19 @@ export default function CrewAvailabilityModal({
     }
   }
 
-  const stepMonth = (delta: number) => {
-    const d = new Date(Date.UTC(cursorYear, cursorMonth + delta, 1))
-    setCursorYear(d.getUTCFullYear())
-    setCursorMonth(d.getUTCMonth())
+  const showMonth = (year: number, month: number) => {
+    const first = new Date(Date.UTC(year, month, 1))
+    setCursorYear(first.getUTCFullYear())
+    setCursorMonth(first.getUTCMonth())
+    // Keep an in-progress range anchored when choosing an end in another month.
+    if (selectingEnd) return
+    const key = first.toISOString().slice(0, 10)
+    const day = key.slice(0, 7) === seedDate.slice(0, 7) ? seedDate : key
+    setRangeStart(day)
+    setRangeEnd(day)
   }
+
+  const stepMonth = (delta: number) => showMonth(cursorYear, cursorMonth + delta)
 
   return (
     <Modal
@@ -203,7 +211,7 @@ export default function CrewAvailabilityModal({
               <Dropdown
                 aria-label="Select month"
                 value={String(cursorMonth)}
-                onChange={(e) => setCursorMonth(Number(e.target.value))}
+                onChange={(e) => showMonth(cursorYear, Number(e.target.value))}
                 className="min-w-0 flex-1 bg-transparent px-2 text-center! text-xs font-medium hover:bg-elev focus-visible:ring-inset"
               >
                 {monthOptions.map((opt) => (
@@ -225,7 +233,7 @@ export default function CrewAvailabilityModal({
               <Dropdown
                 aria-label="Select year"
                 value={String(cursorYear)}
-                onChange={(e) => setCursorYear(Number(e.target.value))}
+                onChange={(e) => showMonth(Number(e.target.value), cursorMonth)}
                 className={cx(
                   fieldCls,
                   "filter-control appearance-none px-2.5! pr-8! text-xs!",

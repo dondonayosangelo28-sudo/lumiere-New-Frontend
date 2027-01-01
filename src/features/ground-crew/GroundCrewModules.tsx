@@ -34,8 +34,14 @@ import {
 } from "./events"
 import { shortDate } from "./schedule-dates"
 import CrewCalendar, { type LeaveRequest } from "./crew-calendar"
-import type { TodayRow, TodayGroup, PersonalStatus } from "./today-section"
+import type {
+  TodayRow,
+  TodayGroup,
+  PersonalStatus,
+  PersonalAttendanceItem,
+} from "./today-section"
 import ReturnAudit from "./ReturnAudit"
+import { matchesAccountRef } from "../../operations/identity-helpers"
 
 type Props = {
   account: Account
@@ -63,7 +69,7 @@ export default function GroundCrewModulePage({
   const notify = useGroundCrewNotify()
   const [searchQuery, setSearchQuery] = useState("")
   const [filter, setFilter] = useState("All")
-  const [read, setRead] = useState(() => getNotificationReadSet(actor.email))
+  const [read, setRead] = useState(() => getNotificationReadSet(actor))
   const [, setLoadingClock] = useState(0)
   const now = Date.now()
   useEffect(() => {
@@ -79,17 +85,17 @@ export default function GroundCrewModulePage({
     return () => window.clearTimeout(timer)
   }, [store.orderRequests, now])
   useEffect(() => {
-    const sync = () => setRead(getNotificationReadSet(actor.email))
+    const sync = () => setRead(getNotificationReadSet(actor))
     sync()
     window.addEventListener("crew:read", sync)
     return () => window.removeEventListener("crew:read", sync)
-  }, [actor.email])
+  }, [actor.accountId, actor.email])
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [moduleKey, ctx.eventId, ctx.jobId, ctx.groundCrewOperation])
   const { entries, notifications, todayKey, marks, myLeaves } = buildWorkspace(
     store,
-    actor.email,
+    actor,
     now,
   )
   const unread = notifications.filter((n) => !read.has(n.id))
@@ -133,7 +139,8 @@ export default function GroundCrewModulePage({
   function home() {
     const groups: TodayGroup[] = [],
       attendanceRows: TodayRow[] = [],
-      personalStatuses: PersonalStatus[] = []
+      personalStatuses: PersonalStatus[] = [],
+      personalAttendanceItems: PersonalAttendanceItem[] = []
     for (const {
       event,
       scope,
@@ -148,16 +155,22 @@ export default function GroundCrewModulePage({
       const rows: TodayRow[] = []
       for (const row of attendance) {
         if (!row.lead) {
-          const log = row.members.find(
-            (m) => m.crewEmail === normalizeEmail(actor.email),
+          const log = row.members.find((m) =>
+            matchesAccountRef({ accountId: m.crewAccountId, email: m.crewEmail }, actor),
           )?.log
-          personalStatuses.push(
-            !log
-              ? "Not yet taken"
-              : log.attendance === "Absent"
-                ? "Absent"
-                : "Present",
-          )
+          const status: PersonalStatus = !log
+            ? "Not yet taken"
+            : log.attendance === "Absent"
+              ? "Absent"
+              : "Present"
+          personalStatuses.push(status)
+          personalAttendanceItems.push({
+            key: [event.id, row.group, row.jobId, row.day].join("-"),
+            status,
+            detail: [row.group, shortDate(row.day), row.title].filter(Boolean).join(" · "),
+            title: row.title || event.name,
+            meta: [row.group, shortDate(row.day)].filter(Boolean).join(" · "),
+          })
           continue
         }
         attendanceRows.push({
@@ -251,6 +264,7 @@ export default function GroundCrewModulePage({
         groups={groups}
         attendanceRows={attendanceRows}
         personalStatuses={personalStatuses}
+        personalAttendanceItems={personalAttendanceItems}
         unreadCount={unread.length}
         notificationsOn
         onOpenNotifications={() =>
@@ -305,7 +319,7 @@ export default function GroundCrewModulePage({
       )
       return notifyGroundCrewResult(
         notify,
-        submitLeaveLetter(actor, {
+        await submitLeaveLetter(actor, {
           requestedStart: req.from,
           requestedEnd: req.to,
           message: req.message,
@@ -365,6 +379,7 @@ export default function GroundCrewModulePage({
           setRequests={sendLeave}
           events={entries.map(({ event, eventMarks, location }) => ({ ...event, eventMarks, location }))}
           eventScopes={entries.map((e) => e.scope)}
+          workerAccountId={account.id}
           workerEmail={account.email}
           attendanceMarks={marks}
           onsiteEventLead={
@@ -512,7 +527,7 @@ export default function GroundCrewModulePage({
     )
   }
   return (
-    <div className="crew-ui crew-content dashboard-surfaces" key={actor.email}>
+    <div className="crew-ui crew-content dashboard-surfaces" key={actor.accountId ?? actor.email}>
       {content()}
       {createPortal(
         <div className="crew-ui" id="crew-overlays" />,

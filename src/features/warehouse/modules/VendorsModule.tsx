@@ -248,19 +248,23 @@ export default function VendorsModule({
     setSubmitError("")
   }
 
-  function handleSave(e: FormEvent) {
+  async function handleSave(e: FormEvent) {
     e.preventDefault()
     setSubmitError("")
     const res = editingVendorId
-      ? updateVendor(actor, editingVendorId, draft)
-      : createVendor(actor, draft)
+      ? await updateVendor(actor, editingVendorId, draft)
+      : await createVendor(actor, draft)
 
-    if (!res.ok) {
-      if ("errors" in res && res.errors) {
+    if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+      if (!res.ok && "errors" in res && res.errors) {
         setErrors(res.errors)
       }
-      setSubmitError(res.error)
-      notifyMutationResult(notify, res)
+      const errMsg = !res.ok
+        ? res.error
+        : (res as { persistenceWarning?: string }).persistenceWarning ||
+            "Unable to save your changes. Please try again."
+      setSubmitError(errMsg)
+      notifyMutationResult(notify, { ok: false, error: errMsg })
       return
     }
 
@@ -274,8 +278,8 @@ export default function VendorsModule({
     closeModal()
   }
 
-  function handleDeleteOrArchive(vendor: VendorRecord) {
-    const res = deleteOrArchiveVendor(actor, vendor.id)
+  async function handleDeleteOrArchive(vendor: VendorRecord) {
+    const res = await deleteOrArchiveVendor(actor, vendor.id)
     if (!res.ok) {
       notifyMutationResult(notify, res)
       return
@@ -289,8 +293,8 @@ export default function VendorsModule({
     )
   }
 
-  function handleSetStatus(vendor: VendorRecord, nextStatus: VendorStatus) {
-    const res = updateVendor(actor, vendor.id, {
+  async function handleSetStatus(vendor: VendorRecord, nextStatus: VendorStatus) {
+    const res = await updateVendor(actor, vendor.id, {
       name: vendor.name,
       contactPerson: vendor.contactPerson,
       category: vendor.category,

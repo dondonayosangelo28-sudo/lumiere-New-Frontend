@@ -72,8 +72,8 @@ function SecurityBody({ account, go, onLogout, initialTab = 'activity', initialF
   const st = getState()
   // Sessions that went idle are ended through the shared session logic, not just hidden.
   useEffect(() => {
-    expireStaleSessions()
-    const id = setInterval(() => expireStaleSessions(), 15_000)
+    void expireStaleSessions()
+    const id = setInterval(() => void expireStaleSessions(), 15_000)
     return () => clearInterval(id)
   }, [])
 

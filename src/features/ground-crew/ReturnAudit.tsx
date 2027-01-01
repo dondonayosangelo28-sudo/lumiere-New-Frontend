@@ -1,5 +1,6 @@
 import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import { useState } from "react"
+import { matchesAccountRef } from "../../operations/identity-helpers"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "../../components/ui/ui"
 import {
@@ -107,6 +108,7 @@ export default function ReturnAudit({
       current: i.returnCounted ? i.returnActualQty : undefined,
       save: (qty: number) =>
         updateTripItemReturnedQuantity(
+          actor,
           order.eventId,
           t.id,
           i.manifestLineId,
@@ -130,7 +132,7 @@ export default function ReturnAudit({
       max: line.loadedQty,
       current: line.returnCounted ? line.returnedQty : undefined,
       save: (qty) =>
-        updateManifestReturnedQuantity(order.eventId, line.assetId, qty),
+        updateManifestReturnedQuantity(actor, order.eventId, line.assetId, qty),
     })
   }
   const values = rows.map((r) => counts[r.id] ?? String(r.current ?? ""))
@@ -146,9 +148,10 @@ export default function ReturnAudit({
     if (!/^\d+$/.test(trimmed)) return true
     return Number(trimmed) !== r.current
   })
-  const isEventLead =
-    Boolean(order.teamLeadEmail) &&
-    order.teamLeadEmail!.trim().toLowerCase() === actor.email.trim().toLowerCase()
+  const isEventLead = matchesAccountRef(
+    { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
+    actor,
+  )
   const canSubmitAudit =
     isEventLead &&
     pending.length === 0 &&
@@ -165,7 +168,7 @@ export default function ReturnAudit({
       const photoUrl = await compressImageToDataUrl(photos[0])
       notifyGroundCrewResult(
         notify,
-        submitArrivalCheckpoint(actor, {
+        await submitArrivalCheckpoint(actor, {
           eventId: order.eventId,
           batchId: trips.length > 0 ? effectiveBatchId || undefined : undefined,
           checkpoint: "Warehouse Arrival",
@@ -180,7 +183,7 @@ export default function ReturnAudit({
       setBusy(false)
     }
   }
-  function saveCounts() {
+  async function saveCounts() {
     if (savingCounts || invalid || !hasUnsavedChanges) return
     setSavingCounts(true)
     try {
@@ -188,7 +191,7 @@ export default function ReturnAudit({
       for (const [i, row] of rows.entries()) {
         const nextVal = Number(values[i].trim())
         if (row.current === undefined || row.current !== nextVal) {
-          if (!notifyGroundCrewResult(notify, row.save(nextVal), "")) {
+          if (!notifyGroundCrewResult(notify, await row.save(nextVal), "")) {
             return
           }
           savedIds.push(row.id)
@@ -206,13 +209,13 @@ export default function ReturnAudit({
       setSavingCounts(false)
     }
   }
-  function markTruckReturned(batchId: string) {
+  async function markTruckReturned(batchId: string) {
     if (markingBatchId) return
     setMarkingBatchId(batchId)
     try {
       notifyGroundCrewResult(
         notify,
-        advanceDispatchBatchStage(actor, {
+        await advanceDispatchBatchStage(actor, {
           eventId: order.eventId,
           batchId,
           nextStage: "Returned",
@@ -223,13 +226,13 @@ export default function ReturnAudit({
       setMarkingBatchId(null)
     }
   }
-  function submitAudit() {
+  async function submitAudit() {
     if (submittingAudit || !canSubmitAudit) return
     setSubmittingAudit(true)
     try {
       notifyGroundCrewResult(
         notify,
-        submitFinalReturnChecklist(actor, order.eventId, ""),
+        await submitFinalReturnChecklist(actor, order.eventId, ""),
         "Return audit submitted.",
       )
     } finally {

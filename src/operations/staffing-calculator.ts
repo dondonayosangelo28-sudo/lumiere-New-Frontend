@@ -1,3 +1,5 @@
+import { normalizeAccountId, type AccountIdentityRef } from "../auth/identity"
+import { currentAccountLookup, matchesAccountRef } from "./identity-helpers"
 import type {
   EstimateBasis,
   EventRosterMember,
@@ -556,7 +558,7 @@ export function validateSharedShiftSimultaneousCoverage(
  */
 export function calculateWorkingLeadCapacity(
   schedules: ReadonlyArray<ShiftScheduleWindow>,
-  leadEmail: string,
+  leadEmailOrRef: string | AccountIdentityRef,
   maxDailyHours = DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
 ): {
   leadEmail: string
@@ -576,7 +578,15 @@ export function calculateWorkingLeadCapacity(
   >
   fitsWithinSchedule: boolean
 } {
-  const target = leadEmail.trim().toLowerCase()
+  const lookup = currentAccountLookup()
+  const leadEmail =
+    typeof leadEmailOrRef === "string"
+      ? leadEmailOrRef
+      : (leadEmailOrRef.email ?? "")
+  const leadRef: AccountIdentityRef =
+    typeof leadEmailOrRef === "string"
+      ? { email: leadEmailOrRef }
+      : leadEmailOrRef
   let plannedFabricationHours = 0
   let plannedCoordinationHours = 0
   let plannedEventOpsHours = 0
@@ -594,7 +604,9 @@ export function calculateWorkingLeadCapacity(
 
   for (const s of schedules) {
     if (s.status === "cancelled") continue
-    if (s.crewEmail.trim().toLowerCase() !== target) continue
+    if (!matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, leadRef, lookup)) {
+      continue
+    }
 
     const hours = s.plannedProductiveHours
     if (s.activityType === "fabrication") {
@@ -653,7 +665,7 @@ export function calculateWorkingLeadCapacity(
   )
 
   return {
-    leadEmail: target,
+    leadEmail: leadEmail.trim().toLowerCase(),
     plannedFabricationHours,
     plannedCoordinationHours,
     plannedEventOpsHours,
@@ -698,17 +710,25 @@ export function validateStoreSchedulesAndWorkload(
     { estimatedHours: number; scheduledFabricationHours: number; sufficient: boolean }
   >
 } {
+  const lookup = currentAccountLookup()
   const conflicts: ScheduleConflictIssue[] = []
   const dailyWorkloadByWorker: Record<string, Record<string, number>> = {}
 
+  const workerKeyOf = (accountId: unknown, emailRaw: string): string => {
+    const id = normalizeAccountId(accountId as number | string | null | undefined)
+    if (id !== null) {
+      const acc = lookup.byId.get(id)
+      return acc ? acc.email.trim().toLowerCase() : `id:${id}`
+    }
+    return emailRaw.trim().toLowerCase()
+  }
+
   const allScheduled: ShiftScheduleWindow[] = []
-  const rosterByEvent = new Map<string, Set<string>>()
+  const rosterByEvent = new Map<string, EventRosterMember[]>()
 
   for (const order of state.orderRequests) {
-    const activeRoster = new Set<string>(
-      (order.eventRoster ?? [])
-        .filter((r: EventRosterMember) => !r.removedAt)
-        .map((r: EventRosterMember) => r.crewEmail.toLowerCase()),
+    const activeRoster = (order.eventRoster ?? []).filter(
+      (r: EventRosterMember) => !r.removedAt,
     )
     rosterByEvent.set(order.eventId, activeRoster)
 
@@ -725,7 +745,7 @@ export function validateStoreSchedulesAndWorkload(
 
   // 1. Check account eligibility, roster membership, and accumulate daily workload
   for (const shift of allScheduled) {
-    const email = shift.crewEmail.trim().toLowerCase()
+    const email = workerKeyOf(shift.crewAccountId, shift.crewEmail)
     if (activeGroundCrewEmails && !activeGroundCrewEmails.has(email)) {
       conflicts.push({
         kind: "inactive-account",
@@ -737,7 +757,17 @@ export function validateStoreSchedulesAndWorkload(
     }
 
     const eventRoster = rosterByEvent.get(shift.eventId)
-    if (eventRoster && eventRoster.size > 0 && !eventRoster.has(email)) {
+    if (
+      eventRoster &&
+      eventRoster.length > 0 &&
+      !eventRoster.some((r) =>
+        matchesAccountRef(
+          { accountId: r.crewAccountId, email: r.crewEmail },
+          { accountId: shift.crewAccountId, email: shift.crewEmail },
+          lookup,
+        ),
+      )
+    ) {
       conflicts.push({
         kind: "not-in-roster",
         crewEmail: email,
@@ -773,7 +803,7 @@ export function validateStoreSchedulesAndWorkload(
   // 3. Check cross-job and cross-event overlaps per worker
   const shiftsByWorker = new Map<string, ShiftScheduleWindow[]>()
   for (const shift of allScheduled) {
-    const email = shift.crewEmail.trim().toLowerCase()
+    const email = workerKeyOf(shift.crewAccountId, shift.crewEmail)
     const list = shiftsByWorker.get(email) ?? []
     list.push(shift)
     shiftsByWorker.set(email, list)

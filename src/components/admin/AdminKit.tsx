@@ -56,7 +56,7 @@ export function DateField({ label, value, onChange, min, max }: { label: string;
   return (
     <label className="block">
       <span className="mb-1 block text-[12px] font-medium text-muted-foreground">{label}</span>
-      <DatePicker aria-label={label} value={value} min={min} max={max} onChange={onChange} />
+      <DatePicker editable aria-label={label} value={value} min={min} max={max} onChange={onChange} />
     </label>
   )
 }

@@ -1,4 +1,13 @@
 import {
+  normalizeAccountId,
+  resolveAccountByEmailUnambiguously,
+  type AccountLookup,
+} from "../../../auth/identity"
+import {
+  currentAccountLookup,
+  matchesAccountRef,
+} from "../../../operations/identity-helpers"
+import {
   isCrewPlanConfirmedForEmail,
   isOnsiteWorker,
 } from "../../../operations/crew-plan"
@@ -22,6 +31,31 @@ export function normalizeCrewEmail(email: unknown): string {
   return typeof email === "string" ? email.trim().toLowerCase() : ""
 }
 
+function resolveAuthoritativeCrewKey(
+  ref: { accountId?: unknown; email?: unknown },
+  lookup: AccountLookup,
+): { accountId: number | null; email: string } {
+  const explicitId = normalizeAccountId(ref.accountId as number | string | null | undefined)
+  const rawEmail = normalizeCrewEmail(ref.email)
+  if (explicitId !== null) {
+    const acc = lookup.byId.get(explicitId)
+    return {
+      accountId: explicitId,
+      email: acc ? normalizeCrewEmail(acc.email) : rawEmail,
+    }
+  }
+  if (!rawEmail) return { accountId: null, email: "" }
+  const resolved = resolveAccountByEmailUnambiguously(rawEmail, lookup)
+  if (resolved) {
+    return { accountId: resolved.id, email: normalizeCrewEmail(resolved.email) }
+  }
+  // If this email is a known historical email now reused by a different account, do not attribute it.
+  if (lookup.historicalByEmail.has(rawEmail)) {
+    return { accountId: null, email: "" }
+  }
+  return { accountId: null, email: rawEmail }
+}
+
 export function getValidApprovedLeaves(
   leaveLetters?: ReadonlyArray<Partial<LeaveLetterRecord>> | null,
   availableCrew?: ReadonlyArray<CrewAccountRef>,
@@ -32,9 +66,7 @@ export function getValidApprovedLeaves(
     if (!letter || letter.status !== "Approved") continue
     let crewEmail = normalizeCrewEmail(letter.crewEmail)
     let crewAccountId =
-      typeof letter.crewAccountId === "string" && letter.crewAccountId.trim()
-        ? letter.crewAccountId.trim()
-        : undefined
+      String(letter.crewAccountId ?? "").trim() || undefined
     if (availableCrew) {
       const resolution = resolveLeaveCrewAccount(letter, availableCrew)
       if (!resolution.resolved) continue
@@ -515,6 +547,7 @@ export function getCrewBookingsForRange(
   excludeEventId?: string,
   approvedLeaves: ReadonlyArray<ApprovedLeaveInput> = [],
 ): Map<string, CrewBookingInfo[]> {
+  const lookup = currentAccountLookup()
   const bookings = new Map<string, CrewBookingInfo[]>()
   const orderMap = new Map(state.orderRequests.map((o) => [o.eventId, o]))
   const eventTitleMap = new Map(
@@ -523,7 +556,10 @@ export function getCrewBookingsForRange(
 
   for (const leave of approvedLeaves) {
     if (!leave) continue
-    const email = normalizeCrewEmail(leave.crewEmail)
+    const email = resolveAuthoritativeCrewKey(
+      { accountId: leave.crewAccountId, email: leave.crewEmail },
+      lookup,
+    ).email
     const startDate =
       typeof leave.startDate === "string" ? leave.startDate.trim() : ""
     const endDate =
@@ -547,10 +583,15 @@ export function getCrewBookingsForRange(
 
     for (const shift of order.eventSchedules ?? []) {
       if (shift.status !== "scheduled") continue
+      const email = resolveAuthoritativeCrewKey(
+        { accountId: shift.crewAccountId, email: shift.crewEmail },
+        lookup,
+      ).email
+      if (!email) continue
       const sStart = extractManilaDateKey(shift.startDateTime)
       const sEnd = extractManilaDateKey(shift.endDateTime) || sStart
       if (rangesOverlap(sStart, sEnd, rangeStart, rangeEnd)) {
-        addBooking(bookings, shift.crewEmail, {
+        addBooking(bookings, email, {
           eventId: order.eventId,
           eventTitle: order.eventTitle,
           roleLabel: shift.activityType,
@@ -560,21 +601,44 @@ export function getCrewBookingsForRange(
       }
     }
 
-    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
+    const activeRoster = (order.eventRoster ?? []).filter(
+      (r) => !r.removedAt && isOnsiteWorker(order, { accountId: r.crewAccountId, email: r.crewEmail }),
+    )
+    const loadingDay = extractManilaDateKey(order.scheduledWarehouseLoadingAt)
+    if (loadingDay && loadingDay < eventDay && rangesOverlap(loadingDay, loadingDay, rangeStart, rangeEnd)) {
+      for (const member of activeRoster) {
+        const email = resolveAuthoritativeCrewKey(
+          { accountId: member.crewAccountId, email: member.crewEmail },
+          lookup,
+        ).email
+        if (!email) continue
+        addBooking(bookings, email, {
+          eventId: order.eventId, eventTitle: order.eventTitle,
+          roleLabel: "Dispatch loading", startDate: loadingDay, endDate: loadingDay,
+        })
+      }
+    }
     if (
       activeRoster.length > 0 &&
       eventDay &&
       rangesOverlap(eventDay, eventEndDay, rangeStart, rangeEnd)
     ) {
       for (const member of activeRoster) {
-        addBooking(bookings, member.crewEmail, {
+        const email = resolveAuthoritativeCrewKey(
+          { accountId: member.crewAccountId, email: member.crewEmail },
+          lookup,
+        ).email
+        if (!email) continue
+        addBooking(bookings, email, {
           eventId: order.eventId,
           eventTitle: order.eventTitle,
-          roleLabel:
-            normalizeCrewEmail(order.teamLeadEmail) ===
-              normalizeCrewEmail(member.crewEmail)
-              ? "Onsite Lead"
-              : "Onsite Roster",
+          roleLabel: matchesAccountRef(
+            { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
+            { accountId: member.crewAccountId, email: member.crewEmail },
+            lookup,
+          )
+            ? "Onsite Lead"
+            : "Onsite Roster",
           startDate: eventDay,
           endDate: eventEndDay,
         })
@@ -593,12 +657,30 @@ export function getCrewBookingsForRange(
       const wStart = job.productionWindow.startDate
       const wEnd = job.productionWindow.deadlineDate
       if (rangesOverlap(wStart, wEnd, rangeStart, rangeEnd)) {
-        const emails = new Set([
-          ...(job.participantEmails ?? []),
-          ...job.assignedCrewEmails,
-          ...(job.productionLeadEmail ? [job.productionLeadEmail] : []),
-        ])
-        for (const email of emails) {
+        const targetEmails = new Set<string>()
+        const collectRefs = (ids: readonly (number | undefined)[] | undefined, emails: readonly string[] | undefined) => {
+          if (ids && ids.length > 0) {
+            for (const id of ids) {
+              const email = resolveAuthoritativeCrewKey({ accountId: id }, lookup).email
+              if (email) targetEmails.add(email)
+            }
+          } else {
+            for (const rawEmail of emails ?? []) {
+              const email = resolveAuthoritativeCrewKey({ email: rawEmail }, lookup).email
+              if (email) targetEmails.add(email)
+            }
+          }
+        }
+        collectRefs(job.participantAccountIds, job.participantEmails)
+        collectRefs(job.assignedCrewAccountIds, job.assignedCrewEmails)
+        if (job.productionLeadAccountId || job.productionLeadEmail) {
+          const leadEmail = resolveAuthoritativeCrewKey(
+            { accountId: job.productionLeadAccountId, email: job.productionLeadEmail },
+            lookup,
+          ).email
+          if (leadEmail) targetEmails.add(leadEmail)
+        }
+        for (const email of targetEmails) {
           addBooking(bookings, email, {
             eventId: job.eventId,
             eventTitle,
@@ -611,10 +693,15 @@ export function getCrewBookingsForRange(
     }
     for (const shift of job.schedules ?? []) {
       if (shift.status !== "scheduled") continue
+      const email = resolveAuthoritativeCrewKey(
+        { accountId: shift.crewAccountId, email: shift.crewEmail },
+        lookup,
+      ).email
+      if (!email) continue
       const sStart = extractManilaDateKey(shift.startDateTime)
       const sEnd = extractManilaDateKey(shift.endDateTime) || sStart
       if (rangesOverlap(sStart, sEnd, rangeStart, rangeEnd)) {
-        addBooking(bookings, shift.crewEmail, {
+        addBooking(bookings, email, {
           eventId: job.eventId,
           eventTitle,
           roleLabel: `Production shift (${job.spec.name})`,
@@ -671,20 +758,24 @@ export function assignAssetReporters(
   return reporters
 }
 
-export function getOnsitePhaseDateRange(
+// Loading and event duty can be separated by days with no assigned work.
+export function getOnsiteBookings(
+  state: OperationsStoreState,
   order: WarehouseOrderRequest,
+  approvedLeaves: ReadonlyArray<ApprovedLeaveInput> = [],
   fallbackStart = "",
-): { startDate: string; endDate: string } {
-  const eventDay = extractManilaDateKey(order.startDateTime)
-  const eventEndDay = extractManilaDateKey(order.endDateTime) || eventDay
-  const dispatchDay = extractManilaDateKey(order.scheduledWarehouseLoadingAt)
-  const startDate =
-    dispatchDay && eventDay && dispatchDay < eventDay
-      ? dispatchDay
-      : eventDay || fallbackStart
-  const endDate =
-    eventEndDay && eventEndDay >= startDate ? eventEndDay : startDate
-  return { startDate, endDate }
+) {
+  const start = extractManilaDateKey(order.startDateTime) || fallbackStart
+  const end = extractManilaDateKey(order.endDateTime)
+  const loading = extractManilaDateKey(order.scheduledWarehouseLoadingAt)
+  const bookings = getCrewBookingsForRange(state, start, end >= start ? end : start, order.eventId, approvedLeaves)
+  if (loading && loading < start) {
+    const dispatch = getCrewBookingsForRange(state, loading, loading, order.eventId, approvedLeaves)
+    for (const [email, entries] of dispatch) {
+      for (const entry of entries) addBooking(bookings, email, entry)
+    }
+  }
+  return bookings
 }
 
 export function getProductionPhaseDateRange(
@@ -807,15 +898,8 @@ export function buildAutoAssignPreview(input: {
     desiredOnsiteCount,
     approvedLeaves = [],
   } = input
-  const onsiteRange = getOnsitePhaseDateRange(order, startDate)
-  const onsiteFreePool = getPhaseFreeCrew({
-    state,
-    order,
-    rangeStart: onsiteRange.startDate,
-    rangeEnd: onsiteRange.endDate,
-    availableCrew,
-    approvedLeaves,
-  })
+  const onsiteBookings = getOnsiteBookings(state, order, approvedLeaves, startDate)
+  const onsiteFreePool = availableCrew.filter(c => !onsiteBookings.has(normalizeCrewEmail(c.email)))
   const productionRange = getProductionPhaseDateRange(
     order,
     startDate,
@@ -1023,10 +1107,13 @@ export function buildScheduleDayColumns(
 
 export type CrewScheduleIndex = {
   tasksByKey: Map<string, DayTaskSummary[]>
+  tasksByAccountIdKey: Map<string, DayTaskSummary[]>
   logsByKey: Map<string, WorkerContributionLog[]>
+  logsByAccountIdKey: Map<string, WorkerContributionLog[]>
   leavesByKey: Map<string, ApprovedLeaveSummary>
   leavesByAccountIdKey: Map<string, ApprovedLeaveSummary>
   longSpanRosters: {
+    crewAccountId?: number
     crewEmail: string
     evStart: string
     evEnd: string
@@ -1034,6 +1121,7 @@ export type CrewScheduleIndex = {
     onsiteShiftKeys: Set<string>
   }[]
   longSpanProductionWindows: {
+    crewAccountId?: number
     crewEmail: string
     startDate: string
     deadlineDate: string
@@ -1061,8 +1149,11 @@ export function buildCrewScheduleIndex(
   state: OperationsStoreState,
   approvedLeaves: ReadonlyArray<ApprovedLeaveSummary> = [],
 ): CrewScheduleIndex {
+  const lookup = currentAccountLookup()
   const tasksByKey = new Map<string, DayTaskSummary[]>()
+  const tasksByAccountIdKey = new Map<string, DayTaskSummary[]>()
   const logsByKey = new Map<string, WorkerContributionLog[]>()
+  const logsByAccountIdKey = new Map<string, WorkerContributionLog[]>()
   const leavesByKey = new Map<string, ApprovedLeaveSummary>()
   const leavesByAccountIdKey = new Map<string, ApprovedLeaveSummary>()
   const onsiteShiftKeys = new Set<string>()
@@ -1071,18 +1162,42 @@ export function buildCrewScheduleIndex(
   const longSpanProductionWindows: CrewScheduleIndex["longSpanProductionWindows"] = []
   const longSpanLeaves: ApprovedLeaveSummary[] = []
 
-  const pushTask = (email: string, dateKey: string, task: DayTaskSummary) => {
-    const key = `${email}::${dateKey}`
-    const arr = tasksByKey.get(key)
-    if (arr) arr.push(task)
-    else tasksByKey.set(key, [task])
+  const pushTask = (
+    crew: { accountId: number | null; email: string },
+    dateKey: string,
+    task: DayTaskSummary,
+  ) => {
+    if (crew.accountId !== null) {
+      const idKey = `${crew.accountId}::${dateKey}`
+      const arr = tasksByAccountIdKey.get(idKey)
+      if (arr) arr.push(task)
+      else tasksByAccountIdKey.set(idKey, [task])
+    }
+    if (crew.email) {
+      const key = `${crew.email}::${dateKey}`
+      const arr = tasksByKey.get(key)
+      if (arr) arr.push(task)
+      else tasksByKey.set(key, [task])
+    }
   }
 
-  const pushLog = (email: string, dateKey: string, log: WorkerContributionLog) => {
-    const key = `${email}::${dateKey}`
-    const arr = logsByKey.get(key)
-    if (arr) arr.push(log)
-    else logsByKey.set(key, [log])
+  const pushLog = (
+    crew: { accountId: number | null; email: string },
+    dateKey: string,
+    log: WorkerContributionLog,
+  ) => {
+    if (crew.accountId !== null) {
+      const idKey = `${crew.accountId}::${dateKey}`
+      const arr = logsByAccountIdKey.get(idKey)
+      if (arr) arr.push(log)
+      else logsByAccountIdKey.set(idKey, [log])
+    }
+    if (crew.email) {
+      const key = `${crew.email}::${dateKey}`
+      const arr = logsByKey.get(key)
+      if (arr) arr.push(log)
+      else logsByKey.set(key, [log])
+    }
   }
 
   const orderMap = new Map(state.orderRequests.map((o) => [o.eventId, o]))
@@ -1090,12 +1205,16 @@ export function buildCrewScheduleIndex(
   for (const order of state.orderRequests) {
     for (const shift of order.eventSchedules ?? []) {
       if (shift.status !== "scheduled") continue
-      const email = normalizeCrewEmail(shift.crewEmail)
-      if (!email) continue
+      const crew = resolveAuthoritativeCrewKey(
+        { accountId: shift.crewAccountId, email: shift.crewEmail },
+        lookup,
+      )
+      if (!crew.email && crew.accountId === null) continue
+      const workerKey = crew.accountId !== null ? `id:${crew.accountId}` : crew.email
       const days = getShiftCoveredDates(shift)
       for (const dk of days) {
-        onsiteShiftKeys.add(`${email}::${dk}::${order.eventId}`)
-        pushTask(email, dk, {
+        onsiteShiftKeys.add(`${workerKey}::${dk}::${order.eventId}`)
+        pushTask(crew, dk, {
           eventId: order.eventId,
           eventTitle: order.eventTitle,
           taskLabel: `Onsite · ${shift.activityType}`,
@@ -1105,31 +1224,41 @@ export function buildCrewScheduleIndex(
       }
     }
 
-    const activeRoster = (order.eventRoster ?? []).filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
+    const activeRoster = (order.eventRoster ?? []).filter(
+      (r) => !r.removedAt && isOnsiteWorker(order, { accountId: r.crewAccountId, email: r.crewEmail }),
+    )
     const evStart = extractManilaDateKey(order.startDateTime)
     const evEnd = extractManilaDateKey(order.endDateTime) || evStart
     if (activeRoster.length > 0 && evStart) {
-      const leadEmail = normalizeCrewEmail(order.teamLeadEmail)
       const rosterDays = enumerateDateKeysBounded(evStart, evEnd, 90)
       for (const member of activeRoster) {
-        const email = normalizeCrewEmail(member.crewEmail)
-        if (!email) continue
+        const crew = resolveAuthoritativeCrewKey(
+          { accountId: member.crewAccountId, email: member.crewEmail },
+          lookup,
+        )
+        if (!crew.email && crew.accountId === null) continue
+        const workerKey = crew.accountId !== null ? `id:${crew.accountId}` : crew.email
+        const isLead = matchesAccountRef(
+          { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
+          { accountId: member.crewAccountId, email: member.crewEmail },
+          lookup,
+        )
         const task: DayTaskSummary = {
           eventId: order.eventId,
           eventTitle: order.eventTitle,
-          taskLabel:
-            leadEmail === email ? "Onsite Team Lead" : "Onsite Crew Roster",
+          taskLabel: isLead ? "Onsite Team Lead" : "Onsite Crew Roster",
           kind: "onsite",
         }
         if (rosterDays) {
           for (const dk of rosterDays) {
-            if (!onsiteShiftKeys.has(`${email}::${dk}::${order.eventId}`)) {
-              pushTask(email, dk, task)
+            if (!onsiteShiftKeys.has(`${workerKey}::${dk}::${order.eventId}`)) {
+              pushTask(crew, dk, task)
             }
           }
         } else {
           longSpanRosters.push({
-            crewEmail: email,
+            ...(crew.accountId !== null ? { crewAccountId: crew.accountId } : {}),
+            crewEmail: crew.email,
             evStart,
             evEnd,
             task,
@@ -1140,9 +1269,12 @@ export function buildCrewScheduleIndex(
     }
 
     for (const log of order.eventContributions ?? []) {
-      const email = normalizeCrewEmail(log.crewEmail)
-      if (email && log.manilaDate) {
-        pushLog(email, log.manilaDate, log)
+      const crew = resolveAuthoritativeCrewKey(
+        { accountId: log.crewAccountId, email: log.crewEmail },
+        lookup,
+      )
+      if ((crew.email || crew.accountId !== null) && log.manilaDate) {
+        pushLog(crew, log.manilaDate, log)
       }
     }
   }
@@ -1153,12 +1285,16 @@ export function buildCrewScheduleIndex(
 
     for (const shift of job.schedules ?? []) {
       if (shift.status !== "scheduled") continue
-      const email = normalizeCrewEmail(shift.crewEmail)
-      if (!email) continue
+      const crew = resolveAuthoritativeCrewKey(
+        { accountId: shift.crewAccountId, email: shift.crewEmail },
+        lookup,
+      )
+      if (!crew.email && crew.accountId === null) continue
+      const workerKey = crew.accountId !== null ? `id:${crew.accountId}` : crew.email
       const days = getShiftCoveredDates(shift)
       for (const dk of days) {
-        jobShiftKeys.add(`${email}::${dk}::${job.id}`)
-        pushTask(email, dk, {
+        jobShiftKeys.add(`${workerKey}::${dk}::${job.id}`)
+        pushTask(crew, dk, {
           eventId: job.eventId,
           eventTitle,
           taskLabel: `Production · ${job.spec.name}`,
@@ -1174,13 +1310,30 @@ export function buildCrewScheduleIndex(
       job.productionWindow.startDate &&
       job.productionWindow.deadlineDate
     ) {
-      const assigned = new Set([
-        ...(job.participantEmails ?? []).map(normalizeCrewEmail),
-        ...(job.assignedCrewEmails ?? []).map(normalizeCrewEmail),
-        ...(job.productionLeadEmail
-          ? [normalizeCrewEmail(job.productionLeadEmail)]
-          : []),
-      ])
+      const assignedCrews = new Map<string, { accountId: number | null; email: string }>()
+      const addAssigned = (crew: { accountId: number | null; email: string }) => {
+        if (!crew.email && crew.accountId === null) return
+        const k = crew.accountId !== null ? `id:${crew.accountId}` : crew.email
+        if (!assignedCrews.has(k)) assignedCrews.set(k, crew)
+      }
+      if (job.participantAccountIds && job.participantAccountIds.length > 0) {
+        for (const id of job.participantAccountIds) addAssigned(resolveAuthoritativeCrewKey({ accountId: id }, lookup))
+      } else {
+        for (const email of job.participantEmails ?? []) addAssigned(resolveAuthoritativeCrewKey({ email }, lookup))
+      }
+      if (job.assignedCrewAccountIds && job.assignedCrewAccountIds.length > 0) {
+        for (const id of job.assignedCrewAccountIds) addAssigned(resolveAuthoritativeCrewKey({ accountId: id }, lookup))
+      } else {
+        for (const email of job.assignedCrewEmails ?? []) addAssigned(resolveAuthoritativeCrewKey({ email }, lookup))
+      }
+      if (job.productionLeadAccountId || job.productionLeadEmail) {
+        addAssigned(
+          resolveAuthoritativeCrewKey(
+            { accountId: job.productionLeadAccountId, email: job.productionLeadEmail },
+            lookup,
+          ),
+        )
+      }
       const windowDays = enumerateDateKeysBounded(
         job.productionWindow.startDate,
         job.productionWindow.deadlineDate,
@@ -1193,17 +1346,17 @@ export function buildCrewScheduleIndex(
         kind: "production",
         jobId: job.id,
       }
-      for (const email of assigned) {
-        if (!email) continue
+      for (const [workerKey, crew] of assignedCrews.entries()) {
         if (windowDays) {
           for (const dk of windowDays) {
-            if (!jobShiftKeys.has(`${email}::${dk}::${job.id}`)) {
-              pushTask(email, dk, fallbackTask)
+            if (!jobShiftKeys.has(`${workerKey}::${dk}::${job.id}`)) {
+              pushTask(crew, dk, fallbackTask)
             }
           }
         } else {
           longSpanProductionWindows.push({
-            crewEmail: email,
+            ...(crew.accountId !== null ? { crewAccountId: crew.accountId } : {}),
+            crewEmail: crew.email,
             startDate: job.productionWindow.startDate,
             deadlineDate: job.productionWindow.deadlineDate,
             jobId: job.id,
@@ -1215,9 +1368,12 @@ export function buildCrewScheduleIndex(
     }
 
     for (const log of job.contributions ?? []) {
-      const email = normalizeCrewEmail(log.crewEmail)
-      if (email && log.manilaDate) {
-        pushLog(email, log.manilaDate, log)
+      const crew = resolveAuthoritativeCrewKey(
+        { accountId: log.crewAccountId, email: log.crewEmail },
+        lookup,
+      )
+      if ((crew.email || crew.accountId !== null) && log.manilaDate) {
+        pushLog(crew, log.manilaDate, log)
       }
     }
   }
@@ -1226,9 +1382,7 @@ export function buildCrewScheduleIndex(
     if (!leave) continue
     const email = normalizeCrewEmail(leave.crewEmail)
     const accountId =
-      typeof leave.crewAccountId === "string" && leave.crewAccountId.trim()
-        ? leave.crewAccountId.trim()
-        : undefined
+      String(leave.crewAccountId ?? "").trim() || undefined
     const startDate =
       typeof leave.startDate === "string" ? leave.startDate.trim() : ""
     const endDate =
@@ -1264,7 +1418,9 @@ export function buildCrewScheduleIndex(
 
   return {
     tasksByKey,
+    tasksByAccountIdKey,
     logsByKey,
+    logsByAccountIdKey,
     leavesByKey,
     leavesByAccountIdKey,
     longSpanRosters,
@@ -1282,12 +1438,20 @@ export function getIndexedScheduleCellData(
 ): DayScheduleCellData {
   const email = crewEmail.trim().toLowerCase()
   const key = `${email}::${dateKey}`
-  let tasks = index.tasksByKey.get(key)
-  const logs = index.logsByKey.get(key)
+  const trimmedAccountId = crewAccountId?.trim() || ""
+  const numericAccountId = trimmedAccountId ? Number(trimmedAccountId) : null
+  let tasks =
+    (trimmedAccountId
+      ? index.tasksByAccountIdKey.get(`${trimmedAccountId}::${dateKey}`)
+      : undefined) ?? (!trimmedAccountId ? index.tasksByKey.get(key) : undefined)
+  const logs =
+    (trimmedAccountId
+      ? index.logsByAccountIdKey.get(`${trimmedAccountId}::${dateKey}`)
+      : undefined) ?? (!trimmedAccountId ? index.logsByKey.get(key) : undefined)
   let approvedLeave =
-    (crewAccountId
-      ? index.leavesByAccountIdKey.get(`${crewAccountId.trim()}::${dateKey}`)
-      : undefined) ?? index.leavesByKey.get(key)
+    (trimmedAccountId
+      ? index.leavesByAccountIdKey.get(`${trimmedAccountId}::${dateKey}`)
+      : undefined) ?? (!trimmedAccountId ? index.leavesByKey.get(key) : undefined)
 
   if (
     index.longSpanRosters.length > 0 ||
@@ -1295,21 +1459,31 @@ export function getIndexedScheduleCellData(
   ) {
     const extraTasks: DayTaskSummary[] = []
     for (const r of index.longSpanRosters) {
+      const matchesWorker =
+        numericAccountId !== null && Number.isFinite(numericAccountId)
+          ? r.crewAccountId === numericAccountId
+          : r.crewEmail === email
+      const workerKey = r.crewAccountId !== undefined ? `id:${r.crewAccountId}` : r.crewEmail
       if (
-        r.crewEmail === email &&
+        matchesWorker &&
         dateKey >= r.evStart &&
         dateKey <= r.evEnd &&
-        !r.onsiteShiftKeys.has(`${email}::${dateKey}::${r.task.eventId}`)
+        !r.onsiteShiftKeys.has(`${workerKey}::${dateKey}::${r.task.eventId}`)
       ) {
         extraTasks.push(r.task)
       }
     }
     for (const w of index.longSpanProductionWindows) {
+      const matchesWorker =
+        numericAccountId !== null && Number.isFinite(numericAccountId)
+          ? w.crewAccountId === numericAccountId
+          : w.crewEmail === email
+      const workerKey = w.crewAccountId !== undefined ? `id:${w.crewAccountId}` : w.crewEmail
       if (
-        w.crewEmail === email &&
+        matchesWorker &&
         dateKey >= w.startDate &&
         dateKey <= w.deadlineDate &&
-        !w.jobShiftKeys.has(`${email}::${dateKey}::${w.jobId}`)
+        !w.jobShiftKeys.has(`${workerKey}::${dateKey}::${w.jobId}`)
       ) {
         extraTasks.push(w.task)
       }
@@ -1320,12 +1494,13 @@ export function getIndexedScheduleCellData(
   }
 
   if (!approvedLeave && index.longSpanLeaves.length > 0) {
-    approvedLeave = index.longSpanLeaves.find(
-      (l) =>
-        l.crewEmail === email &&
-        dateKey >= l.startDate &&
-        dateKey <= l.endDate,
-    )
+    approvedLeave = index.longSpanLeaves.find((l) => {
+      const matchesWorker =
+        trimmedAccountId
+          ? String(l.crewAccountId ?? "").trim() === trimmedAccountId
+          : l.crewEmail === email
+      return matchesWorker && dateKey >= l.startDate && dateKey <= l.endDate
+    })
   }
 
   const finalTasks = tasks ?? OFF_CELL.tasks

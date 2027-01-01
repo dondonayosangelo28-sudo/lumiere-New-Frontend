@@ -1,5 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
-import { accountName, DEMO_STATE_RESET_EVENT, getState, subscribe } from "../auth/store"
+import {
+  accountName,
+  DEMO_STATE_RESET_EVENT,
+  getState,
+  readAuthoritativeAuthState,
+  subscribe,
+} from "../auth/store"
+import {
+  LUMIERE_LOCK_OPS,
+  withOperationsAndAuthLocks,
+  withStorageLock,
+  type StorageLockContext,
+} from "./storage-coordination"
+import { recordWorkflowAuditCoordinated, type WorkflowAuditActorInput } from "../auth/crossRoleAudit"
+import type { AuditAction, AuditChange, AuditEvent } from "../auth/store"
+import {
+  getStorageErrorMessage,
+  STORAGE_MESSAGES,
+  verifiedStorageSetItem,
+} from "./storage-errors"
 import {
   assets as catalogAssets,
   syncCatalogAssetsFromInventory,
@@ -8,6 +27,11 @@ import { v51ContractApis } from "./apiClients"
 import { validateAndComputeShiftSchedule } from "./staffing-calculator"
 import { buildSeedVendors, SEED_RENTAL_VENDOR_IDS } from "./store-vendors"
 import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS } from "./venue-location"
+import {
+  backfillOperationsAccountIds,
+  captureOperationLinks,
+  resolveOpsAccountId,
+} from "./identity-helpers"
 import type {
   AfterShiftPhoto,
   CustomFabricationSpec,
@@ -755,18 +779,21 @@ export function migrateOperationsStore(
       eventRoster: roster,
       eventAssignments: Array.isArray(order.eventAssignments)
         ? order.eventAssignments.map((asg) => ({
-            ...asg,
-            crewName: migrateBuiltinDisplayName(asg.crewEmail, asg.crewName) ?? asg.crewName,
-          }))
+          ...asg,
+          crewName: migrateBuiltinDisplayName(asg.crewEmail, asg.crewName) ?? asg.crewName,
+        }))
         : [],
       eventSchedules: Array.isArray(order.eventSchedules)
         ? order.eventSchedules.map((sched) => ({
-            ...sched,
-            crewName: migrateBuiltinDisplayName(sched.crewEmail, sched.crewName) ?? sched.crewName,
-          }))
+          ...sched,
+          crewName: migrateBuiltinDisplayName(sched.crewEmail, sched.crewName) ?? sched.crewName,
+        }))
         : [],
       eventContributions: Array.isArray(order.eventContributions)
         ? order.eventContributions
+        : [],
+      loadingChecklistHistory: Array.isArray(order.loadingChecklistHistory)
+        ? order.loadingChecklistHistory
         : [],
       returnChecklistHistory: Array.isArray(order.returnChecklistHistory)
         ? order.returnChecklistHistory
@@ -988,11 +1015,11 @@ export function migrateOperationsStore(
       ...job,
       ...(job.id === "fab-angelo-22"
         ? {
-            contributions: backfillAngeloProductionAttendance(
-              job,
-              contributions,
-            ),
-          }
+          contributions: backfillAngeloProductionAttendance(
+            job,
+            contributions,
+          ),
+        }
         : { contributions }),
       status,
       assignmentMode: resolvedMode,
@@ -1055,7 +1082,32 @@ export function migrateOperationsStore(
     )
   }
 
-  return state
+  if (state.inventory && state.inventory.length > 0) {
+    state.inventory = state.inventory.map((item) => ({
+      ...item,
+      recordGeneration: item.recordGeneration ?? `invgen-legacy-${item.assetId}`,
+    }))
+  }
+
+  let maxAssetSeq = Math.max(23, rawState.nextInventoryAssetSeq ?? 0)
+  const scanAssetSeq = (assetId?: string | null) => {
+    if (!assetId) return
+    const m = String(assetId).match(/(\d+)$/)
+    if (m) {
+      const n = Number(m[1])
+      if (Number.isFinite(n) && n > maxAssetSeq) maxAssetSeq = n
+    }
+  }
+  for (const item of state.inventory) scanAssetSeq(item.assetId)
+  for (const adj of state.stockAdjustments ?? []) scanAssetSeq(adj.assetId)
+  for (const def of state.deficitQueue) scanAssetSeq(def.assetId)
+  for (const acq of state.acquisitions) scanAssetSeq(acq.assetId)
+  for (const ord of state.orderRequests) {
+    for (const line of ord.stockLines ?? []) scanAssetSeq(line.assetId)
+  }
+  state.nextInventoryAssetSeq = maxAssetSeq
+
+  return backfillOperationsAccountIds(state).state
 }
 
 function buildInitialOperationsStore(): OperationsStoreState {
@@ -1904,17 +1956,450 @@ function buildInitialOperationsStore(): OperationsStoreState {
   })
 }
 
+export const PENDING_OPS_RECOVERY_KEY = "lumiere.operations.pendingOps.v1"
+
+export interface DurablePendingOperation {
+  id: string
+  ownerAccountId: number | null
+  opType: string
+  payload: unknown
+  createdAt: string
+  version?: number
+}
+
+type DurableOperationHandler = (
+  draft: OperationsStoreState,
+  payload: unknown,
+  ownerAccountId: number | null,
+  createdAt?: string,
+) => unknown
+
+const durableOperationHandlers = new Map<string, DurableOperationHandler>()
+
+export function registerDurableOperationHandler(
+  opType: string,
+  handler: DurableOperationHandler,
+): void {
+  durableOperationHandlers.set(opType, handler)
+}
+
+function isSameAccountOwner(
+  ownerAccountId: number | string | null | undefined,
+  activeAccountId: number | null,
+): boolean {
+  if (ownerAccountId == null || activeAccountId === null) return false
+  return String(ownerAccountId) === String(activeAccountId)
+}
+
+function getCurrentSignedInAccountId(): number | null {
+  if (typeof window === "undefined") return null
+  try {
+    const sid =
+      window.sessionStorage?.getItem("lumiere.demo.currentSession") ??
+      window.localStorage?.getItem("lumiere.demo.currentSession")
+    if (!sid) return null
+    const authRes = readAuthoritativeAuthState()
+    if (!authRes.ok) return null
+    const auth = authRes.state
+    const ses = auth.sessions.find((s) => s.id === sid && s.status === "active") as
+      | (typeof auth.sessions[number] & { expiresAt?: string })
+      | undefined
+    if (!ses) return null
+    const now = Date.now()
+    if (typeof ses.lastActivityAt === "number" && now - ses.lastActivityAt > 8 * 60 * 60 * 1000) {
+      return null
+    }
+    if (typeof ses.expiresAt === "string" && new Date(ses.expiresAt).getTime() <= now) {
+      return null
+    }
+    const acc = auth.accounts.find((a) => a.id === ses.accountId && a.status === "Active")
+    return acc ? acc.id : null
+  } catch {
+    return null
+  }
+}
+
+type RecoveryReadStatus = "valid" | "missing" | "corrupted" | "inaccessible"
+
+function isValidDurablePendingOp(item: unknown): item is DurablePendingOperation {
+  if (!item || typeof item !== "object") return false
+  const candidate = item as Partial<DurablePendingOperation>
+  return (
+    typeof candidate.id === "string" &&
+    candidate.id.length > 0 &&
+    typeof candidate.opType === "string" &&
+    candidate.opType.length > 0 &&
+    typeof candidate.createdAt === "string" &&
+    (candidate.ownerAccountId === null || typeof candidate.ownerAccountId === "number")
+  )
+}
+
+function readDurablePendingOpsWithStatus(): {
+  status: RecoveryReadStatus
+  entries: DurablePendingOperation[]
+} {
+  if (typeof window === "undefined") return { status: "missing", entries: [] }
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(PENDING_OPS_RECOVERY_KEY)
+    if (raw === null) return { status: "missing", entries: [] }
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return { status: "corrupted", entries: [] }
+    }
+    const validEntries = parsed.filter(isValidDurablePendingOp)
+    if (validEntries.length !== parsed.length) {
+      return { status: "corrupted", entries: validEntries }
+    }
+    return { status: "valid", entries: validEntries }
+  } catch {
+    return { status: raw !== null ? "corrupted" : "inaccessible", entries: [] }
+  }
+}
+
+function readDurablePendingOps(): DurablePendingOperation[] {
+  return readDurablePendingOpsWithStatus().entries
+}
+
+function writeDurablePendingOps(entries: DurablePendingOperation[]): void {
+  if (typeof window === "undefined") return
+  if (entries.length === 0) {
+    window.localStorage.removeItem(PENDING_OPS_RECOVERY_KEY)
+    if (window.localStorage.getItem(PENDING_OPS_RECOVERY_KEY) !== null) {
+      throw new Error("Failed to clear pending operations recovery queue.")
+    }
+    return
+  }
+  verifiedStorageSetItem(window.localStorage, PENDING_OPS_RECOVERY_KEY, JSON.stringify(entries))
+}
+
+function saveDurablePendingOp(entry: DurablePendingOperation): boolean {
+  try {
+    const read = readDurablePendingOpsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") {
+      return false
+    }
+    const existing = read.entries.filter((e) => e.id !== entry.id)
+    writeDurablePendingOps([...existing, entry])
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clearDurablePendingOp(id: string): boolean {
+  try {
+    const read = readDurablePendingOpsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") {
+      return false
+    }
+    const remaining = read.entries.filter((e) => e.id !== id)
+    writeDurablePendingOps(remaining)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export type OperationsAuthorizationAction =
+  | "inventory:category:add"
+  | "inventory:category:delete"
+  | "inventory:item:create"
+  | "inventory:item:update"
+  | "inventory:item:delete"
+  | "inventory:stock:adjust"
+  | "replenishment:create"
+  | "acquisition:order"
+  | "acquisition:receive"
+  | "vendor:create"
+  | "vendor:update"
+  | "vendor:delete"
+  | "deployment:manage"
+  | "deployment:crew"
+  | "fabrication:manage"
+  | "fabrication:crew"
+  | "dispatch:manage"
+  | "dispatch:crew"
+  | "returns:manage"
+  | "returns:crew"
+  | "fulfillment:handoff"
+  | "fulfillment:warehouse"
+  | "rental:manage"
+  | "system:internal"
+
+export type OperationsAuthorizationPolicy = {
+  action: OperationsAuthorizationAction
+  allowedRoles: readonly string[]
+  expectedOwnerAccountId?: number | null
+  unauthorizedMessage: string
+  customCheck?: (activeAccountId: number | null) => { ok: true } | { ok: false; error: string }
+}
+
+export function reconciliationPolicy(): OperationsAuthorizationPolicy {
+  return {
+    action: "system:internal",
+    allowedRoles: [],
+    unauthorizedMessage: "",
+  }
+}
+
+export function operationPolicy(
+  action: OperationsAuthorizationAction,
+  scope:
+    | "management"
+    | "warehouse"
+    | "field"
+    | "event"
+    | "checkpoint"
+    | "crew"
+    | "handoff"
+    | "internal",
+  label: string,
+  actor?: { accountId?: string | number | null; email: string; name?: string; role?: string },
+): OperationsAuthorizationPolicy {
+  if (scope === "internal" || action === "system:internal") {
+    return reconciliationPolicy()
+  }
+  const allowedRoles =
+    scope === "handoff" || scope === "event"
+      ? ["Event Manager", "System Admin"]
+      : scope === "checkpoint" || scope === "crew" || scope === "field"
+        ? ["Ground Crew", "Warehouse Operations Manager", "System Admin"]
+        : action.startsWith("inventory:") || action.startsWith("replenishment:") || action.startsWith("vendor:") || action.startsWith("acquisition:")
+          ? ["Warehouse Operations Manager"]
+          : ["Warehouse Operations Manager", "System Admin"]
+  return {
+    action,
+    allowedRoles,
+    expectedOwnerAccountId: actor
+      ? (resolveOpsAccountId({ accountId: actor.accountId, email: actor.email }) ?? null)
+      : undefined,
+    unauthorizedMessage: `You no longer have permission to ${label}.`,
+  }
+}
+
+export function enforceOperationsAuthorization(
+  policyInput: OperationsAuthorizationPolicy | (() => OperationsAuthorizationPolicy) | undefined,
+  _context: "submit" | "retry",
+): { ok: true; activeAccountId: number | null } | { ok: false; error: string } {
+  const policy = typeof policyInput === "function" ? policyInput() : policyInput
+  if (policy?.action === "system:internal") {
+    return { ok: true, activeAccountId: null }
+  }
+  if (!policy) {
+    return { ok: false, error: "This action could not be authorized safely." }
+  }
+  const authRes = readAuthoritativeAuthState()
+  if (!authRes.ok) {
+    return { ok: false, error: "Sign in again to continue." }
+  }
+  const activeAccountId = getCurrentSignedInAccountId()
+  if (activeAccountId === null) {
+    return { ok: false, error: "Sign in again to continue." }
+  }
+  if (
+    policy.expectedOwnerAccountId != null &&
+    String(policy.expectedOwnerAccountId) !== String(activeAccountId)
+  ) {
+    return { ok: false, error: "Sign in with the account that started this action." }
+  }
+  const acc = authRes.state.accounts.find(
+    (a) => String(a.id) === String(activeAccountId) && a.status === "Active",
+  )
+  if (!acc || !policy.allowedRoles.includes(acc.role)) {
+    return { ok: false, error: policy.unauthorizedMessage }
+  }
+  if (policy.customCheck) {
+    const custom = policy.customCheck(activeAccountId)
+    if (!custom.ok) return custom
+  }
+  return { ok: true, activeAccountId }
+}
+
+export const PENDING_WORKFLOW_AUDIT_KEY = "lumiere.operations.pendingAudits.v1"
+
+export interface PendingWorkflowAuditEntry {
+  operationId: string
+  actor: WorkflowAuditActorInput
+  fallbackRole?: "System Admin" | "Event Manager" | "Warehouse Operations Manager" | "Ground Crew" | "Executive" | "System"
+  action: AuditAction
+  target: AuditEvent["target"]
+  description: string
+  changes?: AuditChange[]
+  createdAt: string
+}
+
+function isValidPendingWorkflowAudit(item: unknown): item is PendingWorkflowAuditEntry {
+  if (!item || typeof item !== "object") return false
+  const c = item as Partial<PendingWorkflowAuditEntry>
+  return (
+    typeof c.operationId === "string" &&
+    c.operationId.length > 0 &&
+    typeof c.action === "string" &&
+    typeof c.description === "string" &&
+    Boolean(c.target && typeof c.target === "object" && typeof c.target.id === "string") &&
+    Boolean(c.actor && typeof c.actor === "object")
+  )
+}
+
+function readPendingWorkflowAuditsWithStatus(): {
+  status: RecoveryReadStatus
+  entries: PendingWorkflowAuditEntry[]
+} {
+  if (typeof window === "undefined") return { status: "missing", entries: [] }
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(PENDING_WORKFLOW_AUDIT_KEY)
+    if (raw === null) return { status: "missing", entries: [] }
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return { status: "corrupted", entries: [] }
+    const valid = parsed.filter(isValidPendingWorkflowAudit)
+    if (valid.length !== parsed.length) return { status: "corrupted", entries: valid }
+    return { status: "valid", entries: valid }
+  } catch {
+    return { status: raw !== null ? "corrupted" : "inaccessible", entries: [] }
+  }
+}
+
+export function savePendingWorkflowAudit(entry: PendingWorkflowAuditEntry): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const read = readPendingWorkflowAuditsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    const next = [...read.entries.filter((e) => e.operationId !== entry.operationId), entry]
+    verifiedStorageSetItem(window.localStorage, PENDING_WORKFLOW_AUDIT_KEY, JSON.stringify(next))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearPendingWorkflowAudit(operationId: string): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const read = readPendingWorkflowAuditsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    const remaining = read.entries.filter((e) => e.operationId !== operationId)
+    if (remaining.length === 0) {
+      window.localStorage.removeItem(PENDING_WORKFLOW_AUDIT_KEY)
+      return window.localStorage.getItem(PENDING_WORKFLOW_AUDIT_KEY) === null
+    }
+    verifiedStorageSetItem(window.localStorage, PENDING_WORKFLOW_AUDIT_KEY, JSON.stringify(remaining))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function recordOperationsAuditWithRecovery(
+  entry: PendingWorkflowAuditEntry,
+  context?: StorageLockContext,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  savePendingWorkflowAudit(entry)
+  try {
+    await recordWorkflowAuditCoordinated(
+      {
+        actor: entry.actor,
+        fallbackRole: entry.fallbackRole,
+        action: entry.action,
+        target: entry.target,
+        description: entry.description,
+        changes: entry.changes,
+        operationId: entry.operationId,
+        requirePersistence: true,
+      },
+      context,
+    )
+    clearPendingWorkflowAudit(entry.operationId)
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error: getStorageErrorMessage(err, "Unable to save audit record. Please try again."),
+    }
+  }
+}
+
+export async function reconcilePendingOperationsAuditsCoordinated(
+  context?: StorageLockContext,
+): Promise<boolean> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    const read = readPendingWorkflowAuditsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    if (read.entries.length === 0) return true
+    const authRes = readAuthoritativeAuthState()
+    if (!authRes.ok) return false
+    const authAudit = authRes.state.audit
+    let allOk = true
+    for (const entry of read.entries) {
+      const exists = authAudit.some(
+        (a) => a.operationId === entry.operationId && a.action === entry.action,
+      )
+      if (exists) {
+        if (!clearPendingWorkflowAudit(entry.operationId)) allOk = false
+        continue
+      }
+      try {
+        await recordWorkflowAuditCoordinated(
+          {
+            actor: entry.actor,
+            fallbackRole: entry.fallbackRole,
+            action: entry.action,
+            target: entry.target,
+            description: entry.description,
+            changes: entry.changes,
+            operationId: entry.operationId,
+            requirePersistence: true,
+          },
+          ctx,
+        )
+        if (!clearPendingWorkflowAudit(entry.operationId)) allOk = false
+      } catch {
+        allOk = false
+      }
+    }
+    return allOk
+  }, context)
+}
+
+type PendingOperationsEntry = {
+  id: string
+  ownerAccountId: number | null
+  createdAtMs: number
+  mutator: (draft: OperationsStoreState) => unknown
+  options?: {
+    operationId?: string
+    targetKey?: string
+    rollbackOnStorageFailure?: boolean
+    policy?: OperationsAuthorizationPolicy | (() => OperationsAuthorizationPolicy)
+    authorize?: (activeAccountId: number | null) => { ok: true } | { ok: false; error: string }
+    precondition?: (draft: OperationsStoreState) => { ok: true } | { ok: false; error: string; superseded?: boolean }
+    onPersistedAudit?: (draft: OperationsStoreState) => PendingWorkflowAuditEntry | null
+    recovery?: { opType: string; payload: unknown; ownerAccountId?: number | null; operationId?: string }
+  }
+}
+
+const lastCommittedTargetTimestamps = new Map<string, number>()
+
+let cachedDirectory = getState().accounts
 let cachedStoreRaw: string | null = null
 let cachedStoreState: OperationsStoreState | null = null
 let pendingMemoryState: OperationsStoreState | null = null
+let pendingOperationsQueue: PendingOperationsEntry[] = []
 let persistenceWarning: string | null = null
+type OperationsReadStatus = "valid" | "missing" | "corrupted" | "inaccessible" | "unsupported"
+let operationsStorageCorrupted = false
+let lastOperationsReadStatus: OperationsReadStatus = "missing"
 
 if (typeof window !== "undefined") {
   window.addEventListener(DEMO_STATE_RESET_EVENT, () => {
     cachedStoreRaw = null
     cachedStoreState = null
     pendingMemoryState = null
+    pendingOperationsQueue = []
     persistenceWarning = null
+    operationsStorageCorrupted = false
+    lastOperationsReadStatus = "missing"
   })
 }
 
@@ -1923,7 +2408,11 @@ export function getOperationsPersistenceWarning(): string | null {
 }
 
 export function hasUnsavedOperationsChanges(): boolean {
-  return pendingMemoryState !== null || persistenceWarning !== null
+  return (
+    pendingOperationsQueue.length > 0 ||
+    readDurablePendingOps().length > 0 ||
+    persistenceWarning !== null
+  )
 }
 
 function setPersistenceWarningState(warning: string | null) {
@@ -1938,38 +2427,290 @@ function setPersistenceWarningState(warning: string | null) {
   }
 }
 
-export function retryPersistOperationsStore():
-  | { ok: true }
-  | { ok: false; error: string } {
-  const stateToSave = pendingMemoryState ?? cachedStoreState
-  if (!stateToSave) {
-    setPersistenceWarningState(null)
-    return { ok: true }
-  }
+export async function retryPersistOperationsStore(
+  context?: StorageLockContext,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (typeof window === "undefined") {
     pendingMemoryState = null
+    pendingOperationsQueue = []
     setPersistenceWarningState(null)
     return { ok: true }
   }
-  try {
-    const serialized = JSON.stringify(stateToSave)
-    window.localStorage.setItem(OPERATIONS_STORAGE_KEY, serialized)
-    cachedStoreRaw = serialized
-    cachedStoreState = stateToSave
-    pendingMemoryState = null
-    syncCatalogAssetsFromInventory(stateToSave.inventory)
-    setPersistenceWarningState(null)
-    window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
-    return { ok: true }
-  } catch {
-    setPersistenceWarningState(OPERATIONS_PERSISTENCE_WARNING_TEXT)
-    return { ok: false, error: OPERATIONS_PERSISTENCE_WARNING_TEXT }
+
+  return withStorageLock(
+    LUMIERE_LOCK_OPS,
+    async (ctx) => {
+      const durableRead = readDurablePendingOpsWithStatus()
+      if (durableRead.status === "corrupted" || durableRead.status === "inaccessible") {
+        return { ok: false as const, error: STORAGE_MESSAGES.saveFailed }
+      }
+      const activeAccountId = getCurrentSignedInAccountId()
+      const queued = [...pendingOperationsQueue].filter((e) =>
+        isSameAccountOwner(e.ownerAccountId, activeAccountId),
+      )
+      const durableOps = durableRead.entries.filter(
+        (d) =>
+          isSameAccountOwner(d.ownerAccountId, activeAccountId) &&
+          !queued.some((q) => q.id === d.id) &&
+          durableOperationHandlers.has(d.opType),
+      )
+
+      if (queued.length === 0 && durableOps.length === 0) {
+        const hasOtherAccountPending =
+          pendingOperationsQueue.length > 0 || readDurablePendingOps().length > 0
+        if (hasOtherAccountPending) {
+          // Another account owns the pending operations; do not replay or discard them.
+          return { ok: true as const }
+        }
+        if (!pendingMemoryState) {
+          setPersistenceWarningState(null)
+          return { ok: true as const }
+        }
+        // Re-read the latest persisted store and re-run migration instead of writing a stale snapshot.
+        pendingMemoryState = null
+        cachedStoreRaw = null
+        cachedStoreState = null
+        setPersistenceWarningState(null)
+        readOperationsStore()
+        if (persistenceWarning) {
+          return { ok: false as const, error: persistenceWarning }
+        }
+        return { ok: true as const }
+      }
+
+      // Always base retries on the latest authoritative persisted state, never a stale full snapshot.
+      const prevPending = pendingMemoryState
+      pendingMemoryState = null
+      cachedStoreRaw = null
+      cachedStoreState = null
+
+      try {
+        let latest = readPersistedOperationsStore()
+        if (!isAuthoritativeOperationsStoreReadable()) {
+          pendingMemoryState = prevPending
+          const errMsg =
+            lastOperationsReadStatus === "inaccessible"
+              ? persistenceWarning ?? STORAGE_MESSAGES.unavailable
+              : STORAGE_MESSAGES.saveFailed
+          setPersistenceWarningState(errMsg)
+          return { ok: false as const, error: errMsg }
+        }
+
+        const applyAndPersist = (
+          entryId: string,
+          runMutator: (draft: OperationsStoreState) => unknown,
+        ): { ok: true } | { ok: false; error: string; superseded?: boolean } => {
+          if (latest.appliedOperationIds?.includes(entryId)) {
+            clearDurablePendingOp(entryId)
+            return { ok: true }
+          }
+          const clone =
+            typeof structuredClone === "function"
+              ? structuredClone(latest)
+              : (JSON.parse(JSON.stringify(latest)) as OperationsStoreState)
+          const prevStock = new Map(
+            clone.inventory.map((item) => [
+              item.assetId,
+              { total: item.totalStock, avail: item.availableStock, rev: item.stockRevision ?? 0 },
+            ]),
+          )
+          const originalLinks = captureOperationLinks(clone)
+          const outcome = runMutator(clone)
+          if (
+            outcome &&
+            typeof outcome === "object" &&
+            "ok" in outcome &&
+            (outcome as { ok: unknown }).ok === false
+          ) {
+            const errMsg =
+              "error" in outcome && typeof (outcome as { error: unknown }).error === "string"
+                ? (outcome as { error: string }).error
+                : STORAGE_MESSAGES.conflict
+            const superseded =
+              "superseded" in outcome && Boolean((outcome as { superseded?: unknown }).superseded)
+            return { ok: false, error: errMsg, superseded }
+          }
+          for (const item of clone.inventory) {
+            const prev = prevStock.get(item.assetId)
+            if (
+              prev &&
+              (item.totalStock !== prev.total || item.availableStock !== prev.avail) &&
+              (item.stockRevision ?? 0) === prev.rev
+            ) {
+              item.stockRevision = prev.rev + 1
+            }
+          }
+          clone.appliedOperationIds = [
+            entryId,
+            ...(clone.appliedOperationIds ?? []).filter((id) => id !== entryId),
+          ].slice(0, 1000)
+          backfillOperationsAccountIds(clone, undefined, originalLinks)
+          const serialized = JSON.stringify(clone)
+          verifiedStorageSetItem(window.localStorage, OPERATIONS_STORAGE_KEY, serialized)
+          latest = clone
+          cachedStoreRaw = serialized
+          cachedStoreState = clone
+          clearDurablePendingOp(entryId)
+          return { ok: true }
+        }
+
+        let firstConflictError: string | null = null
+        for (let i = 0; i < queued.length; i += 1) {
+          const entry = queued[i]
+          const policyCheck = enforceOperationsAuthorization(
+            entry.options?.policy,
+            "retry",
+          )
+          if (!policyCheck.ok) {
+            if (!firstConflictError) firstConflictError = policyCheck.error
+            continue
+          }
+          if (activeAccountId === null || !isSameAccountOwner(entry.ownerAccountId, activeAccountId)) {
+            if (!firstConflictError) {
+              firstConflictError = "Sign in with the account that started this action."
+            }
+            continue
+          }
+          if (entry.options?.authorize) {
+            const authCheck = entry.options.authorize(activeAccountId)
+            if (!authCheck.ok) {
+              if (!firstConflictError) firstConflictError = authCheck.error
+              continue
+            }
+          }
+          if (entry.options?.targetKey) {
+            const lastCommitted = lastCommittedTargetTimestamps.get(entry.options.targetKey)
+            if (lastCommitted !== undefined && entry.createdAtMs < lastCommitted) {
+              pendingOperationsQueue = pendingOperationsQueue.filter((e) => e.id !== entry.id)
+              clearDurablePendingOp(entry.id)
+              if (!firstConflictError) {
+                firstConflictError = "This record has changed. Review it before trying again."
+              }
+              continue
+            }
+          }
+          try {
+            const res = applyAndPersist(entry.id, (draft) => {
+              if (entry.options?.precondition) {
+                const pre = entry.options.precondition(draft)
+                if (!pre.ok) return pre
+              }
+              return entry.mutator(draft)
+            })
+            if (!res.ok) {
+              if (res.superseded) {
+                pendingOperationsQueue = pendingOperationsQueue.filter((e) => e.id !== entry.id)
+                clearDurablePendingOp(entry.id)
+              }
+              if (!firstConflictError) firstConflictError = res.error
+              continue
+            }
+            if (entry.options?.onPersistedAudit) {
+              const auditEntry = entry.options.onPersistedAudit(latest)
+              if (auditEntry) {
+                savePendingWorkflowAudit(auditEntry)
+              }
+            }
+            pendingOperationsQueue = pendingOperationsQueue.filter((e) => e.id !== entry.id)
+          } catch (err) {
+            pendingMemoryState = prevPending
+            const msg = getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT)
+            setPersistenceWarningState(msg)
+            return { ok: false as const, error: msg }
+          }
+        }
+
+        for (const dOp of durableOps) {
+          if (dOp.version !== undefined && dOp.version !== 1) {
+            if (!firstConflictError) {
+              firstConflictError = "This action could not be recovered safely."
+            }
+            continue
+          }
+          const handler = durableOperationHandlers.get(dOp.opType)
+          if (!handler) continue
+          try {
+            const res = applyAndPersist(dOp.id, (draft) =>
+              handler(draft, dOp.payload, dOp.ownerAccountId, dOp.createdAt),
+            )
+            if (!res.ok) {
+              if (res.superseded) {
+                clearDurablePendingOp(dOp.id)
+              }
+              if (!firstConflictError) firstConflictError = res.error
+              continue
+            }
+          } catch (err) {
+            const msg = getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT)
+            setPersistenceWarningState(msg)
+            return { ok: false as const, error: msg }
+          }
+        }
+
+        if (firstConflictError) {
+          syncCatalogAssetsFromInventory(latest.inventory)
+          setPersistenceWarningState(firstConflictError)
+          window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
+          return { ok: false as const, error: firstConflictError }
+        }
+
+        pendingMemoryState = null
+        syncCatalogAssetsFromInventory(latest.inventory)
+        if (pendingOperationsQueue.length === 0 && readDurablePendingOps().length === 0) {
+          setPersistenceWarningState(null)
+        }
+        await reconcilePendingOperationsAuditsCoordinated(ctx)
+        window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
+        if (typeof BroadcastChannel !== "undefined") {
+          try {
+            const ch = new BroadcastChannel("lumiere.operations.sync")
+            ch.postMessage({ key: OPERATIONS_STORAGE_KEY })
+            ch.close()
+          } catch {
+            // Ignore BroadcastChannel errors
+          }
+        }
+        return { ok: true as const }
+      } catch (err) {
+        pendingMemoryState = prevPending
+        const msg = getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT)
+        setPersistenceWarningState(msg)
+        return { ok: false as const, error: msg }
+      }
+    },
+    context,
+  )
+}
+
+export async function reconcileDurablePendingOperationsCoordinated(
+  context?: StorageLockContext,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const durableRead = readDurablePendingOpsWithStatus()
+  if (durableRead.status === "corrupted" || durableRead.status === "inaccessible") {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
   }
+  const activeAccountId = getCurrentSignedInAccountId()
+  if (activeAccountId === null) {
+    return { ok: true }
+  }
+  const durableOps = durableRead.entries.filter(
+    (d) =>
+      isSameAccountOwner(d.ownerAccountId, activeAccountId) &&
+      durableOperationHandlers.has(d.opType),
+  )
+  if (durableOps.length === 0) return { ok: true }
+  return retryPersistOperationsStore(context)
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("lumiere-auth-signed-in", () => {
+    void reconcileDurablePendingOperationsCoordinated()
+  })
 }
 
 export function useOperationsPersistenceWarning(): {
   warning: string | null
-  retry: () => { ok: true } | { ok: false; error: string }
+  retry: () => Promise<{ ok: true } | { ok: false; error: string }>
 } {
   const [warning, setWarning] = useState<string | null>(() =>
     getOperationsPersistenceWarning(),
@@ -1991,59 +2732,239 @@ export function useOperationsPersistenceWarning(): {
   }
 }
 
-export function readOperationsStore(): OperationsStoreState {
-  if (pendingMemoryState) {
-    return pendingMemoryState
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value))
+}
+
+function isOptionalObjectArray(
+  value: unknown,
+  requiredKeys?: string[],
+  allRequiredKeys?: string[],
+): boolean {
+  if (value === undefined) return true
+  if (!Array.isArray(value)) return false
+  for (const entry of value) {
+    if (!isPlainObject(entry)) return false
+    if (requiredKeys && requiredKeys.length > 0) {
+      const hasValidKey = requiredKeys.some(
+        (k) => typeof entry[k] === "string" && (entry[k] as string).length > 0,
+      )
+      if (!hasValidKey) return false
+    }
+    if (allRequiredKeys && allRequiredKeys.length > 0) {
+      const hasAllKeys = allRequiredKeys.every(
+        (k) => typeof entry[k] === "string" && (entry[k] as string).length > 0,
+      )
+      if (!hasAllKeys) return false
+    }
+  }
+  return true
+}
+
+function isOptionalPlainObject(value: unknown, allRequiredKeys?: string[]): boolean {
+  if (value === undefined || value === null) return true
+  if (!isPlainObject(value)) return false
+  if (allRequiredKeys && allRequiredKeys.length > 0) {
+    return allRequiredKeys.every(
+      (k) => typeof value[k] === "string" && (value[k] as string).length > 0,
+    )
+  }
+  return true
+}
+
+function isValidOperationsStoreShape(parsed: unknown): parsed is OperationsStoreState {
+  if (!isPlainObject(parsed)) return false
+  if (!Array.isArray(parsed.orderRequests) || !Array.isArray(parsed.inventory)) {
+    return false
+  }
+  for (const item of parsed.inventory) {
+    if (!isPlainObject(item) || typeof item.assetId !== "string" || !item.assetId) {
+      return false
+    }
+  }
+  for (const ord of parsed.orderRequests) {
+    if (!isPlainObject(ord) || typeof ord.eventId !== "string" || !ord.eventId) {
+      return false
+    }
+    if (
+      !isOptionalObjectArray(ord.stockLines, ["assetId"]) ||
+      !isOptionalObjectArray(ord.rentals, ["id"]) ||
+      !isOptionalObjectArray(ord.crewAssignments, ["id", "crewEmail"]) ||
+      !isOptionalObjectArray(ord.eventRoster, ["crewEmail", "crewName", "email", "name"]) ||
+      !isOptionalObjectArray(ord.eventAssignments, ["id", "crewEmail"]) ||
+      !isOptionalObjectArray(ord.eventSchedules, ["crewEmail", "id"]) ||
+      !isOptionalObjectArray(ord.teamLeadHistory, ["id", "newLeadEmail"], ["changedAt"]) ||
+      !isOptionalObjectArray(ord.loadingChecklistHistory, undefined, ["submittedAt", "submittedByEmail"]) ||
+      !isOptionalObjectArray(ord.returnChecklistHistory, undefined, ["submittedAt", "submittedByEmail"]) ||
+      !isOptionalObjectArray(ord.dispatchBatches, ["id"]) ||
+      !isOptionalObjectArray(ord.migrationReviewFlags, ["code", "id"]) ||
+      !isOptionalObjectArray(ord.migrationResolutionHistory, undefined, ["id", "resolvedAt"]) ||
+      !isOptionalObjectArray(ord.eventContributions, undefined, ["id", "crewEmail", "manilaDate"])
+    ) {
+      return false
+    }
+    if (
+      !isOptionalPlainObject(ord.outboundDeparture, ["confirmedAt", "confirmedByEmail"]) ||
+      !isOptionalPlainObject(ord.venueArrival, ["submittedAt", "submittedByEmail"]) ||
+      !isOptionalPlainObject(ord.pullOutConfirmation) ||
+      !isOptionalPlainObject(ord.postEventPullOut, ["confirmedAt", "confirmedByEmail"]) ||
+      !isOptionalPlainObject(ord.warehouseArrival, ["submittedAt", "submittedByEmail"]) ||
+      !isOptionalPlainObject(ord.returnChecklist, ["submittedAt", "submittedByEmail"]) ||
+      !isOptionalPlainObject(ord.loadingChecklist, ["submittedAt", "submittedByEmail"])
+    ) {
+      return false
+    }
+    if (Array.isArray(ord.dispatchBatches)) {
+      for (const batch of ord.dispatchBatches) {
+        if (isPlainObject(batch) && batch.items !== undefined) {
+          if (!isOptionalObjectArray(batch.items, ["manifestLineId", "assetId", "itemCode"], ["name"])) {
+            return false
+          }
+          for (const item of batch.items as Record<string, unknown>[]) {
+            if (typeof item.plannedQty !== "number" || !Number.isFinite(item.plannedQty)) {
+              return false
+            }
+          }
+        }
+      }
+    }
+  }
+  const optionalArrays = [
+    "fabricationJobs",
+    "afterShiftPhotos",
+    "incidentReports",
+    "deficitQueue",
+    "acquisitions",
+    "vendors",
+    "cancelledEvents",
+    "leaveLetters",
+    "crewNotificationDeliveries",
+    "customInventoryCategories",
+    "deletedInventoryCategories",
+    "stockAdjustments",
+    "appliedOperationIds",
+    "deletedVendorIds",
+  ] as const
+  for (const key of optionalArrays) {
+    if (parsed[key] !== undefined && !Array.isArray(parsed[key])) {
+      return false
+    }
+  }
+  if (Array.isArray(parsed.fabricationJobs)) {
+    for (const job of parsed.fabricationJobs) {
+      if (!isPlainObject(job) || typeof job.id !== "string" || !job.id) return false
+      if (
+        !isOptionalObjectArray(job.submissions, ["id"]) ||
+        !isOptionalObjectArray(job.correctionRequests, ["id"]) ||
+        !isOptionalObjectArray(job.schedules, ["crewEmail", "id"]) ||
+        !isOptionalObjectArray(job.assignments, ["id"]) ||
+        !isOptionalObjectArray(job.contributions, undefined, ["id", "crewEmail", "manilaDate"]) ||
+        !isOptionalObjectArray(job.groupProgressReports, undefined, ["id", "manilaDate"]) ||
+        !isOptionalObjectArray(job.migrationReviewFlags, ["code"]) ||
+        !isOptionalObjectArray(job.migrationResolutionHistory, undefined, ["id", "resolvedAt"])
+      ) {
+        return false
+      }
+    }
+  }
+  if (Array.isArray(parsed.vendors)) {
+    for (const v of parsed.vendors) {
+      if (!isPlainObject(v) || typeof v.id !== "string" || !v.id) return false
+    }
+  }
+  if (
+    !isOptionalObjectArray(parsed.stockAdjustments, ["id"]) ||
+    !isOptionalObjectArray(parsed.afterShiftPhotos, ["id"]) ||
+    !isOptionalObjectArray(parsed.incidentReports, ["id"]) ||
+    !isOptionalObjectArray(parsed.deficitQueue, ["id"]) ||
+    !isOptionalObjectArray(parsed.acquisitions, ["id"])
+  ) {
+    return false
+  }
+  if (
+    parsed.deletedInventoryCategoryTimestamps !== undefined &&
+    !isPlainObject(parsed.deletedInventoryCategoryTimestamps)
+  ) {
+    return false
+  }
+  if (parsed.categoryGenerations !== undefined && !isPlainObject(parsed.categoryGenerations)) {
+    return false
+  }
+  return true
+}
+
+function readPersistedOperationsStore(): OperationsStoreState {
+  const directory = getState().accounts
+  if (directory !== cachedDirectory) {
+    cachedDirectory = directory
+    if (pendingMemoryState) pendingMemoryState = backfillOperationsAccountIds(pendingMemoryState).state
+    if (cachedStoreState) cachedStoreState = backfillOperationsAccountIds(cachedStoreState).state
   }
   if (typeof window === "undefined") {
     const initial = buildInitialOperationsStore()
     syncCatalogAssetsFromInventory(initial.inventory)
     return initial
   }
+  let raw: string | null = null
+  let readAttempted = false
   try {
-    const raw = window.localStorage.getItem(OPERATIONS_STORAGE_KEY)
+    raw = window.localStorage.getItem(OPERATIONS_STORAGE_KEY)
+    readAttempted = true
     if (raw && raw === cachedStoreRaw && cachedStoreState) {
+      operationsStorageCorrupted = false
+      lastOperationsReadStatus = "valid"
       return cachedStoreState
     }
-    if (!raw) {
+    if (raw === null) {
+      operationsStorageCorrupted = false
+      lastOperationsReadStatus = "missing"
       const seeded = buildInitialOperationsStore()
       const serialized = JSON.stringify(seeded)
-      window.localStorage.setItem(OPERATIONS_STORAGE_KEY, serialized)
+      verifiedStorageSetItem(window.localStorage, OPERATIONS_STORAGE_KEY, serialized)
       cachedStoreRaw = serialized
       cachedStoreState = seeded
+      lastOperationsReadStatus = "valid"
       syncCatalogAssetsFromInventory(seeded.inventory)
       return seeded
     }
-    const parsed = JSON.parse(raw) as OperationsStoreState
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !Array.isArray(parsed.orderRequests)
-    ) {
-      const seeded = buildInitialOperationsStore()
-      const serialized = JSON.stringify(seeded)
-      window.localStorage.setItem(OPERATIONS_STORAGE_KEY, serialized)
-      cachedStoreRaw = serialized
-      cachedStoreState = seeded
-      syncCatalogAssetsFromInventory(seeded.inventory)
-      return seeded
+    const parsed = JSON.parse(raw) as OperationsStoreState & { schemaVersion?: unknown }
+    if (!isValidOperationsStoreShape(parsed)) {
+      // Preserve malformed stored data in localStorage; never overwrite with demo seed.
+      operationsStorageCorrupted = true
+      lastOperationsReadStatus = "corrupted"
+      const fallback = cachedStoreState ?? buildInitialOperationsStore()
+      cachedStoreState = fallback
+      syncCatalogAssetsFromInventory(fallback.inventory)
+      setPersistenceWarningState(STORAGE_MESSAGES.saveFailed)
+      return fallback
     }
+    if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > 1) {
+      operationsStorageCorrupted = true
+      lastOperationsReadStatus = "unsupported"
+      const fallback = cachedStoreState ?? buildInitialOperationsStore()
+      cachedStoreState = fallback
+      syncCatalogAssetsFromInventory(fallback.inventory)
+      setPersistenceWarningState(STORAGE_MESSAGES.saveFailed)
+      return fallback
+    }
+    operationsStorageCorrupted = false
+    lastOperationsReadStatus = "valid"
     const migrated = migrateOperationsStore(parsed)
     const migratedRaw = JSON.stringify(migrated)
     if (migratedRaw !== raw) {
       try {
-        window.localStorage.setItem(OPERATIONS_STORAGE_KEY, migratedRaw)
+        verifiedStorageSetItem(window.localStorage, OPERATIONS_STORAGE_KEY, migratedRaw)
         cachedStoreRaw = migratedRaw
         cachedStoreState = migrated
-        pendingMemoryState = null
-        setPersistenceWarningState(null)
-      } catch {
-        // Preserve previous serialized value in localStorage, retain migrated state in memory,
-        // and surface the persistent unsaved warning + Retry.
+        if (pendingOperationsQueue.length === 0) {
+          pendingMemoryState = null
+          setPersistenceWarningState(null)
+        }
+      } catch (err) {
         cachedStoreRaw = raw
         cachedStoreState = migrated
         pendingMemoryState = migrated
-        setPersistenceWarningState(OPERATIONS_PERSISTENCE_WARNING_TEXT)
+        setPersistenceWarningState(getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT))
       }
     } else {
       cachedStoreRaw = raw
@@ -2051,7 +2972,17 @@ export function readOperationsStore(): OperationsStoreState {
     }
     syncCatalogAssetsFromInventory(migrated.inventory)
     return migrated
-  } catch {
+  } catch (err) {
+    if (raw !== null) {
+      operationsStorageCorrupted = true
+      lastOperationsReadStatus = "corrupted"
+    } else if (!readAttempted) {
+      lastOperationsReadStatus = "inaccessible"
+    } else {
+      // Seeding initial store failed to write
+      lastOperationsReadStatus = "inaccessible"
+    }
+    setPersistenceWarningState(getStorageErrorMessage(err, STORAGE_MESSAGES.saveFailed))
     if (cachedStoreState) return cachedStoreState
     const fallback = buildInitialOperationsStore()
     cachedStoreRaw = null
@@ -2061,19 +2992,76 @@ export function readOperationsStore(): OperationsStoreState {
   }
 }
 
+export function isAuthoritativeOperationsStoreReadable(): boolean {
+  if (typeof window === "undefined") return true
+  return (
+    !operationsStorageCorrupted &&
+    (lastOperationsReadStatus === "valid" || lastOperationsReadStatus === "missing")
+  )
+}
+
+export function readAuthoritativeOperationsStore():
+  | { ok: true; state: OperationsStoreState }
+  | { ok: false; status: OperationsReadStatus; error: string } {
+  const state = readPersistedOperationsStore()
+  if (!isAuthoritativeOperationsStoreReadable()) {
+    return {
+      ok: false,
+      status: lastOperationsReadStatus,
+      error:
+        lastOperationsReadStatus === "inaccessible"
+          ? STORAGE_MESSAGES.unavailable
+          : STORAGE_MESSAGES.saveFailed,
+    }
+  }
+  return { ok: true, state }
+}
+
+export function readOperationsStore(): OperationsStoreState {
+  // Always return confirmed persisted state (or cached read-only view on temporary read failure),
+  // never uncommitted pending mutations.
+  return readPersistedOperationsStore()
+}
+
+export function isOperationsStorageCorrupted(): boolean {
+  return operationsStorageCorrupted
+}
+
 export function writeOperationsStore(
   next: OperationsStoreState,
   options?: { rollbackOnStorageFailure?: boolean },
 ): OperationsStoreState {
   if (typeof window !== "undefined") {
+    if (
+      operationsStorageCorrupted ||
+      lastOperationsReadStatus === "inaccessible" ||
+      lastOperationsReadStatus === "unsupported"
+    ) {
+      const err = new Error(
+        lastOperationsReadStatus === "inaccessible"
+          ? "Operations storage is inaccessible and cannot be overwritten."
+          : "Operations storage is corrupted and cannot be overwritten.",
+      )
+      if (options?.rollbackOnStorageFailure) {
+        throw err
+      }
+      setPersistenceWarningState(
+        lastOperationsReadStatus === "inaccessible"
+          ? STORAGE_MESSAGES.unavailable
+          : STORAGE_MESSAGES.saveFailed,
+      )
+      return cachedStoreState ?? next
+    }
     const serialized = JSON.stringify(next)
     try {
-      window.localStorage.setItem(OPERATIONS_STORAGE_KEY, serialized)
+      verifiedStorageSetItem(window.localStorage, OPERATIONS_STORAGE_KEY, serialized)
       cachedStoreRaw = serialized
       cachedStoreState = next
-      pendingMemoryState = null
+      if (pendingOperationsQueue.length === 0) {
+        pendingMemoryState = null
+        setPersistenceWarningState(null)
+      }
       syncCatalogAssetsFromInventory(next.inventory)
-      setPersistenceWarningState(null)
       window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
       if (typeof BroadcastChannel !== "undefined") {
         try {
@@ -2089,12 +3077,10 @@ export function writeOperationsStore(
       if (options?.rollbackOnStorageFailure) {
         throw err
       }
-      // Preserve previously saved localStorage records, keep pending changes in memory,
-      // and surface the explicit persistence warning.
-      cachedStoreState = next
+      // Preserve previously saved localStorage records and surface the explicit persistence warning.
       pendingMemoryState = next
       syncCatalogAssetsFromInventory(next.inventory)
-      setPersistenceWarningState(OPERATIONS_PERSISTENCE_WARNING_TEXT)
+      setPersistenceWarningState(getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT))
       window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
       return next
     }
@@ -2105,13 +3091,69 @@ export function writeOperationsStore(
 
 export function mutateOperationsStore<T>(
   mutator: (draft: OperationsStoreState) => T,
-  options?: { rollbackOnStorageFailure?: boolean },
+  options?: {
+    operationId?: string
+    targetKey?: string
+    rollbackOnStorageFailure?: boolean
+    policy?: OperationsAuthorizationPolicy | (() => OperationsAuthorizationPolicy)
+    authorize?: (activeAccountId: number | null) => { ok: true } | { ok: false; error: string }
+    precondition?: (draft: OperationsStoreState) => { ok: true } | { ok: false; error: string; superseded?: boolean }
+    onPersistedAudit?: (draft: OperationsStoreState) => PendingWorkflowAuditEntry | null
+    recovery?: { opType: string; payload: unknown; ownerAccountId?: number | null; operationId?: string }
+  },
 ): T {
-  const current = readOperationsStore()
+  const policyCheck = enforceOperationsAuthorization(
+    options?.policy,
+    "submit",
+  )
+  if (!policyCheck.ok) {
+    return {
+      ...policyCheck,
+      savedToStorage: false,
+    } as T
+  }
+  if (options?.authorize) {
+    const authCheck = options.authorize(getCurrentSignedInAccountId())
+    if (!authCheck.ok) {
+      return {
+        ...authCheck,
+        savedToStorage: false,
+      } as T
+    }
+  }
+  // Always read the latest authoritative persisted state, never a stale pendingMemoryState snapshot.
+  const current = readPersistedOperationsStore()
+  if (
+    operationsStorageCorrupted ||
+    (typeof window !== "undefined" &&
+      lastOperationsReadStatus !== "valid" &&
+      lastOperationsReadStatus !== "missing")
+  ) {
+    const errMsg =
+      lastOperationsReadStatus === "inaccessible"
+        ? persistenceWarning ?? STORAGE_MESSAGES.unavailable
+        : STORAGE_MESSAGES.saveFailed
+    if (options?.rollbackOnStorageFailure) {
+      throw new Error(errMsg)
+    }
+    return {
+      ok: false,
+      error: errMsg,
+      savedToStorage: false,
+      persistenceWarning: errMsg,
+    } as T
+  }
   const clone =
     typeof structuredClone === "function"
       ? structuredClone(current)
       : (JSON.parse(JSON.stringify(current)) as OperationsStoreState)
+  const prevStock = new Map(
+    clone.inventory.map((item) => [
+      item.assetId,
+      { total: item.totalStock, avail: item.availableStock, rev: item.stockRevision ?? 0 },
+    ]),
+  )
+  const originalLinks = captureOperationLinks(clone)
   const result = mutator(clone)
   if (
     result &&
@@ -2121,18 +3163,103 @@ export function mutateOperationsStore<T>(
   ) {
     return result
   }
-  writeOperationsStore(clone, options)
-  if (
-    persistenceWarning &&
-    result &&
-    typeof result === "object" &&
-    "ok" in result
-  ) {
-    return {
-      ...result,
-      savedToStorage: false,
-      persistenceWarning,
-    } as T
+  for (const item of clone.inventory) {
+    const prev = prevStock.get(item.assetId)
+    if (
+      prev &&
+      (item.totalStock !== prev.total || item.availableStock !== prev.avail) &&
+      (item.stockRevision ?? 0) === prev.rev
+    ) {
+      item.stockRevision = prev.rev + 1
+    }
+  }
+  const logicalOpId = options?.recovery?.operationId ?? options?.operationId
+  if (logicalOpId) {
+    clone.appliedOperationIds = [
+      logicalOpId,
+      ...(clone.appliedOperationIds ?? []).filter((id) => id !== logicalOpId),
+    ].slice(0, 1000)
+  }
+  backfillOperationsAccountIds(clone, undefined, originalLinks)
+  const prevWarning = persistenceWarning
+  const prevPendingCount = pendingOperationsQueue.length
+  let writeFailed = false
+  if (typeof window !== "undefined") {
+    const serialized = JSON.stringify(clone)
+    try {
+      verifiedStorageSetItem(window.localStorage, OPERATIONS_STORAGE_KEY, serialized)
+      cachedStoreRaw = serialized
+      cachedStoreState = clone
+      if (logicalOpId) {
+        pendingOperationsQueue = pendingOperationsQueue.filter((e) => e.id !== logicalOpId)
+        clearDurablePendingOp(logicalOpId)
+      }
+      if (options?.targetKey) {
+        lastCommittedTargetTimestamps.set(options.targetKey, Date.now())
+        pendingOperationsQueue = pendingOperationsQueue.filter(
+          (e) => e.options?.targetKey !== options.targetKey,
+        )
+      }
+      if (
+        (prevPendingCount === 0 || pendingOperationsQueue.length === 0) &&
+        readDurablePendingOps().length === 0
+      ) {
+        pendingMemoryState = null
+        setPersistenceWarningState(null)
+      }
+      syncCatalogAssetsFromInventory(clone.inventory)
+      window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("lumiere.operations.sync")
+          ch.postMessage({ key: OPERATIONS_STORAGE_KEY })
+          ch.close()
+        } catch {
+          // Ignore BroadcastChannel errors
+        }
+      }
+    } catch (err) {
+      if (options?.rollbackOnStorageFailure) {
+        throw err
+      }
+      writeFailed = true
+      setPersistenceWarningState(getStorageErrorMessage(err, OPERATIONS_PERSISTENCE_WARNING_TEXT))
+      window.dispatchEvent(new CustomEvent(OPERATIONS_EVENT))
+    }
+  } else {
+    syncCatalogAssetsFromInventory(clone.inventory)
+  }
+  if (writeFailed) {
+    const ownerAccountId =
+      options?.recovery?.ownerAccountId ?? getCurrentSignedInAccountId()
+    const opId =
+      logicalOpId ?? `pending-op-${Date.now()}-${pendingOperationsQueue.length + 1}`
+    pendingOperationsQueue = [
+      ...pendingOperationsQueue.filter((e) => e.id !== opId),
+      {
+        id: opId,
+        ownerAccountId,
+        createdAtMs: Date.now(),
+        mutator,
+        options,
+      },
+    ]
+    if (options?.recovery) {
+      saveDurablePendingOp({
+        id: opId,
+        ownerAccountId,
+        opType: options.recovery.opType,
+        payload: options.recovery.payload,
+        createdAt: new Date().toISOString(),
+      })
+    }
+    if (result && typeof result === "object" && "ok" in result) {
+      return {
+        ...result,
+        savedToStorage: false,
+        persistenceWarning: persistenceWarning ?? prevWarning,
+      } as T
+    }
   }
   if (result && typeof result === "object" && "ok" in result) {
     return {
@@ -2143,11 +3270,32 @@ export function mutateOperationsStore<T>(
   return result
 }
 
+export async function mutateOperationsStoreCoordinated<T>(
+  mutator: (draft: OperationsStoreState) => T,
+  options?: {
+    operationId?: string
+    targetKey?: string
+    rollbackOnStorageFailure?: boolean
+    policy?: OperationsAuthorizationPolicy | (() => OperationsAuthorizationPolicy)
+    authorize?: (activeAccountId: number | null) => { ok: true } | { ok: false; error: string }
+    precondition?: (draft: OperationsStoreState) => { ok: true } | { ok: false; error: string; superseded?: boolean }
+    onPersistedAudit?: (draft: OperationsStoreState) => PendingWorkflowAuditEntry | null
+    recovery?: { opType: string; payload: unknown; ownerAccountId?: number | null; operationId?: string }
+  },
+  context?: StorageLockContext,
+): Promise<T> {
+  return withStorageLock(
+    LUMIERE_LOCK_OPS,
+    () => mutateOperationsStore(mutator, options),
+    context,
+  )
+}
+
 export function subscribeOperationsStore(
   onStoreChange: () => void,
 ): () => void {
   if (typeof window === "undefined") {
-    return () => {}
+    return () => { }
   }
   const onStorage = (e: StorageEvent) => {
     if (
@@ -2155,9 +3303,6 @@ export function subscribeOperationsStore(
       e.key === OPERATIONS_STORAGE_KEY ||
       e.key === "lumiere.demo.store"
     ) {
-      if (e.key === OPERATIONS_STORAGE_KEY) {
-        pendingMemoryState = null
-      }
       onStoreChange()
     }
   }
@@ -2353,6 +3498,7 @@ export function tryAutoCompleteWarehouseDispatch(
 
   const now = new Date().toISOString()
   order.warehouseClosed = true
+  order.closedByAccountId = resolveOpsAccountId(actor)
   order.closedByEmail = actor.email
   order.closedByName = actor.name
   order.closedAt = now
@@ -2407,6 +3553,34 @@ export function canUpdateManifestBeforeDeparture(
   )
 }
 
+export function archiveAndInvalidateLoadingChecklist(
+  order: WarehouseOrderRequest,
+  reason?: string,
+  now = new Date().toISOString(),
+): void {
+  const existing = order.loadingChecklist
+  if (!existing) return
+  const history = order.loadingChecklistHistory ?? []
+  const alreadyArchived = history.some(
+    (h) =>
+      h.submittedAt === existing.submittedAt &&
+      h.submittedByEmail === existing.submittedByEmail &&
+      (h.submittedByAccountId === undefined ||
+        existing.submittedByAccountId === undefined ||
+        h.submittedByAccountId === existing.submittedByAccountId),
+  )
+  if (!alreadyArchived) {
+    order.loadingChecklistHistory = [
+      ...history,
+      {
+        ...existing,
+        ...(reason ? { invalidationReason: reason, invalidatedAt: now } : {}),
+      },
+    ]
+  }
+  order.loadingChecklist = undefined
+}
+
 export function autoReleaseApprovedOrderManifest(
   draft: Pick<OperationsStoreState, "inventory">,
   order: WarehouseOrderRequest,
@@ -2445,8 +3619,13 @@ export function autoReleaseApprovedOrderManifest(
       changed = true
     }
 
-    if (line.releasedForLoadQty !== line.allocatedQty) {
-      line.releasedForLoadQty = line.allocatedQty
+    const targetReleased = Math.max(
+      line.allocatedQty,
+      Number(line.loadedQty) || 0,
+      Number(line.dispatchedQty) || 0,
+    )
+    if (line.releasedForLoadQty !== targetReleased) {
+      line.releasedForLoadQty = targetReleased
       releasedChanged = true
       changed = true
     }
@@ -2462,7 +3641,11 @@ export function autoReleaseApprovedOrderManifest(
   }
 
   if (releasedChanged && order.loadingChecklist) {
-    order.loadingChecklist = undefined
+    archiveAndInvalidateLoadingChecklist(
+      order,
+      "Released loading quantities normalized to match stock allocations.",
+      now,
+    )
   }
 
   return changed

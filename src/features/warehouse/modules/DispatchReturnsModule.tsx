@@ -403,21 +403,21 @@ export default function DispatchReturnsModule({
       onSelectBatch={setWorkspaceBatchId}
       manifest={manifestLines}
       readOnly={embedded}
-      onMarkLoaded={(batch, counts) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Loaded", counts })
+      onMarkLoaded={async (batch, counts) => {
+        const res = await advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Loaded", counts })
         notifyMutationResult(notify, res, "Batch " + batch.id + " marked as loaded.")
         return res
       }}
-      onMarkInTransit={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Outbound in transit" })
+      onMarkInTransit={async (batch) => {
+        const res = await advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Outbound in transit" })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as outbound in transit.")
       }}
-      onMarkDelivered={(batch, evidence) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Delivered", evidence })
+      onMarkDelivered={async (batch, evidence) => {
+        const res = await advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Delivered", evidence })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as delivered.")
       }}
-      onRecordArrival={(batch, checkpoint, evidence) => {
-        const res = submitArrivalCheckpoint(actor, {
+      onRecordArrival={async (batch, checkpoint, evidence) => {
+        const res = await submitArrivalCheckpoint(actor, {
           eventId: batch.eventId,
           batchId: batch.id,
           checkpoint,
@@ -428,8 +428,8 @@ export default function DispatchReturnsModule({
         notifyMutationResult(notify, res, `${checkpoint} recorded for ${batch.id}.`)
         return res
       }}
-      onRetryPersistArrival={(batch, checkpoint) => {
-        const res = retryPersistOperationsStore()
+      onRetryPersistArrival={async (batch, checkpoint) => {
+        const res = await retryPersistOperationsStore()
         if (!res.ok) {
           notify(res.error, "error")
           return { status: "pending", error: res.error }
@@ -437,8 +437,8 @@ export default function DispatchReturnsModule({
         notify(`${checkpoint} recorded for ${batch.id}.`, "success")
         return { status: "saved" }
       }}
-      onStartReturn={(batch, evidence) => {
-        const res = confirmPostEventPullOut(actor, batch.eventId, {
+      onStartReturn={async (batch, evidence) => {
+        const res = await confirmPostEventPullOut(actor, batch.eventId, {
           batchId: batch.id,
           photoUrl: evidence.photoUrls[0],
           photoUrls: evidence.photoUrls,
@@ -447,8 +447,8 @@ export default function DispatchReturnsModule({
         notifyMutationResult(notify, res, "Return loading started for trip " + batch.id + ".")
         return res
       }}
-      onRetryPersistPullOut={(batch) => {
-        const res = retryPersistOperationsStore()
+      onRetryPersistPullOut={async (batch) => {
+        const res = await retryPersistOperationsStore()
         if (!res.ok) {
           notify(res.error, "error")
           return { status: "pending", error: res.error }
@@ -456,23 +456,23 @@ export default function DispatchReturnsModule({
         notify(`Return loading started for trip ${batch.id}.`, "success")
         return { status: "saved" }
       }}
-      onMarkReturnInTransit={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Return in transit" })
+      onMarkReturnInTransit={async (batch) => {
+        const res = await advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Return in transit" })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as return in transit.")
       }}
-      onMarkReturned={(batch) => {
-        const res = advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Returned" })
+      onMarkReturned={async (batch) => {
+        const res = await advanceDispatchBatchStage(actor, { eventId: batch.eventId, batchId: batch.id, nextStage: "Returned" })
         notifyMutationResult(notify, res, "Trip " + batch.id + " marked as returned.")
       }}
-      onUpdateBatch={(batch, patch) => {
-        const res = updateDispatchBatchDetails(actor, {
+      onUpdateBatch={async (batch, patch) => {
+        const res = (await updateDispatchBatchDetails(actor, {
           eventId: order.eventId,
           batchId: batch.id,
           vehicleType: patch.vehicleType,
           plateNumber: patch.plateNumber,
           driverName: patch.driverName,
           handoffNotes: patch.handoffNotes,
-        }) as { ok: true; savedToStorage?: boolean; persistenceWarning?: string } | { ok: false; error: string }
+        })) as { ok: true; savedToStorage?: boolean; persistenceWarning?: string } | { ok: false; error: string }
         notifyMutationResult(notify, res, res.ok ? `Batch ${batch.id} updated.` : "")
         if (!res.ok) return { status: "error", error: res.error }
         if (res.savedToStorage === false || getOperationsPersistenceWarning()) {
@@ -483,8 +483,8 @@ export default function DispatchReturnsModule({
         }
         return { status: "saved" }
       }}
-      onRetryPersistBatch={(batch) => {
-        const res = retryPersistOperationsStore()
+      onRetryPersistBatch={async (batch) => {
+        const res = await retryPersistOperationsStore()
         if (!res.ok) {
           notify(res.error)
           return { status: "pending", error: res.error }
@@ -629,7 +629,7 @@ export default function DispatchReturnsModule({
           return (
             <form
               className="space-y-4"
-              onSubmit={(event) => {
+              onSubmit={async (event) => {
                 event.preventDefault()
                 if (!canSaveLoadingTime) {
                   notify(
@@ -639,7 +639,7 @@ export default function DispatchReturnsModule({
                   )
                   return
                 }
-                const result = scheduleWarehouseLoading(actor, order.eventId, loadingSchedule.time)
+                const result = await scheduleWarehouseLoading(actor, order.eventId, loadingSchedule.time)
                 notifyMutationResult(notify, result, "Warehouse loading time saved.")
                 if (result.ok && !getOperationsPersistenceWarning()) setLoadingSchedule(null)
               }}
@@ -673,10 +673,6 @@ export default function DispatchReturnsModule({
                   <span className="text-sm font-semibold text-foreground">
                     Loading starts
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-line bg-elev/70 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    <Clock3 size={12} aria-hidden="true" />
-                    <span>PHT · UTC+8</span>
-                  </span>
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -685,6 +681,8 @@ export default function DispatchReturnsModule({
                       editable
                       aria-label="Loading starts date (Manila time)"
                       value={datePart}
+                      today={todayManila}
+                      defaultFocusDate={eventStartDatePart}
                       max={eventStartDatePart || undefined}
                       onChange={(d) => updateLoadingParts(d, timePart)}
                       className="border-line bg-card dark:border-[#383838]! dark:bg-[#202020]!"
@@ -745,26 +743,12 @@ export default function DispatchReturnsModule({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-elev/40 px-3 py-2 text-xs text-muted-foreground">
-                <span
-                  aria-hidden="true"
-                  className={cx(
-                    "size-1.5 shrink-0 rounded-full",
-                    afterEventStart
-                      ? "bg-rose-400"
-                      : previewMs !== null
-                        ? "bg-emerald-400"
-                        : "bg-muted-foreground/50",
-                  )}
-                />
-                <span>
-                  {afterEventStart
-                    ? "Choose a loading time at or before the event start."
-                    : previewMs !== null
-                      ? `${formatManilaDateTimeShort(previewMs)} (Manila time)`
-                      : "Select a date and time to preview the dispatch schedule."}
-                </span>
-              </div>
+              {afterEventStart && (
+                <div role="alert" className="flex items-center gap-2 rounded-lg border border-line bg-elev/40 px-3 py-2 text-xs text-muted-foreground">
+                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-rose-400" />
+                  Choose a loading time at or before the event start.
+                </div>
+              )}
 
               <div className="-mx-5 flex justify-end gap-2 border-t border-line px-5 pt-4">
                 <Button type="button" variant="outline" onClick={() => setLoadingSchedule(null)}>Cancel</Button>
@@ -935,8 +919,8 @@ export default function DispatchReturnsModule({
                 <Button
                   type="button"
                   disabled={!canSubmit}
-                  onClick={() => {
-                    const res = createDispatchBatch(actor, {
+                  onClick={async () => {
+                    const res = await createDispatchBatch(actor, {
                       eventId: order.eventId,
                       direction: createBatchDir,
                       vehicleType: batchVehicleType,
@@ -971,8 +955,8 @@ export default function DispatchReturnsModule({
               <Button
                 type="button"
                 variant="danger"
-                onClick={() => {
-                  const res = cancelDispatchBatch(actor, {
+                onClick={async () => {
+                  const res = await cancelDispatchBatch(actor, {
                     eventId: batchToDelete.eventId,
                     batchId: batchToDelete.id,
                     deleteFromDispatch: true,
@@ -1047,8 +1031,8 @@ export default function DispatchReturnsModule({
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      const res = reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
+                    onClick={async () => {
+                      const res = await reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
                         verifiedQty: Number(lrDraft.qty),
                         reason: lrDraft.reason,
                       })

@@ -1280,8 +1280,8 @@ function VerificationDetailBody({
     (c) => !c.resolvedAt,
   )
 
-  const handleApprove = () => {
-    const res = approveProductionJobFinishedWork(actor, job.id, {
+  const handleApprove = async () => {
+    const res = await approveProductionJobFinishedWork(actor, job.id, {
       checklist: {
         fullQuantityFinished: true,
         matchesClientApprovedSpec: true,
@@ -1294,11 +1294,11 @@ function VerificationDetailBody({
       res,
       `Items approved · ${job.spec.name} (${job.spec.requestedQty}) Ready to Load.`,
     )
-    if (res.ok) onHandled()
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) onHandled()
   }
 
-  const handleSendBack = () => {
-    const res = requestProductionJobCorrections(actor, {
+  const handleSendBack = async () => {
+    const res = await requestProductionJobCorrections(actor, {
       jobId: job.id,
       explanation: sendBack.reason,
       responsibleCrewEmails: sendBack.responsibleWorkers,
@@ -1308,7 +1308,7 @@ function VerificationDetailBody({
       res,
       `Sent back · ${job.spec.name} returned for rework.`,
     )
-    if (res.ok) onHandled()
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) onHandled()
   }
 
   return (
@@ -1631,17 +1631,6 @@ function VerificationDetailBody({
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
-                        aria-label="Approve Finished Work"
-                        title="Approve finished work when counted items match client-approved specifications."
-                        disabled={!canApprove}
-                        className="bg-success! text-white! hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-success/30 disabled:bg-success/15! disabled:text-foreground/45! disabled:opacity-100"
-                        onClick={handleApprove}
-                      >
-                        <CheckCircle2 size={14} />
-                        Approve
-                      </Button>
-                      <Button
-                        type="button"
                         variant="danger"
                         disabled={Boolean(order?.warehouseClosed)}
                         className="disabled:cursor-not-allowed disabled:border disabled:border-danger/30 disabled:bg-danger/15 disabled:text-foreground/45 disabled:opacity-100"
@@ -1654,6 +1643,17 @@ function VerificationDetailBody({
                       >
                         <AlertTriangle size={14} />
                         Send back
+                      </Button>
+                      <Button
+                        type="button"
+                        aria-label="Approve Finished Work"
+                        title="Approve finished work when counted items match client-approved specifications."
+                        disabled={!canApprove}
+                        className="bg-success! text-white! hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-success/30 disabled:bg-success/15! disabled:text-foreground/45! disabled:opacity-100"
+                        onClick={handleApprove}
+                      >
+                        <CheckCircle2 size={14} />
+                        Approve
                       </Button>
                     </div>
 

@@ -1,3 +1,4 @@
+import TruckLoading from "./TruckLoading"
 import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import { useEffect, useRef, useState } from "react"
 import {
@@ -6,7 +7,6 @@ import {
   Boxes,
   Check,
   CheckCircle2,
-  CircleHelp,
   ClipboardCheck,
   MapPin,
   type LucideIcon,
@@ -37,14 +37,10 @@ export const stageIcons: Record<Stage, LucideIcon> = {
 
 import {
   getPostEventPullOutReadiness,
-  getScheduledLoadingLock,
   readOperationsStore,
-  confirmOutboundDeparture,
   confirmPostEventPullOut,
   submitArrivalCheckpoint,
   submitFieldIncidentReport,
-  submitFinalLoadingChecklist,
-  updateManifestLoadedQuantity,
   type OpsActor,
 } from "../../operations/store"
 import { compressImageToDataUrl } from "./ground-crew-model"
@@ -86,7 +82,6 @@ export function StagePage({
   const [justSaved, setJustSaved] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const saveLock = useRef(false)
-  const dispatchLock = useRef(false)
   const advanceTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(advanceTimer.current), [])
   const state: StageState = {
@@ -137,7 +132,7 @@ export function StagePage({
       const photoUrls = await Promise.all(
         photos.map((f) => compressImageToDataUrl(f)),
       )
-      const result = submitFieldIncidentReport(actor, {
+      const result = await submitFieldIncidentReport(actor, {
         eventId: event.id,
         reportType: r.type === "Damaged" ? "Damage" : "Missing",
         checkpoint: stage === "arrival" ? "Venue Arrival" : "Event Hours",
@@ -164,11 +159,7 @@ export function StagePage({
       !items.length
     )
       return
-    if (
-      stage !== "loading" &&
-      (!proofFiles.length || checked.length !== items.length)
-    )
-      return
+    if (stage === "loading" || !proofFiles.length || checked.length !== items.length) return
     setSaveError(null)
     setCapturing(true)
     saveLock.current = true
@@ -177,70 +168,33 @@ export function StagePage({
         captureLocation(),
         Promise.all(proofFiles.map((f) => compressImageToDataUrl(f))),
       ])
-      if (stage === "loading") {
-        const currentStore = readOperationsStore()
-        const currentOrder = currentStore.orderRequests.find((item) => item.eventId === event.id)
-        const loadingLock = currentOrder && getScheduledLoadingLock(currentStore, currentOrder)
-        if (loadingLock) {
-          notify(loadingLock)
-          return
-        }
-        for (const line of entry.items) {
-          const qty = checked.includes(line.label) ? line.plannedQty : 0
-          if (
-            qty !== line.loadedQty &&
-            !notifyGroundCrewResult(
-              notify,
-              updateManifestLoadedQuantity(event.id, line.sourceId, qty),
-              "",
-            )
-          )
-            return
-        }
-        if (
-          checked.length === items.length &&
-          !notifyGroundCrewResult(
-            notify,
-            submitFinalLoadingChecklist(
-              actor,
-              event.id,
-              "",
-              { location },
-              activeOutboundBatches.length > 0 ? effectiveBatchId : undefined,
-            ),
-            "",
-          )
-        )
-          return
-      } else {
-        const evidence = {
-          photoUrl: photoUrls[0],
-          photoUrls,
-          location,
-          notes: "",
-        }
-        const batchIdForStage =
-          activeOutboundBatches.length > 0
-            ? stage === "arrival"
-              ? effectiveArrivalBatchId
-              : effectivePulloutBatchId
-            : undefined
-        const result =
-          stage === "arrival"
-            ? submitArrivalCheckpoint(actor, {
-              eventId: event.id,
-              batchId: batchIdForStage || undefined,
-              checkpoint: "Venue Arrival",
-              ...evidence,
-            })
-            : confirmPostEventPullOut(actor, event.id, {
-              ...evidence,
-              batchId: batchIdForStage || undefined,
-            })
-        if (!notifyGroundCrewResult(notify, result, "")) {
-          if (!result.ok && result.error) setSaveError(result.error)
-          return
-        }
+      const evidence = {
+        photoUrl: photoUrls[0],
+        photoUrls,
+        location,
+        notes: "",
+      }
+      const batchIdForStage =
+        activeOutboundBatches.length > 0
+          ? stage === "arrival"
+            ? effectiveArrivalBatchId
+            : effectivePulloutBatchId
+          : undefined
+      const result =
+        stage === "arrival"
+          ? await submitArrivalCheckpoint(actor, {
+            eventId: event.id,
+            batchId: batchIdForStage || undefined,
+            checkpoint: "Venue Arrival",
+            ...evidence,
+          })
+          : await confirmPostEventPullOut(actor, event.id, {
+            ...evidence,
+            batchId: batchIdForStage || undefined,
+          })
+      if (!notifyGroundCrewResult(notify, result, "")) {
+        if (!result.ok && result.error) setSaveError(result.error)
+        return
       }
       setJustSaved(true)
       advanceTimer.current = window.setTimeout(() => {
@@ -269,17 +223,6 @@ export function StagePage({
     (b) =>
       b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled",
   )
-  const pendingOutboundBatches = activeOutboundBatches.filter(
-    (b) => !b.departedAt && (b.stage === "Planned" || b.stage === "Loaded"),
-  )
-  const departedOutboundBatches = activeOutboundBatches.filter(
-    (b) => Boolean(b.departedAt) || (b.stage !== "Planned" && b.stage !== "Loaded"),
-  )
-  const effectiveBatchId = pendingOutboundBatches.some(
-    (b) => b.id === selectedBatchId,
-  )
-    ? selectedBatchId
-    : (pendingOutboundBatches[0]?.id ?? "")
   const pendingArrivalBatches = activeOutboundBatches.filter(
     (b) =>
       (Boolean(b.departedAt) ||
@@ -319,297 +262,80 @@ export function StagePage({
     ? selectedBatchId
     : (pendingPulloutBatches[0]?.id ?? "")
 
-  function confirmDispatch() {
-    if (!isEventLead || !finished || dispatchLock.current) return
-    dispatchLock.current = true
-    if (activeOutboundBatches.length > 0) {
-      const truck = pendingOutboundBatches.find((b) => b.id === effectiveBatchId)
-      if (!truck) {
-        dispatchLock.current = false
-        notify("Select a truck that has not departed yet.")
-        return
-      }
-      const result = confirmOutboundDeparture(actor, event.id, {
-        batchId: truck.id,
-        vehiclePlate: truck.plateNumber || "Not recorded",
-        driverName: truck.driverName || "Not recorded",
-        notes: "",
-      })
-      dispatchLock.current = false
-      if (
-        notifyGroundCrewResult(
-          notify,
-          result,
-          result.ok && result.alreadyConfirmed
-            ? `${truck.id} departure was already confirmed.`
-            : `${truck.id} departure confirmed.`,
-        ) &&
-        pendingOutboundBatches.length === 1
-      ) {
-        onStageChange("arrival")
-      }
-      return
-    }
-    const result = confirmOutboundDeparture(actor, event.id, {
-      vehiclePlate: "Not recorded",
-      driverName: "Not recorded",
-      notes: "",
-    })
-    if (!notifyGroundCrewResult(notify, result, "Truck departure confirmed."))
-      dispatchLock.current = false
-    else onStageChange("arrival")
-  }
   const showSaveButton = !finished || justSaved
   return (
     <>
-      <button type="button" className="back-link" onClick={onBack}>
-        <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
-      </button>
-      <div className="workspace-header">
-        <div>
-          <div className="eyebrow">{event.type}</div>
-          <h1>{event.name}</h1>
-          {event.onsite && (
-            <p>
-              <MapPin size={15} aria-hidden="true" /> {event.venue}
-            </p>
-          )}
-          <p>
-            {event.date}
-            {event.onsite && ` · ${event.time}`}
-          </p>
-        </div>
-        <span className="status-pill">
-          <span className="live-dot" /> {event.status}
-        </span>
-      </div>
-      <div className="stage-progress">
-        <div className="stage-track">
-          {steps.map((item, index) => (
-            <button
-              type="button"
-              key={item}
-              aria-label={`${stageNames[item]}${lockReasons[item] ? ` — ${lockReasons[item]}` : ""
-                }`}
-              title={
-                lockReasons[item]
-                  ? `${stageNames[item]} — ${lockReasons[item]}`
-                  : stageNames[item]
-              }
-              disabled={!isUnlocked(item)}
-              className={`${state.records[item]?.completed ? "complete" : ""} ${stage === item ? "current" : ""
-                }`}
-              onClick={() => onStageChange(item)}
-            >
-              <span className="stage-circle">
-                {state.records[item]?.completed ? (
-                  <Check size={12} />
-                ) : (
-                  index + 1
-                )}
-              </span>
-              <span className="stage-name">{stageNames[item]}</span>
-            </button>
-          ))}
-        </div>
-        {lockReasons[stage] && (
-          <p className="locked-note">{lockReasons[stage]}</p>
-        )}
-      </div>
+      {stage !== "loading" && (
+        <>
+          <button type="button" className="back-link" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
+          </button>
+          <div className="workspace-header">
+            <div>
+              <div className="eyebrow">{event.type}</div>
+              <h1>{event.name}</h1>
+              {event.onsite && (
+                <p>
+                  <MapPin size={15} aria-hidden="true" /> {event.venue}
+                </p>
+              )}
+              <p>
+                {event.date}
+                {event.onsite && ` · ${event.time}`}
+              </p>
+            </div>
+            <span className="status-pill">
+              <span className="live-dot" /> {event.status}
+            </span>
+          </div>
+          <div className="stage-progress">
+            <div className="stage-track">
+              {steps.map((item, index) => (
+                <button
+                  type="button"
+                  key={item}
+                  aria-label={`${stageNames[item]}${lockReasons[item] ? ` — ${lockReasons[item]}` : ""
+                    }`}
+                  title={
+                    lockReasons[item]
+                      ? `${stageNames[item]} — ${lockReasons[item]}`
+                      : stageNames[item]
+                  }
+                  disabled={!isUnlocked(item)}
+                  className={`${state.records[item]?.completed ? "complete" : ""} ${stage === item ? "current" : ""
+                    }`}
+                  onClick={() => onStageChange(item)}
+                >
+                  <span className="stage-circle">
+                    {state.records[item]?.completed ? (
+                      <Check size={12} />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  <span className="stage-name">{stageNames[item]}</span>
+                </button>
+              ))}
+            </div>
+            {lockReasons[stage] && (
+              <p className="locked-note">{lockReasons[stage]}</p>
+            )}
+          </div>
+        </>
+      )}
       <div className="workspace-grid">
         <div className="workspace-main">
           {stage === "loading" && (
-            <section className="panel-card workflow-panel">
-              <div className="panel-head">
-                <div>
-                  <div className="eyebrow">EVENT WORKFLOW</div>
-                  <h2>Dispatch Loading</h2>
-                </div>
-                <span className="stage-count">
-                  {checked.length} of {items.length} loaded
-                </span>
-              </div>
-              <p className="form-intro">
-                Crew call {event.call || "not provided"} · Event {event.time}.{" "}
-                {isEventLead
-                  ? "Mark each asset as loaded."
-                  : "Assets are loaded by the Event Lead."}
-              </p>
-              {items.length === 0 && (
-                <p className="form-intro">
-                  No assets are assigned to this event.
-                </p>
-              )}
-              {isEventLead ? (
-                items.map((item) => (
-                  <LoadingAssetRow
-                    key={item}
-                    title={item}
-                    checked={checked.includes(item)}
-                    editable={
-                      !capturing &&
-                      !finished &&
-                      !lockReasons[stage]
-                    }
-                    onToggle={() => toggleCheck(item)}
-                  />
-                ))
-              ) : (
-                <ul
-                  className="loading-status-list"
-                  aria-label="Dispatch loading status"
-                >
-                  {items.map((item) => {
-                    const loaded = checked.includes(item)
-                    return (
-                      <li className="loading-status-row" key={item}>
-                        <span
-                          className={`loading-status-dot ${loaded ? "is-loaded" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span className="loading-status-name">{item}</span>
-                        <span
-                          className={`stage-row-status ${loaded ? "is-complete" : ""}`}
-                        >
-                          {loaded ? "Loaded" : "Not loaded"}
-                        </span>
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
-              {!isEventLead && !finished && (
-                <div className="notice loading-waiting-notice" role="status">
-                  <CircleHelp size={17} />
-                  <p>Waiting for the Event Lead to complete loading</p>
-                </div>
-              )}
-              {isEventLead && !lockReasons[stage] && showSaveButton && (
-                <>
-                  <p className="locked-note">
-                    Time and location are recorded if available.
-                  </p>
-                  {capturing && (
-                    <p className="locked-note" role="status">
-                      Capturing time and location…
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    className="primary-button"
-                    disabled={capturing || justSaved}
-                    onClick={saveStage}
-                  >
-                    {justSaved ? (
-                      <>
-                        <Check size={14} /> Saved
-                      </>
-                    ) : (
-                      "Save progress"
-                    )}
-                  </button>
-                </>
-              )}
-              {record && <SavedRecordNotice record={record} />}
-              {stage === "loading" &&
-                activeOutboundBatches.length > 0 &&
-                departedOutboundBatches.length > 0 && (
-                  <div className="notice dispatched-notice" role="status">
-                    <span className="notice-icon-slot" aria-hidden="true">
-                      <CheckCircle2 size={19} />
-                    </span>
-                    <div>
-                      <b>
-                        {departedOutboundBatches.length} of{" "}
-                        {activeOutboundBatches.length}{" "}
-                        {activeOutboundBatches.length === 1
-                          ? "truck"
-                          : "trucks"}{" "}
-                        dispatched
-                      </b>
-                      <p>
-                        {departedOutboundBatches
-                          .map((b) =>
-                            b.departedAt
-                              ? `${b.id} (${b.plateNumber}) · ${formatSavedAt(new Date(b.departedAt))}`
-                              : `${b.id} (${b.plateNumber})`,
-                          )
-                          .join(" · ")}
-                      </p>
-                    </div>
-                  </div>
-                )}
-              {stage === "loading" &&
-                isEventLead &&
-                record?.completed &&
-                (activeOutboundBatches.length > 0
-                  ? pendingOutboundBatches.length > 0
-                  : !state.dispatchConfirmedAt) && (
-                  <section
-                    className="notice dispatch-confirmation"
-                    aria-label="Truck dispatch confirmation"
-                  >
-                    <CircleHelp size={17} aria-hidden="true" />
-                    <div>
-                      <b>
-                        {activeOutboundBatches.length > 0
-                          ? "Select truck ready to dispatch"
-                          : "Truck ready to dispatch"}
-                      </b>
-                      <p>
-                        {activeOutboundBatches.length > 0
-                          ? "Choose the truck that is leaving to record its departure and unlock Venue Arrival."
-                          : "Confirm the truck has left to unlock Venue Arrival."}
-                      </p>
-                      {activeOutboundBatches.length > 0 && (
-                        <label className="mt-2 block text-xs font-medium">
-                          <span className="sr-only">Select truck leaving</span>
-                          <select
-                            aria-label="Select truck leaving"
-                            value={effectiveBatchId}
-                            onChange={(e) => setSelectedBatchId(e.target.value)}
-                            className="mt-1 h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
-                          >
-                            {pendingOutboundBatches.map((b) => {
-                              const units = b.items.reduce(
-                                (sum, item) => sum + item.plannedQty,
-                                0,
-                              )
-                              return (
-                                <option key={b.id} value={b.id}>
-                                  {b.id} · {b.vehicleType} ({b.plateNumber}) —{" "}
-                                  {units} {units === 1 ? "unit" : "units"}
-                                </option>
-                              )
-                            })}
-                          </select>
-                        </label>
-                      )}
-                      <button
-                        type="button"
-                        className="primary-button mt-2"
-                        onClick={confirmDispatch}
-                      >
-                        Confirm truck dispatch{" "}
-                        <ArrowRight size={16} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </section>
-                )}
-              {stage === "loading" &&
-                activeOutboundBatches.length === 0 &&
-                state.dispatchConfirmedAt && (
-                  <div className="notice checkpoint-check-notice" role="status">
-                    <span className="notice-icon-slot" aria-hidden="true">
-                      <CheckCircle2 size={19} />
-                    </span>
-                    <div>
-                      <b>Truck departure confirmed</b>
-                      <p>{formatSavedAt(state.dispatchConfirmedAt)}</p>
-                    </div>
-                  </div>
-                )}
-            </section>
+            <TruckLoading
+              key={event.id}
+              entry={entry}
+              actor={actor}
+              trucks={activeOutboundBatches}
+              busy={capturing}
+              onBack={onBack}
+              onStageChange={onStageChange}
+              onDeparted={() => onStageChange("arrival")}
+            />
           )}
           {stage !== "loading" && (
             <>
@@ -937,53 +663,6 @@ function SavedRecordNotice({ record }: { record: StageRecord }) {
           {formatSavedAt(record.savedAt)} · {describeLocation(record.location)}
         </p>
       </div>
-    </div>
-  )
-}
-
-function LoadingAssetRow({
-  title,
-  checked,
-  editable,
-  onToggle,
-}: {
-  title: string
-  checked: boolean
-  editable: boolean
-  onToggle: () => void
-}) {
-  return editable ? (
-    <label className="setup-task">
-      <input
-        className="checklist-checkbox"
-        type="checkbox"
-        checked={checked}
-        onChange={onToggle}
-      />
-      <span>
-        <b>{title}</b>
-      </span>
-      <span className={`stage-row-status ${checked ? "is-complete" : ""}`}>
-        {checked ? "Loaded" : "Not loaded"}
-      </span>
-    </label>
-  ) : (
-    <div
-      className="setup-task"
-      aria-label={`${title}: ${checked ? "Loaded" : "Not loaded"}`}
-    >
-      <span
-        className={`loading-indicator ${checked ? "is-loaded" : ""}`}
-        aria-hidden="true"
-      >
-        {checked && <Check size={12} />}
-      </span>
-      <span>
-        <b>{title}</b>
-      </span>
-      <span className={`stage-row-status ${checked ? "is-complete" : ""}`}>
-        {checked ? "Loaded" : "Not loaded"}
-      </span>
     </div>
   )
 }

@@ -29,7 +29,7 @@ export function OperationsPersistenceBanner() {
         variant="outline"
         icon={RefreshCw}
         onClick={() => {
-          retry()
+          void retry()
         }}
         className="h-8 shrink-0 px-3 text-xs"
       >

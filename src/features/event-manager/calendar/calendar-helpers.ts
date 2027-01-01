@@ -1,3 +1,5 @@
+import { requireAccountId } from "../../../auth/identity"
+import { getStorageErrorMessage, STORAGE_MESSAGES, verifiedStorageSetItem } from "../../../operations/storage-errors"
 import { dateKey, parseDate } from "../../../components/ui/calendarDates"
 import type { Project } from "../model"
 import { datePart, type StudioUser } from "../shared"
@@ -16,6 +18,7 @@ export interface CalendarActivity {
   type?: string
   venue?: string
   completed?: boolean
+  createdByAccountId?: number
   createdByEmail?: string
   createdAt: string
   updatedAt: string
@@ -88,14 +91,15 @@ export type RawDaySegment =
     }
 
 export const calendarActivitiesStorageKey = (user: StudioUser) =>
-  `lumiere-event-manager-calendar-activities-v1:${user.email.trim().toLowerCase()}`
+  'lumiere-event-manager-calendar-activities-v2:' + requireAccountId(user.accountId)
 
 export const calendarEventMetaStorageKey = (user: StudioUser) =>
-  `lumiere-event-manager-calendar-meta-v1:${user.email.trim().toLowerCase()}`
+  'lumiere-event-manager-calendar-meta-v2:' + requireAccountId(user.accountId)
 
 export function readCalendarActivities(user: StudioUser): CalendarActivity[] {
   try {
-    const raw = localStorage.getItem(calendarActivitiesStorageKey(user))
+    const primaryKey = calendarActivitiesStorageKey(user)
+    const raw = localStorage.getItem(primaryKey)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -109,23 +113,66 @@ export function readCalendarActivities(user: StudioUser): CalendarActivity[] {
             typeof item.startTime === "string" &&
             typeof item.endTime === "string",
         ),
-    )
+    ).map(activity => activity.createdByAccountId == null
+      ? { ...activity, createdByAccountId: requireAccountId(user.accountId) }
+      : activity)
   } catch {
     return []
   }
 }
 
-export function writeCalendarActivities(user: StudioUser, list: CalendarActivity[]): void {
+function isCorruptedArrayStorage(key: string): boolean {
+  let raw: string | null = null
   try {
-    localStorage.setItem(calendarActivitiesStorageKey(user), JSON.stringify(list))
+    raw = localStorage.getItem(key)
   } catch {
-    /* ignore storage quota errors */
+    return false
+  }
+  if (raw === null) return false
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return !Array.isArray(parsed)
+  } catch {
+    return true
+  }
+}
+
+function isCorruptedObjectStorage(key: string): boolean {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(key)
+  } catch {
+    return false
+  }
+  if (raw === null) return false
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return !parsed || typeof parsed !== "object" || Array.isArray(parsed)
+  } catch {
+    return true
+  }
+}
+
+export function writeCalendarActivities(
+  user: StudioUser,
+  list: CalendarActivity[],
+): { ok: true } | { ok: false; error: string } {
+  const key = calendarActivitiesStorageKey(user)
+  if (isCorruptedArrayStorage(key)) {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
+  }
+  try {
+    verifiedStorageSetItem(localStorage, key, JSON.stringify(list))
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err) }
   }
 }
 
 export function readCalendarEventMeta(user: StudioUser): CalendarEventMetaMap {
   try {
-    const raw = localStorage.getItem(calendarEventMetaStorageKey(user))
+    const primaryKey = calendarEventMetaStorageKey(user)
+    const raw = localStorage.getItem(primaryKey)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -136,11 +183,19 @@ export function readCalendarEventMeta(user: StudioUser): CalendarEventMetaMap {
   }
 }
 
-export function writeCalendarEventMeta(user: StudioUser, map: CalendarEventMetaMap): void {
+export function writeCalendarEventMeta(
+  user: StudioUser,
+  map: CalendarEventMetaMap,
+): { ok: true } | { ok: false; error: string } {
+  const key = calendarEventMetaStorageKey(user)
+  if (isCorruptedObjectStorage(key)) {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
+  }
   try {
-    localStorage.setItem(calendarEventMetaStorageKey(user), JSON.stringify(map))
-  } catch {
-    /* ignore storage quota errors */
+    verifiedStorageSetItem(localStorage, key, JSON.stringify(map))
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err) }
   }
 }
 

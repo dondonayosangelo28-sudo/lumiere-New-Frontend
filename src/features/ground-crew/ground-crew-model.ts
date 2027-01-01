@@ -2,6 +2,13 @@ import {
   isCrewPlanConfirmedForEmail,
   isOnsiteWorker,
 } from "../../operations/crew-plan"
+import {
+  matchesAccountListRef,
+  matchesAccountRef,
+  resolveOpsEmailAccountId,
+  toActorIdentityRef,
+} from "../../operations/identity-helpers"
+import { normalizeAccountId, type AccountIdentityRef } from "../../auth/identity"
 import { MANILA_TIME_ZONE } from "../../auth/manilaTime"
 import {
   getEventManifestLines,
@@ -160,18 +167,26 @@ export function formatManilaTimeRange(
 
 export function isWorkerAssignedToProductionJob(
   job: FabricationJob,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ): boolean {
-  const email = normalizeEmail(workerEmail)
-  if (!email) return false
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  if (!actorRef.accountId && !normalizeEmail(actorRef.email)) return false
   if (
-    (job.assignments ?? []).some(
-      (a) => normalizeEmail(a.crewEmail) === email,
+    (job.assignments ?? []).some((a) =>
+      matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
     ) ||
-    (job.participantEmails ?? []).some((e) => normalizeEmail(e) === email) ||
-    (job.assignedCrewEmails ?? []).some((e) => normalizeEmail(e) === email) ||
+    matchesAccountListRef(
+      { accountIds: job.participantAccountIds, emails: job.participantEmails },
+      actorRef,
+    ) ||
+    matchesAccountListRef(
+      { accountIds: job.assignedCrewAccountIds, emails: job.assignedCrewEmails },
+      actorRef,
+    ) ||
     (job.schedules ?? []).some(
-      (s) => s.status === "scheduled" && normalizeEmail(s.crewEmail) === email,
+      (s) =>
+        s.status === "scheduled" &&
+        matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, actorRef),
     )
   ) {
     return true
@@ -183,61 +198,78 @@ export function isWorkerAssignedToProductionJob(
   if (mode === "individual" && participants.length <= 1) {
     return false
   }
-  return (
-    normalizeEmail(job.productionLeadEmail ?? job.inheritedLeadEmail) === email
+  return matchesAccountRef(
+    {
+      accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+      email: job.productionLeadEmail ?? job.inheritedLeadEmail,
+    },
+    actorRef,
   )
 }
 
 export function isProductionLeadForJob(
   job: FabricationJob,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ): boolean {
-  const email = normalizeEmail(workerEmail)
-  if (!email) return false
-  const lead = normalizeEmail(job.productionLeadEmail ?? job.inheritedLeadEmail)
-  return Boolean(lead) && lead === email
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  if (!actorRef.accountId && !normalizeEmail(actorRef.email)) return false
+  return matchesAccountRef(
+    {
+      accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+      email: job.productionLeadEmail ?? job.inheritedLeadEmail,
+    },
+    actorRef,
+  )
 }
 
 export function canSubmitJobVerificationForWorker(
   job: FabricationJob,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ): boolean {
-  const email = normalizeEmail(workerEmail)
-  if (!email) return false
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  if (!actorRef.accountId && !normalizeEmail(actorRef.email)) return false
   const mode = job.assignmentMode ?? "group"
-  const lead = normalizeEmail(job.productionLeadEmail ?? job.inheritedLeadEmail)
-  const participants = (
-    job.participantEmails?.length
-      ? job.participantEmails
-      : job.assignedCrewEmails
-  ).map(normalizeEmail)
-  if (mode === "group") return Boolean(lead) && lead === email
-  if (participants.length > 1) return Boolean(lead) && lead === email
-  if (participants.length === 1) return participants[0] === email
+  const isLead = isProductionLeadForJob(job, actorRef)
+  const participants = job.participantEmails?.length
+    ? job.participantEmails
+    : job.assignedCrewEmails
+  const participantIds = job.participantAccountIds?.length
+    ? job.participantAccountIds
+    : job.assignedCrewAccountIds
+  if (mode === "group") return isLead
+  if (participants.length > 1) return isLead
+  if (participants.length === 1) {
+    return matchesAccountRef(
+      { accountId: participantIds?.[0], email: participants[0] },
+      actorRef,
+    )
+  }
   return false
 }
 
 export function getJobScope(
   job: FabricationJob,
   order: WarehouseOrderRequest,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ): JobScopeInfo {
-  const email = normalizeEmail(workerEmail)
-  const assigned = isWorkerAssignedToProductionJob(job, email)
-  const isLead = isProductionLeadForJob(job, email)
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  const assigned = isWorkerAssignedToProductionJob(job, actorRef)
+  const isLead = isProductionLeadForJob(job, actorRef)
   const mode = job.assignmentMode ?? "group"
   return {
     job,
     order,
     assigned,
     isProductionLead: isLead,
-    canSubmitVerification: canSubmitJobVerificationForWorker(job, email),
+    canSubmitVerification: canSubmitJobVerificationForWorker(job, actorRef),
     canSubmitGroupReport: mode === "group" && isLead,
-    myAssignments: (job.assignments ?? []).filter(
-      (a) => normalizeEmail(a.crewEmail) === email,
+    myAssignments: (job.assignments ?? []).filter((a) =>
+      matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
     ),
     mySchedules: (job.schedules ?? []).filter(
-      (s) => s.status === "scheduled" && normalizeEmail(s.crewEmail) === email,
+      (s) =>
+        s.status === "scheduled" &&
+        matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, actorRef),
     ),
     roleLabel: isLead ? "Production Team Lead" : "Production Crew",
   }
@@ -246,28 +278,32 @@ export function getJobScope(
 export function getEventScope(
   state: OperationsStoreState,
   order: WarehouseOrderRequest,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ): EventScopeInfo | null {
-  const email = normalizeEmail(workerEmail)
-  if (!email) return null
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  if (!actorRef.accountId && !normalizeEmail(actorRef.email)) return null
 
   const assignedJobs = state.fabricationJobs
     .filter((j) => j.eventId === order.eventId)
-    .map((j) => getJobScope(j, order, email))
+    .map((j) => getJobScope(j, order, actorRef))
     .filter((js) => js.assigned)
 
-  const isOnsiteLead = normalizeEmail(order.teamLeadEmail) === email && isOnsiteWorker(order, email)
-  const myOnsiteDuties = (order.eventAssignments ?? []).filter(
-    (a) => normalizeEmail(a.crewEmail) === email,
+  const isOnsiteLead =
+    matchesAccountRef({ accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actorRef) &&
+    isOnsiteWorker(order, actorRef)
+  const myOnsiteDuties = (order.eventAssignments ?? []).filter((a) =>
+    matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
   )
-  const myLegacyAssignments = order.crewAssignments.filter(
-    (a) => normalizeEmail(a.crewEmail) === email,
+  const myLegacyAssignments = order.crewAssignments.filter((a) =>
+    matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
   )
   const myOnsiteSchedules = (order.eventSchedules ?? []).filter(
-    (s) => s.status === "scheduled" && normalizeEmail(s.crewEmail) === email,
+    (s) =>
+      s.status === "scheduled" &&
+      matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, actorRef),
   )
   const hasProduction = assignedJobs.length > 0
-  const hasOnsite = isOnsiteWorker(order, email)
+  const hasOnsite = isOnsiteWorker(order, actorRef)
 
   if (!hasProduction && !hasOnsite) return null
 
@@ -300,11 +336,11 @@ export function getEventScope(
 
 export function getGroundCrewWorkspaceData(
   state: OperationsStoreState,
-  workerEmail: string,
+  workerOrEmail: string | AccountIdentityRef,
 ) {
-  const email = normalizeEmail(workerEmail)
+  const actorRef = toActorIdentityRef(workerOrEmail)
   const eventScopes = state.orderRequests
-    .map((order) => getEventScope(state, order, email))
+    .map((order) => getEventScope(state, order, actorRef))
     .filter((s): s is EventScopeInfo => Boolean(s))
     .sort((a, b) => a.eventStartDate.localeCompare(b.eventStartDate))
 
@@ -330,14 +366,14 @@ export function getGroundCrewWorkspaceData(
   }
 
   const todayKey = getManilaTodayKey()
-  const myLeaves = (state.leaveLetters ?? []).filter(
-    (l) => normalizeEmail(l.crewEmail) === email,
+  const myLeaves = (state.leaveLetters ?? []).filter((l) =>
+    matchesAccountRef({ accountId: l.crewAccountId, email: l.crewEmail }, actorRef),
   )
   const notifications = buildCrewNotifications(
     state,
     eventScopes,
     myLeaves,
-    email,
+    actorRef,
   )
 
   return {
@@ -362,7 +398,7 @@ function buildCrewNotifications(
   state: OperationsStoreState,
   eventScopes: EventScopeInfo[],
   myLeaves: LeaveLetterRecord[],
-  email: string,
+  actorRef: AccountIdentityRef,
 ): CrewNotificationItem[] {
   const items: CrewNotificationItem[] = []
 
@@ -370,9 +406,10 @@ function buildCrewNotifications(
     const order = es.order
     const delivery = state.crewNotificationDeliveries?.find(
       (d) =>
-        d.eventId === order.eventId && normalizeEmail(d.crewEmail) === email,
+        d.eventId === order.eventId &&
+        matchesAccountRef({ accountId: d.crewAccountId, email: d.crewEmail }, actorRef),
     )
-    if (delivery || isCrewPlanConfirmedForEmail(state, order, email)) {
+    if (delivery || isCrewPlanConfirmedForEmail(state, order, actorRef)) {
       const role = [
         es.hasProduction &&
           (es.isProductionLeadOnAnyJob
@@ -425,7 +462,13 @@ function buildCrewNotifications(
         for (const corr of openCorr) {
           const assignedToCorrection =
             !corr.responsibleCrewEmails?.length ||
-            corr.responsibleCrewEmails.some((e) => normalizeEmail(e) === email)
+            matchesAccountListRef(
+              {
+                accountIds: corr.responsibleCrewAccountIds,
+                emails: corr.responsibleCrewEmails,
+              },
+              actorRef,
+            )
           if (!assignedToCorrection) continue
           items.push({
             id: `corr-${corr.id}`,
@@ -446,7 +489,7 @@ function buildCrewNotifications(
       }
       for (const log of js.job.contributions ?? []) {
         if (
-          normalizeEmail(log.crewEmail) === email &&
+          matchesAccountRef({ accountId: log.crewAccountId, email: log.crewEmail }, actorRef) &&
           log.status === "Sent back"
         ) {
           items.push({
@@ -472,7 +515,7 @@ function buildCrewNotifications(
 
     for (const log of es.order.eventContributions ?? []) {
       if (
-        normalizeEmail(log.crewEmail) === email &&
+        matchesAccountRef({ accountId: log.crewAccountId, email: log.crewEmail }, actorRef) &&
         log.status === "Sent back"
       ) {
         items.push({
@@ -542,7 +585,7 @@ function buildCrewNotifications(
 export function getProductionRosterForJob(
   job: FabricationJob,
   order: WarehouseOrderRequest,
-): { crewEmail: string; crewName: string; role: string }[] {
+): { crewAccountId?: number; crewEmail: string; crewName: string; role: string }[] {
   const nameMap = new Map<string, string>()
   for (const r of order.eventRoster ?? []) {
     if (!r.removedAt) nameMap.set(normalizeEmail(r.crewEmail), r.crewName)
@@ -568,6 +611,7 @@ export function getProductionRosterForJob(
   return Array.from(emails)
     .filter(Boolean)
     .map((email) => ({
+      crewAccountId: resolveOpsEmailAccountId(email),
       crewEmail: email,
       crewName: nameMap.get(email) || email,
       role: email === lead ? "Production Team Lead" : "Production Crew",
@@ -583,7 +627,7 @@ export function getProductionRosterForJob(
 
 export function getOnsiteRosterForEvent(
   order: WarehouseOrderRequest,
-): { crewEmail: string; crewName: string; role: string }[] {
+): { crewAccountId?: number; crewEmail: string; crewName: string; role: string }[] {
   const nameMap = new Map<string, string>()
   for (const r of order.eventRoster ?? []) {
     if (!r.removedAt) nameMap.set(normalizeEmail(r.crewEmail), r.crewName)
@@ -612,6 +656,7 @@ export function getOnsiteRosterForEvent(
   return Array.from(emails)
     .filter(Boolean)
     .map((email) => ({
+      crewAccountId: resolveOpsEmailAccountId(email),
       crewEmail: email,
       crewName: nameMap.get(email) || email,
       role: email === lead ? "Onsite Event Lead" : "Onsite Crew",
@@ -669,12 +714,19 @@ export async function compressImageToDataUrl(
   })
 }
 
-export function getNotificationReadSet(email: string): Set<string> {
-  const key = `lumiere.gc.notificationsRead.${normalizeEmail(email)}`
+function notificationReadKey(actorOrEmail: string | AccountIdentityRef): string | null {
+  const id = normalizeAccountId(toActorIdentityRef(actorOrEmail).accountId)
+  if (id !== null) return `lumiere.gc.notificationsRead.v2:${id}`
+  return null
+}
+
+export function getNotificationReadSet(actorOrEmail: string | AccountIdentityRef): Set<string> {
   if (typeof window === "undefined") return new Set()
+  const key = notificationReadKey(actorOrEmail)
+  if (!key) return new Set()
   try {
     const raw = window.localStorage.getItem(key)
-    const arr = raw ? JSON.parse(raw) as string[] : []
+    const arr = raw ? (JSON.parse(raw) as string[]) : []
     return new Set(Array.isArray(arr) ? arr : [])
   } catch {
     return new Set()
@@ -682,11 +734,11 @@ export function getNotificationReadSet(email: string): Set<string> {
 }
 
 export function saveNotificationReadSet(
-  email: string,
+  actorOrEmail: string | AccountIdentityRef,
   ids: ReadonlySet<string>,
 ) {
-  const key = `lumiere.gc.notificationsRead.${normalizeEmail(email)}`
-  if (typeof window === "undefined") return
+  const key = notificationReadKey(actorOrEmail)
+  if (!key || typeof window === "undefined") return
   try {
     window.localStorage.setItem(key, JSON.stringify(Array.from(ids)))
     window.dispatchEvent(new Event("crew:read"))

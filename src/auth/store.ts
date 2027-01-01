@@ -10,6 +10,13 @@ import { passwordPolicy } from './passwordPolicy'
 import { prototypeStorageLimits } from './prototypeStorageLimits'
 import { removeSampleUsers } from './removeSampleUsers'
 import type { SummarySnapshot } from '../dashboard/summarySnapshots'
+import {
+  LUMIERE_LOCK_AUTH,
+  withOperationsAndAuthLocks,
+  withStorageLock,
+  type StorageLockContext,
+} from '../operations/storage-coordination'
+import { verifiedStorageSetItem } from '../operations/storage-errors'
 
 export const STORE_VERSION = 1
 export const CURRENT_DEMO_ACCOUNTS_MIGRATION = 5
@@ -52,6 +59,8 @@ export interface Account {
   lastName: string
   /** Stored normalized (trimmed, lowercase). */
   email: string
+  /** Retained independently of the bounded audit log for legacy ownership checks. */
+  previousEmails?: string[]
   /** Assigned at creation; never changed afterwards. */
   role: Role
   status: LifecycleStatus
@@ -176,6 +185,7 @@ export type AuditAction =
   | 'Mood board deleted'
   | 'Approval published'
   | 'Stock allocated'
+  | 'Inventory stock adjusted'
   | 'Dispatch batch created'
   | 'Dispatch batch updated'
   | 'Dispatch batch stage updated'
@@ -200,7 +210,7 @@ export const AUDIT_ACTIONS: AuditAction[] = [
   'Account locked', 'Account unlocked', 'Password reset requested', 'OTP verified', 'OTP verification failed', 'Password reset completed', 'Password changed',
   'Pitch created', 'Pitch updated', 'Pitch approved', 'Pitch deleted',
   'Mood board created', 'Mood board updated', 'Mood board deleted',
-  'Approval published', 'Stock allocated',
+  'Approval published', 'Stock allocated', 'Inventory stock adjusted',
   'Dispatch batch created', 'Dispatch batch updated', 'Dispatch batch stage updated', 'Dispatch batch deleted',
   'Loading checklist submitted', 'Venue arrival confirmed', 'Warehouse arrival confirmed', 'Return count submitted', 'Return checklist submitted', 'Warehouse accountability closed',
   'Vendor created', 'Vendor updated', 'Vendor deleted',
@@ -540,32 +550,70 @@ function migrateDemoState(parsed: DemoState): DemoState {
     })
     cleaned.demoAccountsMigrationVersion = CURRENT_DEMO_ACCOUNTS_MIGRATION
   }
+  // Keep historical owners even after the rolling audit log drops old edits.
+  for (const event of cleaned.audit ?? []) {
+    if (event.action !== 'Account edited' || event.target.type !== 'account') continue
+    const account = cleaned.accounts.find(a => a.id === Number(event.target.id))
+    if (!account) continue
+    for (const change of event.changes ?? []) {
+      if (change.field !== 'Email' || !change.from) continue
+      const previous = normalizeEmail(change.from)
+      if (emailPattern.test(previous) && !account.previousEmails?.includes(previous)) {
+        account.previousEmails = [...(account.previousEmails ?? []), previous]
+      }
+    }
+  }
   return cleaned
 }
 
+let lastAuthRaw: string | null = null
+let authStorageCorrupted = false
+let authStorageInaccessible = false
+
 function load(): DemoState {
+  let raw: string | null = null
+  let readOk = false
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+    raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+    readOk = true
+    authStorageInaccessible = false
     if (raw) {
       const parsed = JSON.parse(raw) as DemoState
       // Versioned initialization: keep existing demo changes; only reseed on a schema change.
       if (parsed?.version === STORE_VERSION) {
+        authStorageCorrupted = false
         const migrated = migrateDemoState(parsed)
-        if (JSON.stringify(migrated) !== raw) save(migrated)
+        const migratedRaw = JSON.stringify(migrated)
+        if (migratedRaw !== raw) save(migrated)
+        else lastAuthRaw = raw
         return migrated
       }
+      authStorageCorrupted = true
+      return seedState()
     }
   } catch {
-    /* corrupted demo data falls through to a fresh seed */
+    if (raw !== null) {
+      authStorageCorrupted = true
+    } else if (!readOk) {
+      authStorageInaccessible = true
+    }
+    // Preserve corrupted or inaccessible storage untouched; never overwrite with seed data.
+    return seedState()
   }
+  authStorageCorrupted = false
   const fresh = seedState()
-  save(fresh)
+  if (raw === null && readOk) {
+    save(fresh)
+  }
   return fresh
 }
 
 function save(s: DemoState) {
+  if (authStorageCorrupted || authStorageInaccessible) return
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s))
+    const serialized = JSON.stringify(s)
+    localStorage.setItem(STORAGE_KEY, serialized)
+    lastAuthRaw = serialized
   } catch {
     /* storage may be unavailable (private mode); state stays in memory */
   }
@@ -600,6 +648,52 @@ if (typeof window !== 'undefined') {
 }
 
 export const getState = (): Readonly<DemoState> => state
+
+export function readAuthoritativeAuthState():
+  | { ok: true; state: Readonly<DemoState> }
+  | { ok: false; error: string } {
+  if (typeof localStorage !== 'undefined') {
+    let raw: string | null = null
+    let readOk = false
+    try {
+      raw = localStorage.getItem(STORAGE_KEY)
+      readOk = true
+      authStorageInaccessible = false
+      if (raw !== null) {
+        const parsed = JSON.parse(raw) as DemoState
+        if (parsed?.version !== STORE_VERSION) {
+          authStorageCorrupted = true
+          return { ok: false, error: 'Authentication storage is corrupted or unsupported.' }
+        }
+        authStorageCorrupted = false
+        if (raw !== lastAuthRaw) {
+          state = migrateDemoState(parsed)
+          lastAuthRaw = raw
+        }
+      } else {
+        authStorageCorrupted = false
+      }
+    } catch {
+      if (raw !== null) {
+        authStorageCorrupted = true
+        return { ok: false, error: 'Authentication storage is corrupted.' }
+      }
+      if (!readOk) {
+        authStorageInaccessible = true
+        return { ok: false, error: 'Authentication storage is unavailable.' }
+      }
+    }
+  }
+  if (authStorageCorrupted || authStorageInaccessible) {
+    return {
+      ok: false,
+      error: authStorageCorrupted
+        ? 'Authentication storage is corrupted.'
+        : 'Authentication storage is unavailable.',
+    }
+  }
+  return { ok: true, state }
+}
 export const storeRevision = () => revision
 export function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -609,12 +703,69 @@ export function subscribe(listener: () => void) {
 }
 
 /** The only write path: mutate a draft, then persist and notify (this tab + other tabs via storage). */
-export function update<T>(mutator: (draft: DemoState) => T): T {
-  const result = mutator(state)
-  state = { ...state }
-  save(state)
+export function update<T>(mutator: (draft: DemoState) => T, requirePersistence = false): T {
+  let base = state
+  if (typeof localStorage !== 'undefined') {
+    let latestRaw: string | null = null
+    let readOk = false
+    try {
+      latestRaw = localStorage.getItem(STORAGE_KEY)
+      readOk = true
+      authStorageInaccessible = false
+      if (latestRaw) {
+        const latestParsed = JSON.parse(latestRaw) as DemoState
+        if (latestParsed?.version === STORE_VERSION) {
+          authStorageCorrupted = false
+          if (requirePersistence || latestRaw !== lastAuthRaw) {
+            base = migrateDemoState(latestParsed)
+            lastAuthRaw = latestRaw
+          }
+        } else {
+          authStorageCorrupted = true
+        }
+      }
+    } catch {
+      if (latestRaw !== null) {
+        authStorageCorrupted = true
+      } else if (!readOk) {
+        authStorageInaccessible = true
+      }
+    }
+  }
+  if (authStorageCorrupted) {
+    throw new Error('Authentication storage is corrupted and cannot be overwritten.')
+  }
+  if (authStorageInaccessible && requirePersistence) {
+    throw new Error('Browser storage is unavailable.')
+  }
+  const draft = requirePersistence || base !== state ? structuredClone(base) : state
+  const result = mutator(draft)
+  // Identity edits must survive a reload before other records can rely on them.
+  if (requirePersistence) {
+    if (typeof localStorage === 'undefined') {
+      throw new Error('Browser storage is unavailable.')
+    }
+    const serialized = JSON.stringify(draft)
+    verifiedStorageSetItem(localStorage, STORAGE_KEY, serialized)
+    lastAuthRaw = serialized
+  } else {
+    save(draft)
+  }
+  state = { ...draft }
   notify()
   return result
+}
+
+export async function updateCoordinated<T>(
+  mutator: (draft: DemoState) => T,
+  requirePersistence = false,
+  context?: StorageLockContext,
+): Promise<T> {
+  return withStorageLock(
+    LUMIERE_LOCK_AUTH,
+    () => update(mutator, requirePersistence),
+    context,
+  )
 }
 
 export const DEMO_STATE_RESET_EVENT = 'lumiere:demo-state-reset'
@@ -662,10 +813,17 @@ function clearDemoFeatureStorage() {
 }
 
 export function resetDemoState() {
+  authStorageCorrupted = false
   clearDemoFeatureStorage()
   state = seedState()
   save(state)
   notify()
+}
+
+export async function resetDemoStateCoordinated(): Promise<void> {
+  return withOperationsAndAuthLocks(() => {
+    resetDemoState()
+  })
 }
 
 /* ---------- Queries ---------- */

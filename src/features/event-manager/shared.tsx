@@ -10,6 +10,7 @@ import { cx } from "../../components/ui/ui"
 import { safeImage, themes, type Brief, type Project } from "./model"
 
 export type StudioUser = {
+  accountId?: number | string | null
   name: string
   email: string
 }

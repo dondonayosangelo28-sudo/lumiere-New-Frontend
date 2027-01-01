@@ -57,7 +57,7 @@ export function RoleDashboard({ account, go, onLogout }: { account: Account; go:
   if (account.role === 'Event Manager') {
     return (
       <Suspense fallback={<BoneRegion name="route-event-manager-dashboard" loading statusLabel="Loading studio dashboard…" />}>
-        <StudioDashboard user={{ name: accountName(account), email: account.email }} go={go} />
+        <StudioDashboard user={{ accountId: account.id, name: accountName(account), email: account.email }} go={go} />
       </Suspense>
     )
   }

@@ -348,13 +348,14 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   const [notes, setNotes] = useState<AccountNotification[]>([])
   const opsState = useOperationsStore()
   const navCtx = useOperationsNavigationContext()
+  const crewIdentity = { accountId: account.id, email: account.email }
   const isGroundCrew = account.role === 'Ground Crew'
   const isSettingsRoute = route.startsWith('settings')
   const [gcReadIds, setGcReadIds] = useState<Set<string>>(() =>
-    isGroundCrew ? getNotificationReadSet(account.email) : new Set(),
+    isGroundCrew ? getNotificationReadSet(crewIdentity) : new Set(),
   )
   const gcNotifications = isGroundCrew
-    ? getGroundCrewWorkspaceData(opsState, account.email).notifications
+    ? getGroundCrewWorkspaceData(opsState, crewIdentity).notifications
     : []
   const unread = isGroundCrew
     ? gcNotifications.filter((n) => !gcReadIds.has(n.id)).length
@@ -482,30 +483,30 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
   useEffect(() => { setMenu(null) }, [route])
   useEffect(() => {
     setNotes([])
-    setGcReadIds(isGroundCrew ? getNotificationReadSet(account.email) : new Set())
-  }, [account.email, isGroundCrew])
+    setGcReadIds(isGroundCrew ? getNotificationReadSet(crewIdentity) : new Set())
+  }, [account.id, account.email, isGroundCrew])
   useEffect(() => {
     if (!isGroundCrew) return
     const open = () => setMenu('bell')
-    const sync = () => setGcReadIds(getNotificationReadSet(account.email))
+    const sync = () => setGcReadIds(getNotificationReadSet(crewIdentity))
     window.addEventListener('crew:updates', open)
     window.addEventListener('crew:read', sync)
     return () => {
       window.removeEventListener('crew:updates', open)
       window.removeEventListener('crew:read', sync)
     }
-  }, [account.email, isGroundCrew])
+  }, [account.id, account.email, isGroundCrew])
   const markAllGcRead = () => {
     const next = new Set(gcNotifications.map((n) => n.id))
     setGcReadIds(next)
-    saveNotificationReadSet(account.email, next)
+    saveNotificationReadSet(crewIdentity, next)
   }
   const markOneGcRead = (id: string) => {
-    const current = getNotificationReadSet(account.email)
+    const current = getNotificationReadSet(crewIdentity)
     if (current.has(id)) return
     current.add(id)
     setGcReadIds(current)
-    saveNotificationReadSet(account.email, current)
+    saveNotificationReadSet(crewIdentity, current)
   }
   useEffect(() => {
     if (!isGroundCrew) return
@@ -515,7 +516,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     }
     window.addEventListener('crew:mark-read', onMarkRead)
     return () => window.removeEventListener('crew:mark-read', onMarkRead)
-  }, [account.email, isGroundCrew])
+  }, [account.id, account.email, isGroundCrew])
   const menuBackdrop = useOverlayPresence(menu === 'user', 200)
   const name = accountName(account)
   const ini = initials(name)

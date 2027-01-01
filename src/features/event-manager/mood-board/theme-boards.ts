@@ -1,14 +1,16 @@
 import { newBrief, themes, type Brief, type Pin } from '../model';
-import { recordWorkflowAudit } from '../../../auth/crossRoleAudit';
+import { recordWorkflowAuditCoordinated } from '../../../auth/crossRoleAudit';
+import { getStorageErrorMessage, verifiedStorageSetItem } from '../../../operations/storage-errors';
+import { requireAccountId } from '../../../auth/identity';
+import { removeDeletedThemeNotes } from './board-comments';
 
 /** Standalone, reusable theme mood boards. Stored apart from client event pitches. */
 export interface ThemeDetails { name: string; category: string; description: string; cover?: string; palette: string[] }
 export interface ThemePage { title: string; background: string }
 export interface ThemeBoard { id: string; details: ThemeDetails; pins: Pin[]; boardPages: ThemePage[]; createdAt: string; updatedAt: string; /** Version of sample content applied to a starter board. */ samples?: number }
 
-type StudioUser = { email: string };
-const namespace = 'lumiere-event-manager-themes-v1';
-const key = (user: StudioUser) => `${namespace}:${user.email.trim().toLowerCase()}`;
+type StudioUser = { accountId?: number | string | null; email: string };
+const key = (user: StudioUser) => 'lumiere-event-manager-themes-v2:' + requireAccountId(user.accountId);
 
 export const DEFAULT_PALETTE = ['#d6c7b3', '#f0e7db', '#7a8069'];
 export const MAX_COLOURS = 6;
@@ -109,11 +111,12 @@ const sampleStarter = (t: (typeof themes)[number], now: string): ThemeBoard => {
 
 type ThemeCollection = { version: 2; boards: ThemeBoard[] };
 const persistThemes = (user: StudioUser, boards: ThemeBoard[]) =>
-  localStorage.setItem(key(user), JSON.stringify({ version: 2, boards } satisfies ThemeCollection));
+  verifiedStorageSetItem(localStorage, key(user), JSON.stringify({ version: 2, boards } satisfies ThemeCollection));
 
 /** Migrate legacy lists once, including editable starter themes. Deleted starters stay deleted. */
 export function listThemeBoards(user: StudioUser): ThemeBoard[] {
-  const raw = localStorage.getItem(key(user));
+  const primaryKey = key(user);
+  const raw = localStorage.getItem(primaryKey);
   const value = raw ? JSON.parse(raw) : [];
   if (!Array.isArray(value)) {
     if (value?.version !== 2 || !Array.isArray(value.boards)) throw new Error('The theme collection could not be read.');
@@ -142,40 +145,62 @@ export function listThemeBoards(user: StudioUser): ThemeBoard[] {
   return boards;
 }
 
-export function deleteThemeBoard(user: StudioUser, id: string): void {
+export async function deleteThemeBoard(user: StudioUser, id: string): Promise<void> {
   const boards = listThemeBoards(user);
   const target = boards.find((b) => b.id === id);
-  persistThemes(user, boards.filter((b) => b.id !== id));
   if (target) {
-    recordWorkflowAudit({
-      actor: { email: user.email, role: 'Event Manager' },
-      fallbackRole: 'Event Manager',
-      action: 'Mood board deleted',
-      target: { type: 'mood-board', id: target.id, label: `${target.details.name || 'Untitled board'} (${target.id})` },
-      description: `Deleted mood board "${target.details.name || 'Untitled board'}".`,
-      operationId: `mb-delete:${target.id}`,
-    });
+    const original = localStorage.getItem(key(user));
+    persistThemes(user, boards.filter((b) => b.id !== id));
+    try {
+      removeDeletedThemeNotes(id, requireAccountId(user.accountId));
+    } catch (error) {
+      if (original !== null) localStorage.setItem(key(user), original);
+      throw error;
+    }
+    try {
+      await recordWorkflowAuditCoordinated({
+        actor: { accountId: user.accountId, email: user.email, role: 'Event Manager' },
+        fallbackRole: 'Event Manager',
+        action: 'Mood board deleted',
+        target: { type: 'mood-board', id: target.id, label: `${target.details.name || 'Untitled board'} (${target.id})` },
+        description: `Deleted mood board "${target.details.name || 'Untitled board'}".`,
+        operationId: `mb-delete:${target.id}`,
+        requirePersistence: true,
+      });
+    } catch (error) {
+      if (original !== null) localStorage.setItem(key(user), original);
+      throw error;
+    }
   }
 }
 
-export function saveThemeBoard(user: StudioUser, board: Omit<ThemeBoard, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): ThemeBoard {
+export async function saveThemeBoard(user: StudioUser, board: Omit<ThemeBoard, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<ThemeBoard> {
   const list = listThemeBoards(user);
   const existing = list.find((b) => b.id === board.id);
   const now = new Date().toISOString();
   const saved: ThemeBoard = { ...board, id: existing?.id ?? crypto.randomUUID(), createdAt: existing?.createdAt ?? now, updatedAt: now, ...(existing?.samples ? { samples: existing.samples } : {}) };
+  const original = localStorage.getItem(key(user));
   try {
     persistThemes(user, existing ? list.map((b) => b.id === saved.id ? saved : b) : [...list, saved]);
-  } catch {
-    throw new Error('This browser is out of storage space. Remove a large upload and try again.');
+  } catch (err) {
+    throw new Error(getStorageErrorMessage(err, 'Unable to save your changes. Please try again.'));
   }
-  recordWorkflowAudit({
-    actor: { email: user.email, role: 'Event Manager' },
-    fallbackRole: 'Event Manager',
-    action: existing ? 'Mood board updated' : 'Mood board created',
-    target: { type: 'mood-board', id: saved.id, label: `${saved.details.name || 'Untitled board'} (${saved.id})` },
-    description: `${existing ? 'Updated' : 'Created'} mood board "${saved.details.name || 'Untitled board'}".`,
-    operationId: `mb-save:${saved.id}:${saved.updatedAt}`,
-  });
+  try {
+    await recordWorkflowAuditCoordinated({
+      actor: { accountId: user.accountId, email: user.email, role: 'Event Manager' },
+      fallbackRole: 'Event Manager',
+      action: existing ? 'Mood board updated' : 'Mood board created',
+      target: { type: 'mood-board', id: saved.id, label: `${saved.details.name || 'Untitled board'} (${saved.id})` },
+      description: `${existing ? 'Updated' : 'Created'} mood board "${saved.details.name || 'Untitled board'}".`,
+      operationId: `mb-save:${saved.id}:${saved.updatedAt}`,
+      requirePersistence: true,
+    });
+  } catch (err) {
+    if (original !== null) {
+      try { localStorage.setItem(key(user), original); } catch { /* ignore */ }
+    }
+    throw new Error(getStorageErrorMessage(err, 'Unable to save your changes. Please try again.'));
+  }
   return saved;
 }
 

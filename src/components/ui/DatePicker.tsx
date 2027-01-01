@@ -7,14 +7,15 @@ import { useCloseOnOverlay, useOverlayContainer } from '../overlay/OverlayLayer'
 import { allowedDate, calendarDays, dateKey, parseDate, shiftMonth } from './calendarDates'
 import PickerTextInput, { usePickerTyping } from './PickerTextInput'
 
-type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; today?: string; disabled?: boolean; id?: string; name?: string; className?: string; children?: ReactNode; editable?: boolean }
+type Props = AriaAttributes & { value: string; onChange: (value: string) => void; min?: string; max?: string; today?: string; defaultFocusDate?: string; disabled?: boolean; id?: string; name?: string; className?: string; children?: ReactNode; editable?: boolean }
 
-export default function DatePicker({ value, onChange, min, max, today, disabled, id, name, className, children, editable, ...aria }: Props) {
+export default function DatePicker({ value, onChange, min, max, today, defaultFocusDate, disabled, id, name, className, children, editable, ...aria }: Props) {
   const todayKey = today || dateKey(new Date())
+  const openingDate = value || defaultFocusDate || todayKey
   const [open, setOpen] = useState(false)
   const { trigger, typing, startTyping, finishTyping } = usePickerTyping(() => setOpen(false))
-  const [focused, setFocused] = useState(value || todayKey)
-  const [month, setMonth] = useState(() => parseDate(value || todayKey))
+  const [focused, setFocused] = useState(openingDate)
+  const [month, setMonth] = useState(() => parseDate(openingDate))
   const popup = useRef<HTMLDivElement>(null)
   const container = useOverlayContainer()
   const heading = useId()
@@ -48,7 +49,7 @@ export default function DatePicker({ value, onChange, min, max, today, disabled,
   const navClass = 'grid size-7 place-items-center rounded-md outline-none hover:bg-fg/10 focus-visible:ring-2 focus-visible:ring-fg/30 disabled:cursor-default disabled:opacity-30'
   const fieldClass = 'flex h-10 w-full min-w-0 items-center gap-3 rounded-md border border-line bg-field px-3 text-left text-sm text-foreground outline-none aria-[invalid=true]:border-red-400'
   return (
-    <Popover.Root open={open} modal={false} onOpenChange={(nextOpen) => { if (nextOpen) move(value || todayKey); setOpen(nextOpen) }}>
+    <Popover.Root open={open} modal={false} onOpenChange={(nextOpen) => { if (nextOpen) move(openingDate); setOpen(nextOpen) }}>
       {name && <input type="hidden" name={name} value={value} />}
       <Popover.Trigger
         ref={trigger}

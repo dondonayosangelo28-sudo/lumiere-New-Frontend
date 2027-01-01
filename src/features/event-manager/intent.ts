@@ -1,3 +1,5 @@
+import { requireAccountId } from "../../auth/identity"
+
 /** What a Dashboard shortcut asks Event Pitches to open after navigation. */
 export type PitchIntent =
   | { kind: "open"; id: string }
@@ -5,15 +7,17 @@ export type PitchIntent =
   | { kind: "theme"; themeId: string; step?: number }
   | { kind: "registered-theme"; id: string }
 
+type IntentActor = { accountId?: number | string | null; email?: string | null }
+
 // Held per signed-in account for the single navigation that follows the request.
 const pending = new Map<string, PitchIntent>()
-const keyOf = (email: string) => email.trim().toLowerCase()
+const keyOf = (actor: IntentActor) => String(requireAccountId(actor.accountId))
 
-export const requestPitch = (email: string, intent: PitchIntent) => {
-  pending.set(keyOf(email), intent)
+export const requestPitch = (actor: IntentActor, intent: PitchIntent) => {
+  pending.set(keyOf(actor), intent)
 }
-export const peekPitchIntent = (email: string) =>
-  pending.get(keyOf(email)) ?? null
-export const clearPitchIntent = (email: string) => {
-  pending.delete(keyOf(email))
+export const peekPitchIntent = (actor: IntentActor) =>
+  pending.get(keyOf(actor)) ?? null
+export const clearPitchIntent = (actor: IntentActor) => {
+  pending.delete(keyOf(actor))
 }

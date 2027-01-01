@@ -82,12 +82,15 @@ export type MigrationResolutionAudit = {
 export type EventRosterMember = {
   /** Set when the crew plan distinguishes onsite from production-only members. */
   onsite?: boolean
+  crewAccountId?: number
   crewEmail: string
   crewName: string
   addedAt: string
+  addedByAccountId?: number
   addedByEmail: string
   addedByName?: string
   removedAt?: string
+  removedByAccountId?: number
   removedByEmail?: string
   removalReason?: string
   needsWarehouseReview?: boolean
@@ -98,6 +101,7 @@ export type ProductionWindow = {
   deadlineDate: string // YYYY-MM-DD (Asia/Manila)
   availableProductionDays: number
   confirmed: boolean
+  confirmedByAccountId?: number
   confirmedByEmail?: string
   confirmedByName?: string
   confirmedAt?: string
@@ -108,6 +112,7 @@ export type ShiftScheduleWindow = {
   eventId: string
   jobId?: string
   assignmentId: string
+  crewAccountId?: number
   crewEmail: string
   crewName?: string
   startDateTime: string // Asia/Manila ISO local "YYYY-MM-DDTHH:mm"
@@ -123,6 +128,7 @@ export type ShiftScheduleWindow = {
   requiredSimultaneousCrew?: number
   status: "scheduled" | "cancelled"
   cancelledAt?: string
+  cancelledByAccountId?: number
   cancelledByEmail?: string
   cancellationReason?: string
   legacyScheduleText?: string
@@ -142,6 +148,7 @@ export type WorkerAssignmentRecord = {
   | "dismantling"
   | "returns"
   activityType?: ShiftActivityType
+  crewAccountId?: number
   crewEmail: string
   crewName: string
   role: "working-lead" | "crew"
@@ -155,6 +162,7 @@ export type WorkerAssignmentRecord = {
   startedAt?: string
   submittedAt?: string
   completedAt?: string
+  completedByAccountId?: number
   completedByEmail?: string
   completedByName?: string
   completionNotes?: string
@@ -164,6 +172,7 @@ export type WorkerAssignmentRecord = {
 
 export type AttendanceDecisionHistoryEntry = {
   action: "Submitted" | "Manager Entered" | "Sent Back"
+  actorAccountId?: number
   actorEmail: string
   actorName: string
   at: string
@@ -176,6 +185,7 @@ export type WorkerContributionLog = {
   eventId: string
   jobId?: string
   shiftId?: string
+  crewAccountId?: number
   crewEmail: string
   crewName: string
   manilaDate: string // YYYY-MM-DD in Asia/Manila
@@ -188,6 +198,7 @@ export type WorkerContributionLog = {
   blockerUpdatedAt?: string
   photoUrls: string[]
   isLegacyImportedEvidence?: boolean
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -195,10 +206,12 @@ export type WorkerContributionLog = {
   updatedAt?: string
   enteredByManager?: boolean
   managerNote?: string
+  enteredByAccountId?: number
   enteredByEmail?: string
   enteredByName?: string
   sendBackReason?: string
   sentBackAt?: string
+  sentBackByAccountId?: number
   sentBackByEmail?: string
   sentBackByName?: string
   decisionHistory?: AttendanceDecisionHistoryEntry[]
@@ -212,6 +225,7 @@ export type DailyGroupProgressReport = {
   manilaDate: string
   summary: string
   photoUrls: string[]
+  submittedByLeadAccountId?: number
   submittedByLeadEmail: string
   submittedByLeadName: string
   submittedAt: string
@@ -229,6 +243,7 @@ export type VerificationSubmission = {
   jobId: string
   eventId: string
   round: number
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -244,11 +259,13 @@ export type CorrectionRequestRecord = {
   jobId: string
   eventId: string
   round: number
+  requestedByAccountId?: number
   requestedByEmail: string
   requestedByName: string
   requestedAt: string
   explanation: string
   referencePhotoUrls: string[]
+  responsibleCrewAccountIds?: number[]
   responsibleCrewEmails: string[]
   createdAssignmentIds: string[]
   scheduledAdditionalShiftIds: string[]
@@ -260,6 +277,7 @@ export type VerificationApprovalRecord = {
   submissionId?: string
   isHistoricalException?: boolean
   historicalExceptionReason?: string
+  verifiedByAccountId?: number
   verifiedByEmail: string
   verifiedByName: string
   verifiedAt: string
@@ -347,6 +365,7 @@ export type FabricationJob = {
   customItemId: string
   spec: CustomFabricationSpec
   status: CustomFabricationStatus
+  assignedCrewAccountIds?: number[]
   assignedCrewEmails: string[]
   progressPercent: number
   completedQty: number
@@ -357,6 +376,7 @@ export type FabricationJob = {
   verifiedPhotoUrl?: string
   verificationNotes?: string
   correctionNotes?: string
+  verifiedByAccountId?: number
   verifiedByEmail?: string
   verifiedByName?: string
   verifiedAt?: string
@@ -364,13 +384,16 @@ export type FabricationJob = {
   updatedAt: string
   /** Phase 1 Extended Production Fields */
   assignmentMode?: AssignmentMode
+  inheritedLeadAccountId?: number
   inheritedLeadEmail?: string
   inheritedLeadName?: string
+  productionLeadAccountId?: number
   productionLeadEmail?: string
   productionLeadName?: string
   estimatedHoursPerUnitOrSet?: number
   estimateBasis?: EstimateBasis
   productionWindow?: ProductionWindow
+  participantAccountIds?: number[]
   participantEmails?: string[]
   assignments?: WorkerAssignmentRecord[]
   schedules?: ShiftScheduleWindow[]
@@ -395,6 +418,7 @@ export type RentalELetter = {
   deliveryLocation: string
   deliveryArrangements: string
   returnArrangements: string
+  preparedByAccountId?: number
   preparedByEmail: string
   preparedByName: string
   preparedAt: string
@@ -408,6 +432,7 @@ export type RentalSupplierAcceptance = {
   | "Supplier Portal Confirmation"
   referenceOrUrl: string
   notes: string
+  recordedByAccountId?: number
   recordedByEmail: string
   recordedByName: string
   recordedAt: string
@@ -418,6 +443,7 @@ export type RentalVenueReceipt = {
   hasDiscrepancy: boolean
   discrepancyNotes: string
   photoUrl?: string
+  verifiedByAccountId?: number
   verifiedByEmail: string
   verifiedByName: string
   verifiedAt: string
@@ -435,6 +461,7 @@ export type RentalSupplierReturn = {
   hasDiscrepancy: boolean
   discrepancyNotes: string
   photoUrl?: string
+  verifiedByAccountId?: number
   verifiedByEmail: string
   verifiedByName: string
   verifiedAt: string
@@ -467,6 +494,7 @@ export type EventRentalRecord = {
 export type CrewMemberAssignment = {
   id: string
   eventId: string
+  crewAccountId?: number
   crewEmail: string
   crewName: string
   schedule: string
@@ -484,10 +512,13 @@ export type CrewMemberAssignment = {
 
 export type TeamLeadChangeRecord = {
   id: string
+  previousLeadAccountId?: number
   previousLeadEmail?: string
   previousLeadName?: string
+  newLeadAccountId?: number
   newLeadEmail: string
   newLeadName: string
+  changedByAccountId?: number
   changedByEmail: string
   changedByName: string
   changedAt: string
@@ -504,6 +535,7 @@ export type AfterShiftPhoto = {
   caption: string
   isFabricationWork: boolean
   fabricationJobId?: string
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -539,13 +571,17 @@ export type CheckpointEvidence = {
 }
 
 export type LoadingChecklistSubmission = CheckpointEvidence & {
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
   notes: string
+  invalidatedAt?: string
+  invalidationReason?: string
 }
 
 export type OutboundDepartureConfirmation = {
+  confirmedByAccountId?: number
   confirmedByEmail: string
   confirmedByName: string
   confirmedAt: string
@@ -558,6 +594,7 @@ export type ArrivalConfirmation = CheckpointEvidence & {
   checkpoint: "Venue Arrival" | "Warehouse Arrival"
   photoUrl: string
   notes: string
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -567,6 +604,7 @@ export type ArrivalConfirmation = CheckpointEvidence & {
 }
 
 export type ReturnChecklistSubmission = {
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -586,6 +624,7 @@ export type FieldIncidentReport = {
     batchId: string
     quantity: number
     allocatedAt: string
+    allocatedByAccountId?: number
     allocatedByEmail: string
     allocatedByName: string
   }[]
@@ -594,6 +633,7 @@ export type FieldIncidentReport = {
   quantity: number
   description: string
   photoUrl: string
+  submittedByAccountId?: number
   submittedByEmail: string
   submittedByName: string
   submittedAt: string
@@ -601,6 +641,7 @@ export type FieldIncidentReport = {
   resolutionStatus: "Pending" | "Resolved"
   resolutionType?: IssueResolutionType
   resolutionNotes?: string
+  resolvedByAccountId?: number
   resolvedByEmail?: string
   resolvedByName?: string
   resolvedAt?: string
@@ -654,6 +695,9 @@ export type LegacyInventoryReconciliationDecision =
 export type LegacyInventorySnapshot = {
   totalStock: number
   availableStock: number
+  stockRevision?: number
+  recordGeneration?: string
+  createdAt?: string
   allocatedStock: number
   dispatchedStock: number
   damagedCount: number
@@ -752,8 +796,12 @@ export type WarehouseInventoryItem = {
   unit: string
   image: string
   thumbnailFraming?: ThumbnailFraming
+  recordRevision?: number
   totalStock: number
   availableStock: number
+  stockRevision?: number
+  recordGeneration?: string
+  createdAt?: string
   allocatedStock: number
   dispatchedStock: number
   damagedCount: number
@@ -793,6 +841,7 @@ export type WarehouseOrderRequest = {
   theme: string
   pax: number
   approvalNote: string
+  approvedByAccountId?: number
   approvedByName: string
   approvedByEmail: string
   approvedAt: string
@@ -814,7 +863,8 @@ export type WarehouseOrderRequest = {
   eventSchedules?: ShiftScheduleWindow[]
   /** Worker attendance, actual hours, and contribution logs for event-operation duties */
   eventContributions?: WorkerContributionLog[]
-  /** Current designated Team Lead email (must be a roster/assigned Ground Crew member) */
+  /** Current designated Team Lead account ID & email (must be a roster/assigned Ground Crew member) */
+  teamLeadAccountId?: number
   teamLeadEmail?: string
   teamLeadName?: string
   teamLeadExplicitlySelected?: boolean
@@ -825,9 +875,12 @@ export type WarehouseOrderRequest = {
   manifestPreparedBy?: string
   scheduledWarehouseLoadingAt?: string
   loadingChecklist?: LoadingChecklistSubmission
+  /** Prior loading checklist submissions invalidated by manifest release or loading count changes */
+  loadingChecklistHistory?: LoadingChecklistSubmission[]
   outboundDeparture?: OutboundDepartureConfirmation
   venueArrival?: ArrivalConfirmation
   postEventPullOut?: CheckpointEvidence & {
+    confirmedByAccountId?: number
     confirmedByEmail: string
     confirmedByName: string
     confirmedAt: string
@@ -840,6 +893,7 @@ export type WarehouseOrderRequest = {
   returnChecklistHistory?: ReturnChecklistSubmission[]
   /** Event closeout state */
   warehouseClosed: boolean
+  closedByAccountId?: number
   closedByEmail?: string
   closedByName?: string
   closedAt?: string
@@ -900,24 +954,30 @@ export type DispatchBatchRecord = {
   plateNumber: string
   driverName: string
   handoffNotes?: string
+  assignedCrewAccountIds?: number[]
   assignedCrewEmails: string[]
   items: DispatchBatchItem[]
   createdAt: string
+  createdByAccountId?: number
   createdByName: string
   createdByEmail: string
   updatedAt: string
   departedAt?: string
+  departedByAccountId?: number
   departedByEmail?: string
   departedByName?: string
   loadedAt?: string
+  loadedByAccountId?: number
   loadedByEmail?: string
   loadedByName?: string
   stockTransferredAt?: string
   deliveredAt?: string
+  deliveredByAccountId?: number
   deliveredByEmail?: string
   deliveredByName?: string
   venueArrival?: ArrivalConfirmation
   postEventPullOut?: CheckpointEvidence & {
+    confirmedByAccountId?: number
     confirmedByEmail: string
     confirmedByName: string
     confirmedAt: string
@@ -927,9 +987,11 @@ export type DispatchBatchRecord = {
   }
   warehouseArrival?: ArrivalConfirmation
   returnStartedAt?: string
+  returnStartedByAccountId?: number
   returnStartedByEmail?: string
   returnStartedByName?: string
   returnDepartedAt?: string
+  returnDepartedByAccountId?: number
   returnDepartedByEmail?: string
   returnDepartedByName?: string
   returnedAt?: string
@@ -960,6 +1022,7 @@ export type VendorRecord = {
   status: VendorStatus
   legacyCompanies?: string[]
   archivedAt?: string
+  archivedByAccountId?: number
   archivedByEmail?: string
   archivedByName?: string
   createdAt: string
@@ -971,6 +1034,7 @@ export type CancelledEventAuditRecord = {
   orderId?: string
   eventTitle: string
   cancelledAt: string
+  cancelledByAccountId?: number
   cancelledByName: string
   cancelledByEmail: string
   reason: string
@@ -982,7 +1046,7 @@ export type LeaveLetterStatus = "Waiting for checking" | "Approved" | "Declined"
 export type LeaveLetterRecord = {
   photoUrls?: string[]
   id: string
-  crewAccountId?: string
+  crewAccountId?: string | number
   crewEmail: string
   crewName: string
   requestedStart: string
@@ -993,6 +1057,7 @@ export type LeaveLetterRecord = {
   status: LeaveLetterStatus
   submittedAt: string
   decidedAt?: string
+  decidedByAccountId?: number
   decidedByEmail?: string
   decidedByName?: string
   decisionNote?: string
@@ -1001,14 +1066,27 @@ export type LeaveLetterRecord = {
 export type CrewNotificationDeliveryRecord = {
   id: string
   eventId: string
+  crewAccountId?: number
   crewEmail: string
   role: "Production" | "Onsite" | "Both"
   deliveredAt: string
   channel?: "in-app" | "email" | "sms"
 }
 
+export type StockAdjustmentType =
+  | "Total stock"
+  | "Available stock"
+  | "Total & available stock"
+
+export type StockAdjustmentOperationType =
+  | "updateWarehouseInventoryItem"
+  | "adjustWarehouseInventoryStock"
+
 export type StockAdjustmentRecord = {
   id: string
+  operationType?: StockAdjustmentOperationType
+  requestFingerprint?: string
+  previousStockRevision?: number
   assetId: string
   assetCode: string
   assetName: string
@@ -1017,7 +1095,11 @@ export type StockAdjustmentRecord = {
   previousAvailableStock: number
   newAvailableStock: number
   delta: number
+  totalDelta?: number
+  availableDelta?: number
+  adjustmentType?: StockAdjustmentType
   reason: string
+  adjustedByAccountId?: number
   adjustedByName: string
   adjustedByEmail?: string
   adjustedAt: string
@@ -1032,6 +1114,10 @@ export type OperationsStoreState = {
   crewNotificationDeliveries?: CrewNotificationDeliveryRecord[]
   customInventoryCategories?: string[]
   deletedInventoryCategories?: string[]
+  deletedInventoryCategoryTimestamps?: Record<string, string>
+  categoryGenerations?: Record<string, string>
+  nextInventoryAssetSeq?: number
+  deletedVendorIds?: string[]
   stockAdjustments?: StockAdjustmentRecord[]
   inventory: WarehouseInventoryItem[]
   orderRequests: WarehouseOrderRequest[]
@@ -1040,4 +1126,5 @@ export type OperationsStoreState = {
   incidentReports: FieldIncidentReport[]
   deficitQueue: DeficitQueueEntry[]
   acquisitions: AcquisitionOrder[]
+  appliedOperationIds?: string[]
 }

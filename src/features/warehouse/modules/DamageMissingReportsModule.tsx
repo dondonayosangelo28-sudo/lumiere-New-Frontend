@@ -591,7 +591,7 @@ export default function DamageMissingReportsModule({
     setValidatePendingSave(false)
   }
 
-  const handleConfirmValidate = () => {
+  const handleConfirmValidate = async () => {
     if (!detailReport || validateLock.current) return
     if (!validatePendingSave && !canValidateDetail) return
     validateLock.current = true
@@ -599,7 +599,7 @@ export default function DamageMissingReportsModule({
     setValidateError(null)
     try {
       if (validatePendingSave) {
-        const retryRes = retryPersistOperationsStore()
+        const retryRes = await retryPersistOperationsStore()
         if (!retryRes.ok) {
           setValidateError(retryRes.error)
           notify(retryRes.error, "error")
@@ -613,10 +613,10 @@ export default function DamageMissingReportsModule({
         return
       }
 
-      const res = resolveFieldIncidentReport(actor, detailReport.id, {
+      const res = (await resolveFieldIncidentReport(actor, detailReport.id, {
         resolutionType: "Approved Write-off",
         resolutionNotes: `Validated ${displayReportType(detailReport.reportType).toLowerCase()} report.`,
-      }) as {
+      })) as {
         ok: boolean
         error?: string
         alreadyResolved?: boolean
@@ -1602,12 +1602,12 @@ function ReportDrawerBody({
   const canSaveRejection =
     Boolean(rejectReason) && (!isOtherRejectReason || Boolean(trimmedRejectNote))
 
-  const handleReject = () => {
+  const handleReject = async () => {
     if (!canSaveRejection) return
     const combinedNote = trimmedRejectNote
       ? `${rejectReason} — ${trimmedRejectNote}`
       : rejectReason
-    const res = resolveFieldIncidentReport(actor, report.id, {
+    const res = await resolveFieldIncidentReport(actor, report.id, {
       resolutionType: "Recovered",
       resolutionNotes: combinedNote,
     })
@@ -2032,8 +2032,8 @@ function ReportDrawerBody({
               </Field>
               <Button
                 type="button"
-                onClick={() => {
-                  const res = reconcileLegacyIncidentInventory(
+                onClick={async () => {
+                  const res = await reconcileLegacyIncidentInventory(
                     actor,
                     report.id,
                     {
@@ -2128,8 +2128,8 @@ function ReportDrawerBody({
                     type="button"
                     variant="outline"
                     className="w-full @[280px]:w-auto"
-                    onClick={() => {
-                      const res = allocateIncidentToTrip(actor, report.id, {
+                    onClick={async () => {
+                      const res = await allocateIncidentToTrip(actor, report.id, {
                         batchId: allocBatchId,
                         quantity: Number(allocQty),
                       })

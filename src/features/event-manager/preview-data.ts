@@ -1,5 +1,9 @@
 import * as opsStore from '../../operations/store';
-import { recordWorkflowAudit } from '../../auth/crossRoleAudit';
+import { recordWorkflowAuditCoordinated } from '../../auth/crossRoleAudit';
+import { verifiedStorageSetItem } from '../../operations/storage-errors';
+import { normalizeEmailAddress, requireAccountId, resolveAccountByEmailUnambiguously } from '../../auth/identity';
+import { currentAccountLookup } from '../../operations/identity-helpers';
+import { removeDeletedPitchNotes } from './mood-board/board-comments';
 import { hasEventEnded } from './shared';
 import { isVenueLocation, SEED_EVENT_VENUE_LOCATIONS, type VenueLocation } from '../../operations/venue-location';
 import { validateBudget } from './pitch-editor/budget';
@@ -11,7 +15,7 @@ import { datePart } from './shared';
 import { assets, themes, type ApprovalCheckRecord, type Availability, type Brief, type Project } from './model';
 import { unconfirmedStockWarnings, withStockState } from './stock-policy';
 
-type StudioUser = { name: string; email: string };
+export type StudioUser = { accountId?: number | string | null; name: string; email: string };
 
 type Audit = { actor: string; action: string; at: string; revision: number };
 type Record = { project: Project; audit: Audit[] };
@@ -21,9 +25,10 @@ type Action =
   | { action: 'approve'; id: string; revision: number; approvalNote: string; approvalChecks?: ApprovalCheckRecord[] }
   | { action: 'delete'; id: string; revision: number };
 
-const namespace = 'lumiere-event-manager-preview-v1';
+const legacyNamespace = 'lumiere-event-manager-preview-v1';
+const namespace = 'lumiere-event-manager-preview-v2';
 const day = 86_400_000;
-const storageKey = (user: StudioUser) => `${namespace}:${user.email.trim().toLowerCase()}`;
+const storageKey = (user: StudioUser) => `${namespace}:${requireAccountId(user.accountId)}`;
 
 function buildSeedRecords(user: StudioUser): Record[] {
   const actor = user.name || 'Event Manager';
@@ -325,19 +330,27 @@ function buildSeedRecords(user: StudioUser): Record[] {
 }
 
 const read = (user: StudioUser): Record[] => {
-  const raw = localStorage.getItem(storageKey(user));
-  if (!raw) {
+  const primaryKey = storageKey(user);
+  // Startup migration is the only importer of email-keyed pitches.
+  const raw = localStorage.getItem(primaryKey);
+  if (raw === null) {
+    // Do not mask a failed migration with sample events.
+    const lookup = currentAccountLookup();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(legacyNamespace + ':')) continue;
+      const owner = resolveAccountByEmailUnambiguously(key.slice(legacyNamespace.length + 1), lookup);
+      if (owner?.id === requireAccountId(user.accountId)) {
+        throw new Error('Saved pitches could not be migrated. Check browser storage and reload.');
+      }
+    }
     const seeded = buildSeedRecords(user);
-    localStorage.setItem(storageKey(user), JSON.stringify(seeded));
+    localStorage.setItem(primaryKey, JSON.stringify(seeded));
     return seeded;
   }
   try {
     const parsed = JSON.parse(raw) as Record[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      const seeded = buildSeedRecords(user);
-      localStorage.setItem(storageKey(user), JSON.stringify(seeded));
-      return seeded;
-    }
+    if (!Array.isArray(parsed)) throw new Error('Invalid pitch collection.');
     let changed = false;
     const backfilled = parsed.map((rec) => {
       const seedLoc = rec?.project?.id ? SEED_EVENT_VENUE_LOCATIONS[rec.project.id] : undefined;
@@ -357,15 +370,45 @@ const read = (user: StudioUser): Record[] => {
       return rec;
     });
     if (changed) {
-      localStorage.setItem(storageKey(user), JSON.stringify(backfilled));
+      localStorage.setItem(primaryKey, JSON.stringify(backfilled));
     }
     return backfilled;
   } catch {
-    return buildSeedRecords(user);
+    throw new Error('Saved pitches could not be loaded. Check browser storage and reload.');
   }
 };
 
-const write = (user: StudioUser, records: Record[]) => localStorage.setItem(storageKey(user), JSON.stringify(records));
+const write = (user: StudioUser, records: Record[]) =>
+  verifiedStorageSetItem(localStorage, storageKey(user), JSON.stringify(records));
+
+function boardStillReferenced(boardId: string, user: StudioUser): boolean {
+  // A completed event can outlive its pitch, and seed IDs can be shared.
+  if (opsStore.readOperationsStore().orderRequests.some(order =>
+    opsStore.resolveOrderMoodBoardId(order) === boardId,
+  )) return true;
+  const lookup = currentAccountLookup();
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+    if (key.startsWith(legacyNamespace + ':')) {
+      const email = normalizeEmailAddress(key.slice(legacyNamespace.length + 1));
+      // A reused email can still have the deleting account's pre-migration backup.
+      if (lookup.historicalByEmail.get(email)?.id === requireAccountId(user.accountId)) continue;
+      const owner = resolveAccountByEmailUnambiguously(email, lookup);
+      if (owner && localStorage.getItem(namespace + ':' + owner.id) !== null) continue;
+    } else if (!key.startsWith(namespace + ':')) continue;
+    try {
+      const records: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+      if (!Array.isArray(records) || records.some(record =>
+        opsStore.getPitchBoardId(record?.project?.id) === boardId,
+      )) return true;
+    } catch {
+      // Keep notes when another board's ownership cannot be checked.
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Recovers a saved venue pin from Event Manager `{ project, audit }` records
@@ -391,10 +434,10 @@ export function findSavedProjectVenueLocation(lookup: {
 
   try {
     if (typeof localStorage !== 'undefined') {
-      const prefix = `${namespace}:`;
+      const prefixes = [`${namespace}:`, `${legacyNamespace}:`];
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i);
-        if (!key || !key.startsWith(prefix)) continue;
+        if (!key || !prefixes.some((p) => key.startsWith(p))) continue;
         const raw = localStorage.getItem(key);
         if (!raw) continue;
         const records = JSON.parse(raw) as Array<{ project?: Project; audit?: Audit[] }>;
@@ -415,10 +458,10 @@ export function findSavedProjectVenueLocation(lookup: {
 
   try {
     if (typeof sessionStorage !== 'undefined') {
-      const handoffPrefix = 'lumiere-approval-handoff-v1:';
+      const handoffPrefixes = ['lumiere-approval-handoff-v2:', 'lumiere-approval-handoff-v1:'];
       for (let i = 0; i < sessionStorage.length; i += 1) {
         const key = sessionStorage.key(i);
-        if (!key || !key.startsWith(handoffPrefix)) continue;
+        if (!key || !handoffPrefixes.some((p) => key.startsWith(p))) continue;
         const raw = sessionStorage.getItem(key);
         if (!raw) continue;
         const parsed = JSON.parse(raw) as { project?: Project } | null;
@@ -440,6 +483,8 @@ export function findSavedProjectVenueLocation(lookup: {
 }
 
 export type PendingApprovalHandoff = {
+  operationId?: string;
+  ownerAccountId?: number;
   project: Project;
   auditEntry: Audit;
   eventManagerSaved: boolean;
@@ -456,15 +501,34 @@ export class ApprovalHandoffError extends Error {
 }
 
 const pendingHandoffs = new Map<string, PendingApprovalHandoff>();
-const handoffSessionKey = (user: StudioUser, projectId: string) =>
-  `lumiere-approval-handoff-v1:${user.email.trim().toLowerCase()}:${projectId}`;
+const handoffSessionKey = (user: StudioUser, projectId: string) => {
+  return `lumiere-approval-handoff-v2:${requireAccountId(user.accountId)}:${projectId}`;
+};
 
-function savePendingHandoff(user: StudioUser, handoff: PendingApprovalHandoff) {
+function savePendingHandoff(
+  user: StudioUser,
+  handoff: PendingApprovalHandoff,
+  options?: { requirePersistence?: boolean },
+) {
   const key = handoffSessionKey(user, handoff.project.id);
+  const serialized = JSON.stringify(handoff);
+  if (typeof localStorage !== 'undefined') {
+    if (options?.requirePersistence) {
+      verifiedStorageSetItem(localStorage, key, serialized);
+    } else {
+      try {
+        verifiedStorageSetItem(localStorage, key, serialized);
+      } catch {
+        // Fallback to sessionStorage if localStorage is full/unavailable
+      }
+    }
+  } else if (options?.requirePersistence) {
+    throw new Error('Browser storage is unavailable. Unable to prepare approval recovery.');
+  }
   pendingHandoffs.set(key, handoff);
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(key, JSON.stringify(handoff));
+      sessionStorage.setItem(key, serialized);
     }
   } catch {
     // ignore sessionStorage quota failures
@@ -474,6 +538,13 @@ function savePendingHandoff(user: StudioUser, handoff: PendingApprovalHandoff) {
 function clearPendingHandoff(user: StudioUser, projectId: string) {
   const key = handoffSessionKey(user, projectId);
   pendingHandoffs.delete(key);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
   try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(key);
@@ -488,14 +559,21 @@ export function getPendingApprovalHandoff(user: StudioUser, projectId: string): 
   const inMem = pendingHandoffs.get(key);
   if (inMem) return inMem;
   try {
-    if (typeof sessionStorage !== 'undefined') {
-      const raw = sessionStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw) as PendingApprovalHandoff;
-        if (parsed?.project?.id === projectId) {
-          pendingHandoffs.set(key, parsed);
-          return parsed;
+    const localRaw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    const sessionRaw = !localRaw && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
+    const raw = localRaw ?? sessionRaw;
+    if (raw) {
+      const parsed = JSON.parse(raw) as PendingApprovalHandoff;
+      if (parsed?.project?.id === projectId) {
+        pendingHandoffs.set(key, parsed);
+        if (!localRaw && typeof localStorage !== 'undefined') {
+          try {
+            verifiedStorageSetItem(localStorage, key, raw);
+          } catch {
+            // ignore migration write failure
+          }
         }
+        return parsed;
       }
     }
   } catch {
@@ -504,30 +582,69 @@ export function getPendingApprovalHandoff(user: StudioUser, projectId: string): 
   return null;
 }
 
-function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandoff): Project {
-  const next: PendingApprovalHandoff = { ...handoff };
+async function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandoff): Promise<Project> {
+  const ownerAccountId = requireAccountId(user.accountId);
+  if (handoff.ownerAccountId !== undefined && handoff.ownerAccountId !== ownerAccountId) {
+    throw new Error('Only the event owner can resume this publication.');
+  }
+  if (getPendingCancellationHandoff(user, handoff.project.id)) {
+    throw new Error('Cancellation is pending for this event. Approval publication skipped.');
+  }
+  const authCheck = opsStore.enforceOperationsAuthorization(
+    opsStore.operationPolicy('fulfillment:handoff', 'event', 'publish approved event to warehouse', user),
+    'retry',
+  );
+  if (!authCheck.ok) {
+    throw new Error(authCheck.error);
+  }
+
+  const next: PendingApprovalHandoff = {
+    ...handoff,
+    ownerAccountId: handoff.ownerAccountId ?? ownerAccountId,
+    operationId:
+      handoff.operationId ?? `approval-handoff:${handoff.project.id}:${handoff.project.revision}`,
+  };
+  savePendingHandoff(user, next, { requirePersistence: true });
+
+  const initialRecords = read(user);
+  const initialExisting = initialRecords.find(r => r.project.id === next.project.id);
+  if (initialExisting?.project.status === 'cancelled') {
+    clearPendingHandoff(user, next.project.id);
+    throw new Error('Cancelled events cannot be published to Warehouse.');
+  }
 
   if (!next.eventManagerSaved) {
+    if (next.project.status !== 'approved') {
+      throw new Error('Only approved events can be published to Warehouse.');
+    }
     try {
-      const currentRecords = read(user);
-      const existing = currentRecords.find(r => r.project.id === next.project.id);
-      if (existing?.project.status === 'approved' && existing.project.revision > next.project.revision) {
+      if (initialExisting?.project.status === 'approved' && initialExisting.project.revision >= next.project.revision) {
         // Do not overwrite a newer persisted Event Manager approval with a stale pending handoff
-        next.project = existing.project;
+        next.project = initialExisting.project;
+        next.operationId = `approval-handoff:${next.project.id}:${next.project.revision}`;
         next.eventManagerSaved = true;
       } else {
-        const remaining = currentRecords.filter(r => r.project.id !== next.project.id);
-        const alreadyHasAudit = (existing?.audit ?? []).some(
+        const remaining = initialRecords.filter(r => r.project.id !== next.project.id);
+        const alreadyHasAudit = (initialExisting?.audit ?? []).some(
           a => a.at === next.auditEntry.at && a.revision === next.auditEntry.revision,
         );
         const nextAudit = alreadyHasAudit
-          ? existing!.audit
-          : [next.auditEntry, ...(existing?.audit ?? [])];
+          ? initialExisting!.audit
+          : [next.auditEntry, ...(initialExisting?.audit ?? [])];
         write(user, [{ project: next.project, audit: nextAudit }, ...remaining]);
         next.eventManagerSaved = true;
       }
+      savePendingHandoff(user, next);
     } catch {
       next.eventManagerSaved = false;
+    }
+  } else {
+    if (!initialExisting || initialExisting.project.status !== 'approved') {
+      throw new Error('Only approved events can be published to Warehouse.');
+    }
+    if (initialExisting.project.revision > next.project.revision) {
+      next.project = initialExisting.project;
+      next.operationId = `approval-handoff:${next.project.id}:${next.project.revision}`;
     }
   }
 
@@ -536,19 +653,61 @@ function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandof
     try {
       const hadWarning = Boolean(opsStore.getOperationsPersistenceWarning?.());
       if (hadWarning && opsStore.retryPersistOperationsStore) {
-        const retryRes = opsStore.retryPersistOperationsStore();
+        const retryRes = await opsStore.retryPersistOperationsStore();
         if (!retryRes.ok || opsStore.getOperationsPersistenceWarning?.()) {
           next.warehouseSaved = false;
         }
       }
       if (!opsStore.getOperationsPersistenceWarning?.()) {
-        opsStore.publishApprovedEventToWarehouse(next.project, user);
-        const hasPersistenceWarning = Boolean(opsStore.getOperationsPersistenceWarning?.());
-        const hasOrderInStore =
-          typeof opsStore.readOperationsStore === 'function'
-            ? opsStore.readOperationsStore().orderRequests.some(o => o.eventId === next.project.id)
-            : true;
-        next.warehouseSaved = !hasPersistenceWarning && hasOrderInStore;
+        const authStore = opsStore.readAuthoritativeOperationsStore();
+        if (!authStore.ok) {
+          warehouseErrorMessage = authStore.error;
+          next.warehouseSaved = false;
+        } else {
+          const existingOrder = authStore.state.orderRequests.find(
+            o => o.eventId === next.project.id,
+          );
+          const relation = opsStore.compareWarehouseOrderRevision(
+            next.project.revision,
+            existingOrder,
+          );
+          if (
+            relation === 'matches' &&
+            opsStore.isWarehouseOrderSynchronizedWithProject(
+              existingOrder,
+              next.project,
+              authStore.state.fabricationJobs,
+            )
+          ) {
+            next.warehouseSaved = !opsStore.getOperationsPersistenceWarning?.();
+          } else if (relation === 'warehouse_newer') {
+            warehouseErrorMessage = `Warehouse order ${existingOrder?.id ?? next.project.id} already has newer revision ${existingOrder?.revisionAtApproval} (cannot overwrite with revision ${next.project.revision}).`;
+            next.warehouseSaved = false;
+          } else {
+            await opsStore.publishApprovedEventToWarehouse(next.project, user);
+            const verifyStore = opsStore.readAuthoritativeOperationsStore();
+            if (!verifyStore.ok) {
+              warehouseErrorMessage = verifyStore.error;
+              next.warehouseSaved = false;
+            } else {
+              const savedOrder = verifyStore.state.orderRequests.find(
+                o => o.eventId === next.project.id,
+              );
+              const verifiedSynchronized = opsStore.isWarehouseOrderSynchronizedWithProject(
+                savedOrder,
+                next.project,
+                verifyStore.state.fabricationJobs,
+              );
+              const hasPersistenceWarning = Boolean(
+                opsStore.getOperationsPersistenceWarning?.(),
+              );
+              next.warehouseSaved = !hasPersistenceWarning && verifiedSynchronized;
+              if (!next.warehouseSaved && !warehouseErrorMessage) {
+                warehouseErrorMessage = 'Warehouse revision verification failed after publication.';
+              }
+            }
+          }
+        }
       } else {
         next.warehouseSaved = false;
       }
@@ -567,34 +726,55 @@ function executeApprovalHandoff(user: StudioUser, handoff: PendingApprovalHandof
   const msg = warehouseErrorMessage
     ? warehouseErrorMessage
     : !next.eventManagerSaved && !next.warehouseSaved
-      ? 'Approval handoff failed: neither Event Manager nor Warehouse records could be saved to browser storage. Retry handoff once storage space is available.'
+      ? 'Approval and Warehouse order could not be saved.'
       : !next.eventManagerSaved
-        ? 'Approval handoff incomplete: Warehouse order saved, but Event Manager approval could not be saved to browser storage. Retry handoff to finish saving.'
-        : 'Approval handoff incomplete: Event Manager approval saved, but Warehouse order could not be saved to browser storage. Retry handoff to finish publishing.';
+        ? 'Warehouse order saved. Event approval is still pending.'
+        : 'Approval saved. Warehouse publication is still pending.';
   throw new ApprovalHandoffError(msg, next);
 }
 
-export async function retryApprovalHandoff(user: StudioUser, projectId: string): Promise<Project> {
+export async function resumePendingPublication(user: StudioUser, projectId: string, revision: number) {
+  const ownerAccountId = requireAccountId(user.accountId);
+  if (getPendingCancellationHandoff(user, projectId)) return;
+  const current = read(user).find(r => r.project.id === projectId)?.project;
+  if (current?.status !== 'approved' || current.revision !== revision) return;
   const pending = getPendingApprovalHandoff(user, projectId);
-  if (pending) {
-    return executeApprovalHandoff(user, pending);
+  if (!pending) return;
+  if (pending.ownerAccountId !== undefined && pending.ownerAccountId !== ownerAccountId) {
+    throw new Error('Only the event owner can resume this publication.');
   }
-  const existing = read(user).find(r => r.project.id === projectId);
-  if (existing?.project.status === 'approved') {
-    const auditEntry = existing.audit[0] ?? {
-      actor: user.name,
-      action: 'Client approval recorded',
-      at: existing.project.approvedAt || new Date().toISOString(),
-      revision: existing.project.revision,
-    };
-    return executeApprovalHandoff(user, {
-      project: existing.project,
-      auditEntry,
-      eventManagerSaved: true,
-      warehouseSaved: false,
-    });
+  if (pending.project.id !== projectId || pending.project.revision !== revision) return;
+
+  const authCheck = opsStore.enforceOperationsAuthorization(
+    opsStore.operationPolicy('fulfillment:handoff', 'event', 'publish approved event to warehouse', user),
+    'retry',
+  );
+  if (!authCheck.ok) {
+    throw new Error(authCheck.error);
   }
-  throw new Error('No pending approval handoff found to retry.');
+
+  const hasWarning = Boolean(opsStore.getOperationsPersistenceWarning?.());
+  const authStore = opsStore.readAuthoritativeOperationsStore();
+  if (authStore.ok && !hasWarning) {
+    const existingOrder = authStore.state.orderRequests.find(o => o.eventId === projectId);
+    if (
+      opsStore.isWarehouseOrderSynchronizedWithProject(
+        existingOrder,
+        current,
+        authStore.state.fabricationJobs,
+      )
+    ) {
+      clearPendingHandoff(user, projectId);
+      return current;
+    }
+  }
+
+  return executeApprovalHandoff(user, {
+    ...pending,
+    project: current,
+    eventManagerSaved: true,
+    warehouseSaved: false,
+  });
 }
 const overlaps = (a: Brief, b: Brief, buffer = 0) =>
   Date.parse(a.start) - buffer < Date.parse(b.end) + buffer &&
@@ -666,10 +846,19 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
   // D01 #4 & Scenario 9: Idempotent repeat/retry of Record Client Approval resolves to the same request
   if (body.action === 'approve' && existing?.project.status === 'approved') {
     const opsWarning = Boolean(opsStore.getOperationsPersistenceWarning?.());
-    const hasOrder = Boolean(
-      opsStore.readOperationsStore?.()?.orderRequests?.some(o => o.eventId === existing.project.id),
-    );
-    if (!opsWarning && hasOrder) {
+    const authStore = opsStore.readAuthoritativeOperationsStore();
+    const existingOrder = authStore.ok
+      ? authStore.state.orderRequests.find(o => o.eventId === existing.project.id)
+      : undefined;
+    if (
+      !opsWarning &&
+      authStore.ok &&
+      opsStore.isWarehouseOrderSynchronizedWithProject(
+        existingOrder,
+        existing.project,
+        authStore.state.fabricationJobs,
+      )
+    ) {
       clearPendingHandoff(user, existing.project.id);
       return existing.project;
     }
@@ -706,13 +895,21 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
   if (body.action === 'delete') {
     write(user, remaining);
     if (existing) {
-      recordWorkflowAudit({
-        actor: { email: user.email, name: user.name, role: 'Event Manager' },
+      const boardId = opsStore.getPitchBoardId(existing.project.id);
+      try {
+        if (boardId && !boardStillReferenced(boardId, user)) removeDeletedPitchNotes(boardId);
+      } catch {
+        write(user, records);
+        throw new Error('Could not remove the board comments. The pitch was restored.');
+      }
+      await recordWorkflowAuditCoordinated({
+        actor: { accountId: user.accountId, email: user.email, name: user.name, role: 'Event Manager' },
         fallbackRole: 'Event Manager',
         action: 'Pitch deleted',
         target: { type: 'pitch', id: existing.project.id, label: `${existing.project.brief.title || 'Untitled pitch'} (${existing.project.id})` },
         description: `Deleted pitch "${existing.project.brief.title || 'Untitled pitch'}" (status: ${existing.project.status}, rev ${existing.project.revision}).`,
         operationId: `em-delete:${existing.project.id}`,
+        requirePersistence: true,
       });
     }
     return;
@@ -783,17 +980,17 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
       body.approvalChecks && body.approvalChecks.length > 0
         ? body.approvalChecks.map((check) => ({ ...check }))
         : [
-            { label: 'Client brief is complete', ok: true, step: 0 },
-            { label: 'Mood board has at least one pin', ok: brief.pins.length > 0, step: 1 },
-            { label: 'Asset plan lists at least one item', ok: brief.requirements.length > 0, step: 2 },
-            {
-              label: 'Stock covers every item or replenishment is requested',
-              ok:
-                brief.requirements.length > 0 &&
-                unconfirmedStockWarnings(brief, availability(brief, bookings)).length === 0,
-              step: 2,
-            },
-          ];
+          { label: 'Client brief is complete', ok: true, step: 0 },
+          { label: 'Mood board has at least one pin', ok: brief.pins.length > 0, step: 1 },
+          { label: 'Asset plan lists at least one item', ok: brief.requirements.length > 0, step: 2 },
+          {
+            label: 'Stock covers every item or replenishment is requested',
+            ok:
+              brief.requirements.length > 0 &&
+              unconfirmedStockWarnings(brief, availability(brief, bookings)).length === 0,
+            step: 2,
+          },
+        ];
     project = { ...existing.project, status: 'approved', revision: existing.project.revision + 1, updatedAt: now, approvedAt: now, approvalNote: note, approvalChecks };
     action = 'Client approval recorded';
     const entry = { actor: user.name, action, at: now, revision: project.revision };
@@ -803,31 +1000,35 @@ export async function previewStudio(user: StudioUser, body?: Action): Promise<Pr
       eventManagerSaved: false,
       warehouseSaved: false,
     });
-    recordWorkflowAudit({
-      actor: { email: user.email, name: user.name, role: 'Event Manager' },
+    await recordWorkflowAuditCoordinated({
+      actor: { accountId: user.accountId, email: user.email, name: user.name, role: 'Event Manager' },
       fallbackRole: 'Event Manager',
       action: 'Pitch approved',
       target: { type: 'pitch', id: approved.id, label: `${approved.brief.title || 'Untitled pitch'} (${approved.id})` },
       description: `Recorded client approval for pitch "${approved.brief.title || 'Untitled pitch'}" (rev ${approved.revision}).`,
       changes: [{ field: 'status', from: existing.project.status, to: 'approved' }],
       operationId: `em-approve:${approved.id}:${approved.revision}`,
+      requirePersistence: true,
     });
     return approved;
   }
   const entry = { actor: user.name, action, at: now, revision: project.revision };
   write(user, [{ project, audit: [entry, ...(existing?.audit ?? [])] }, ...remaining]);
-  recordWorkflowAudit({
+  await recordWorkflowAuditCoordinated({
     actor: { email: user.email, name: user.name, role: 'Event Manager' },
     fallbackRole: 'Event Manager',
     action: existing ? 'Pitch updated' : 'Pitch created',
     target: { type: 'pitch', id: project.id, label: `${project.brief.title || 'Untitled pitch'} (${project.id})` },
     description: `${existing ? 'Updated' : 'Created'} pitch "${project.brief.title || 'Untitled pitch'}" (${project.status}, rev ${project.revision}).`,
     operationId: `em-save:${project.id}:${project.revision}`,
+    requirePersistence: true,
   });
   return project;
 }
 
 export type PendingCancellationHandoff = {
+  operationId?: string
+  ownerAccountId?: number
   projectId: string
   reason: string
   cancelledProject: Project
@@ -846,15 +1047,34 @@ export class CancellationHandoffError extends Error {
 }
 
 const pendingCancellations = new Map<string, PendingCancellationHandoff>()
-const cancelSessionKey = (user: StudioUser, projectId: string) =>
-  `lumiere-cancel-handoff-v1:${user.email.trim().toLowerCase()}:${projectId}`
+const cancelSessionKey = (user: StudioUser, projectId: string) => {
+  return `lumiere-cancel-handoff-v2:${requireAccountId(user.accountId)}:${projectId}`
+}
 
-function savePendingCancellation(user: StudioUser, handoff: PendingCancellationHandoff) {
+function savePendingCancellation(
+  user: StudioUser,
+  handoff: PendingCancellationHandoff,
+  options?: { requirePersistence?: boolean },
+) {
   const key = cancelSessionKey(user, handoff.projectId)
+  const serialized = JSON.stringify(handoff)
+  if (typeof localStorage !== 'undefined') {
+    if (options?.requirePersistence) {
+      verifiedStorageSetItem(localStorage, key, serialized)
+    } else {
+      try {
+        verifiedStorageSetItem(localStorage, key, serialized)
+      } catch {
+        // Fallback to sessionStorage if localStorage is full/unavailable
+      }
+    }
+  } else if (options?.requirePersistence) {
+    throw new Error('Browser storage is unavailable. Unable to prepare cancellation recovery.')
+  }
   pendingCancellations.set(key, handoff)
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(key, JSON.stringify(handoff))
+      sessionStorage.setItem(key, serialized)
     }
   } catch {
     // ignore
@@ -869,11 +1089,20 @@ export function getPendingCancellationHandoff(
   const mem = pendingCancellations.get(key)
   if (mem) return mem
   try {
-    if (typeof sessionStorage === 'undefined') return null
-    const raw = sessionStorage.getItem(key)
+    const localRaw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+    const sessionRaw = !localRaw && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null
+    const raw = localRaw ?? sessionRaw
     if (!raw) return null
     const parsed = JSON.parse(raw) as PendingCancellationHandoff
+    if (!parsed || parsed.projectId !== projectId) return null
     pendingCancellations.set(key, parsed)
+    if (!localRaw && typeof localStorage !== 'undefined') {
+      try {
+        verifiedStorageSetItem(localStorage, key, raw)
+      } catch {
+        // ignore migration write failure
+      }
+    }
     return parsed
   } catch {
     return null
@@ -884,6 +1113,13 @@ function clearPendingCancellation(user: StudioUser, projectId: string) {
   const key = cancelSessionKey(user, projectId)
   pendingCancellations.delete(key)
   try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // ignore
+  }
+  try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(key)
     }
@@ -892,23 +1128,40 @@ function clearPendingCancellation(user: StudioUser, projectId: string) {
   }
 }
 
-function executeCancellationHandoff(
+async function executeCancellationHandoff(
   user: StudioUser,
   handoff: PendingCancellationHandoff,
-): Project {
-  const next: PendingCancellationHandoff = { ...handoff }
+): Promise<Project> {
+  const ownerAccountId = requireAccountId(user.accountId)
+  if (handoff.ownerAccountId !== undefined && handoff.ownerAccountId !== ownerAccountId) {
+    throw new Error('Only the event owner can resume this cancellation.')
+  }
+  const existingRecord = read(user).find(r => r.project.id === handoff.projectId)
+  const next: PendingCancellationHandoff = {
+    ...handoff,
+    ownerAccountId: handoff.ownerAccountId ?? ownerAccountId,
+    operationId:
+      handoff.operationId ?? `cancel-handoff:${handoff.projectId}:${handoff.cancelledProject.revision}`,
+    eventManagerSaved:
+      handoff.eventManagerSaved || existingRecord?.project.status === 'cancelled',
+    cancelledProject:
+      existingRecord?.project.status === 'cancelled'
+        ? existingRecord.project
+        : handoff.cancelledProject,
+  }
+  savePendingCancellation(user, next, { requirePersistence: true })
 
   // 1. Cancel linked Warehouse order & release stock reservations (idempotent)
   if (!next.warehouseCancelled) {
     try {
       const hadWarning = Boolean(opsStore.getOperationsPersistenceWarning?.())
       if (hadWarning && opsStore.retryPersistOperationsStore) {
-        opsStore.retryPersistOperationsStore()
+        await opsStore.retryPersistOperationsStore()
       }
       if (!opsStore.getOperationsPersistenceWarning?.()) {
-        const whRes = opsStore.cancelApprovedEventInWarehouse(
+        const whRes = await opsStore.cancelApprovedEventInWarehouse(
           next.projectId,
-          { name: user.name || 'Event Manager', email: user.email },
+          { accountId: user.accountId ?? undefined, name: user.name || 'Event Manager', email: user.email },
           next.reason,
         )
         if (!whRes.ok) {
@@ -916,6 +1169,9 @@ function executeCancellationHandoff(
         }
         const hasPersistenceWarning = Boolean(opsStore.getOperationsPersistenceWarning?.())
         next.warehouseCancelled = !hasPersistenceWarning
+        if (next.warehouseCancelled) {
+          savePendingCancellation(user, next)
+        }
       } else {
         next.warehouseCancelled = false
       }
@@ -989,9 +1245,9 @@ export async function cancelApprovedProject(
   const existing = read(user).find(r => r.project.id === projectId)
   if (!existing) throw new Error('Event record not found.')
   if (existing.project.status === 'cancelled') {
-    const whRes = opsStore.cancelApprovedEventInWarehouse(
+    const whRes = await opsStore.cancelApprovedEventInWarehouse(
       projectId,
-      { name: user.name || 'Event Manager', email: user.email },
+      { accountId: user.accountId ?? undefined, name: user.name || 'Event Manager', email: user.email },
       cleanReason,
     )
     if (!whRes.ok) throw new Error(whRes.error)

@@ -1,6 +1,8 @@
 import {isOnsiteWorker} from './crew-plan'
+import { matchesAccountRef } from "./identity-helpers"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
-import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+import { withOperationsAndAuthLocks } from "./storage-coordination"
+import { getStorageErrorMessage } from "./storage-errors"
 import type {
   CheckpointName,
   FieldIncidentReport,
@@ -13,9 +15,12 @@ import type {
   WarehouseOrderRequest,
 } from "./types"
 import {
+  operationPolicy,
   getOrderLineDispatchedQty,
   getTripItemDamageSummary,
-  mutateOperationsStore,
+  mutateOperationsStoreCoordinated,
+  readOperationsStore,
+  recordOperationsAuditWithRecovery,
   tryAutoCompleteWarehouseDispatch,
   type OpsActor,
 } from "./store-core"
@@ -138,7 +143,7 @@ function findInventoryForReport(
  * Tags the report with the checkpoint (`Venue Arrival`, `Event Hours`, `Warehouse Arrival`),
  * item, quantity, description, and photo evidence.
  */
-export function submitFieldIncidentReport(
+export async function submitFieldIncidentReport(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -152,7 +157,7 @@ export function submitFieldIncidentReport(
     photoUrl: string
     photoUrls?:string[]
   },
-): { ok: true; report: FieldIncidentReport } | { ok: false; error: string } {
+): Promise<{ ok: true; report: FieldIncidentReport } | { ok: false; error: string }> {
   if (!payload.itemName.trim()) {
     return { ok: false, error: "Select or enter the affected item." }
   }
@@ -169,11 +174,11 @@ export function submitFieldIncidentReport(
     return { ok: false, error: "Photo evidence is required for a Damage Report." }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
-    if(actor.role==="Ground Crew" && !isOnsiteWorker(order,actor.email)) return {ok:false,error:"An active onsite assignment is required."}
+    if(actor.role==="Ground Crew" && !isOnsiteWorker(order, actor)) return {ok:false,error:"An active onsite assignment is required."}
     const cleanCode = payload.itemCode.trim() || "AST-GEN"
     const cleanName = payload.itemName.trim()
 
@@ -363,68 +368,145 @@ export function submitFieldIncidentReport(
     void v51ContractApis.submitIncidentReport(payload.eventId, report)
 
     return { ok: true, report }
-  })
+  }, { policy: operationPolicy("returns:manage", "field", "submit field incident report", actor) })
 }
 
 /**
  * Checkpoint 4 (WAREHOUSE ARRIVAL):
  * Updates the physical returned count for a manifest line against the quantity that actually left.
  */
-export function updateManifestReturnedQuantity(
+export async function updateManifestReturnedQuantity(
+  actor: OpsActor,
   eventId: string,
   assetId: string,
   returnedQty: number,
-): { ok: true; discrepancy: number } | { ok: false; error: string } {
+): Promise<{ ok: true; discrepancy: number } | { ok: false; error: string }> {
   if (!Number.isFinite(returnedQty) || returnedQty < 0) {
     return { ok: false, error: "Returned quantity must be a finite number (0 or greater)." }
   }
-  let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
-    const order = draft.orderRequests.find((o) => o.eventId === eventId)
-    if (!order) return { ok: false as const, error: "Event Order Request not found." }
-    eventLabel = `${order.eventTitle} (${order.eventId})`
-    if (order.warehouseClosed) {
-      return {
-        ok: false,
-        error: "Cannot change return counts after Warehouse event accountability is closed.",
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    const initialOrder = readOperationsStore().orderRequests.find((o) => o.eventId === eventId)
+    const initialLine = initialOrder?.stockLines.find((s) => s.assetId === assetId)
+    const expectedReturnCounted = Boolean(initialLine?.returnCounted)
+    const expectedReturnedQty = initialLine?.returnedQty
+    const expectedChecklistSubmittedAt = initialOrder?.returnChecklist?.submittedAt
+    const operationId = `manifest-return:${eventId}:${assetId}:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const txTime = new Date().toISOString()
+
+    const res = await mutateOperationsStoreCoordinated(
+      (draft) => {
+        const order = draft.orderRequests.find((o) => o.eventId === eventId)
+        if (!order) return { ok: false as const, error: "Event Order Request not found." }
+        if (actor.role === "Ground Crew" && !matchesAccountRef(
+          { accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor,
+        )) {
+          return { ok: false as const, error: "Only the assigned event lead can save these counts." }
+        }
+        eventLabel = `${order.eventTitle} (${order.eventId})`
+        if (order.warehouseClosed) {
+          return {
+            ok: false,
+            error: "Cannot change return counts after Warehouse event accountability is closed.",
+          }
+        }
+        const line = order.stockLines.find((s) => s.assetId === assetId)
+        if (!line) return { ok: false, error: "Manifest line not found." }
+
+        const outboundActual = line.loadedQty > 0 ? line.loadedQty : line.releasedForLoadQty
+        const clamped = Math.max(0, Math.min(outboundActual, returnedQty))
+        const changed = !line.returnCounted || line.returnedQty !== clamped
+
+        line.returnedQty = clamped
+        line.returnCounted = true
+        line.legacyReturnUncertain = false
+
+        if (changed && order.returnChecklist) {
+          const history = order.returnChecklistHistory ?? []
+          const alreadyArchived = history.some(
+            (h) =>
+              h.submittedAt === order.returnChecklist?.submittedAt &&
+              h.submittedByEmail === order.returnChecklist?.submittedByEmail,
+          )
+          order.returnChecklistHistory = alreadyArchived
+            ? history
+            : [...history, order.returnChecklist]
+          order.returnChecklist = undefined
+        }
+
+        return { ok: true as const, discrepancy: Math.max(0, outboundActual - clamped) }
+      },
+      {
+        operationId,
+        targetKey: `manifest-return:${eventId}:${assetId}`,
+        policy: operationPolicy("returns:manage", "checkpoint", "update manifest returned quantity", actor),
+        precondition: (draft) => {
+          const ord = draft.orderRequests.find((o) => o.eventId === eventId)
+          const ln = ord?.stockLines.find((s) => s.assetId === assetId)
+          if (!ord || !ln) {
+            return { ok: false, error: "This record has already been deleted.", superseded: true }
+          }
+          if (ord.warehouseClosed) {
+            return {
+              ok: false,
+              error: "Cannot change return counts after Warehouse event accountability is closed.",
+              superseded: true,
+            }
+          }
+          if (
+            ord.returnChecklist &&
+            ord.returnChecklist.submittedAt !== expectedChecklistSubmittedAt
+          ) {
+            return {
+              ok: false,
+              error: "A newer return checklist was already submitted. Review it before trying again.",
+              superseded: true,
+            }
+          }
+          if (
+            initialLine &&
+            (Boolean(ln.returnCounted) !== expectedReturnCounted ||
+              ln.returnedQty !== expectedReturnedQty)
+          ) {
+            return {
+              ok: false,
+              error: "This record has changed. Review it before trying again.",
+              superseded: true,
+            }
+          }
+          return { ok: true }
+        },
+        onPersistedAudit: () => ({
+          operationId,
+          actor,
+          fallbackRole: "Ground Crew",
+          action: "Return count submitted",
+          target: { type: "order", id: eventId, label: eventLabel },
+          description: `Recorded return count (${returnedQty}) on ${eventLabel}.`,
+          createdAt: txTime,
+        }),
+      },
+      ctx,
+    )
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) {
+      const auditRes = await recordOperationsAuditWithRecovery(
+        {
+          operationId,
+          actor,
+          fallbackRole: "Ground Crew",
+          action: "Return count submitted",
+          target: { type: "order", id: eventId, label: eventLabel },
+          description: `Recorded return count (${returnedQty}) on ${eventLabel}.`,
+          createdAt: txTime,
+        },
+        ctx,
+      )
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
       }
     }
-    const line = order.stockLines.find((s) => s.assetId === assetId)
-    if (!line) return { ok: false, error: "Manifest line not found." }
-
-    const outboundActual = line.loadedQty > 0 ? line.loadedQty : line.releasedForLoadQty
-    const clamped = Math.max(0, Math.min(outboundActual, returnedQty))
-    const changed = !line.returnCounted || line.returnedQty !== clamped
-
-    line.returnedQty = clamped
-    line.returnCounted = true
-    line.legacyReturnUncertain = false
-
-    if (changed && order.returnChecklist) {
-      const history = order.returnChecklistHistory ?? []
-      const alreadyArchived = history.some(
-        (h) =>
-          h.submittedAt === order.returnChecklist?.submittedAt &&
-          h.submittedByEmail === order.returnChecklist?.submittedByEmail,
-      )
-      order.returnChecklistHistory = alreadyArchived
-        ? history
-        : [...history, order.returnChecklist]
-      order.returnChecklist = undefined
-    }
-
-    return { ok: true as const, discrepancy: Math.max(0, outboundActual - clamped) }
+    return res as { ok: true; discrepancy: number } | { ok: false; error: string }
   })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor: { role: "Ground Crew" },
-      fallbackRole: "Ground Crew",
-      action: "Return count submitted",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: `Recorded return count (${returnedQty}) on ${eventLabel}.`,
-    })
-  }
-  return res as { ok: true; discrepancy: number } | { ok: false; error: string }
 }
 
 /**
@@ -434,18 +516,24 @@ export function updateManifestReturnedQuantity(
  * - Automatically files a Missing Item Report for any line where `returnedQty < loadedQty`
  *   if one hasn't been filed yet, ensuring Warehouse must resolve it before closing the event.
  */
-export function submitFinalReturnChecklist(
+export async function submitFinalReturnChecklist(
   actor: OpsActor,
   eventId: string,
   notes: string,
-):
+): Promise<
   | { ok: true; autoCreatedMissingReports: number; alreadySubmitted?: boolean }
-  | { ok: false; error: string } {
-  let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
-    const order = draft.orderRequests.find((o) => o.eventId === eventId)
-    if (!order) return { ok: false as const, error: "Event Order Request not found." }
-    eventLabel = `${order.eventTitle} (${order.eventId})`
+  | { ok: false; error: string }
+> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    let newlySubmitted = false
+    const operationId = `gc-return-check:${eventId}`
+    const txTime = new Date().toISOString()
+    const res = await mutateOperationsStoreCoordinated(
+      (draft) => {
+        const order = draft.orderRequests.find((o) => o.eventId === eventId)
+        if (!order) return { ok: false as const, error: "Event Order Request not found." }
+        eventLabel = `${order.eventTitle} (${order.eventId})`
 
     if (order.warehouseClosed) {
       return {
@@ -454,7 +542,7 @@ export function submitFinalReturnChecklist(
       }
     }
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    if (!matchesAccountRef({ accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor)) {
       return {
         ok: false,
         error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) can submit the final Return Checklist.`,
@@ -661,22 +749,49 @@ export function submitFinalReturnChecklist(
         "Final post-event Return Checklist counted against outbound loaded quantities and submitted to Warehouse.",
     }
     order.returnChecklist = submission
+    newlySubmitted = true
 
-    void v51ContractApis.submitReturnChecklist(eventId, submission)
-    tryAutoCompleteWarehouseDispatch(draft, order, actor)
-    return { ok: true as const, autoCreatedMissingReports, alreadySubmitted: false }
+        void v51ContractApis.submitReturnChecklist(eventId, submission)
+        tryAutoCompleteWarehouseDispatch(draft, order, actor)
+        return { ok: true as const, autoCreatedMissingReports, alreadySubmitted: false }
+      },
+      {
+        operationId,
+        policy: operationPolicy("returns:crew", "crew", "submit final return checklist", actor),
+        onPersistedAudit: () =>
+          newlySubmitted
+            ? {
+                operationId,
+                actor,
+                fallbackRole: "Ground Crew",
+                action: "Return checklist submitted",
+                target: { type: "order", id: eventId, label: eventLabel },
+                description: `Submitted final return checklist for ${eventLabel}.`,
+                createdAt: txTime,
+              }
+            : null,
+      },
+      ctx,
+    )
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadySubmitted) {
+      const auditRes = await recordOperationsAuditWithRecovery(
+        {
+          operationId,
+          actor,
+          fallbackRole: "Ground Crew",
+          action: "Return checklist submitted",
+          target: { type: "order", id: eventId, label: eventLabel },
+          description: `Submitted final return checklist for ${eventLabel}.`,
+          createdAt: txTime,
+        },
+        ctx,
+      )
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true; autoCreatedMissingReports: number; alreadySubmitted?: boolean } | { ok: false; error: string }
   })
-  if (res.ok && !res.alreadySubmitted) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Ground Crew",
-      action: "Return checklist submitted",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: `Submitted final return checklist for ${eventLabel}.`,
-      operationId: `gc-return-check:${eventId}`,
-    })
-  }
-  return res as { ok: true; autoCreatedMissingReports: number; alreadySubmitted?: boolean } | { ok: false; error: string }
 }
 
 /**
@@ -687,18 +802,18 @@ export function submitFinalReturnChecklist(
  *   from `availableStock` without double-deducting `totalStock`.
  * - Idempotent: repeated resolution attempts on an already-resolved report make zero duplicate adjustments.
  */
-export function allocateIncidentToTrip(
+export async function allocateIncidentToTrip(
   actor: OpsActor,
   reportId: string,
   payload: { batchId: string; quantity: number },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return { ok: false, error: "Only the Warehouse Operations Manager can allocate incident quantities to trips." }
   }
   if (!Number.isInteger(payload.quantity) || payload.quantity < 1) {
     return { ok: false, error: "Allocated quantity must be a whole number of at least 1." }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const report = draft.incidentReports.find((r) => r.id === reportId)
     if (!report) return { ok: false, error: "Incident report not found." }
     const order = draft.orderRequests.find((o) => o.eventId === report.eventId)
@@ -768,17 +883,17 @@ export function allocateIncidentToTrip(
     }
 
     return { ok: true }
-  })
+  }, { policy: operationPolicy("returns:manage", "warehouse", "allocate incident to trip", actor) })
 }
 
-export function resolveFieldIncidentReport(
+export async function resolveFieldIncidentReport(
   actor: OpsActor,
   reportId: string,
   payload: {
     resolutionType: IssueResolutionType
     resolutionNotes: string
   },
-): { ok: true; alreadyResolved?: boolean } | { ok: false; error: string } {
+): Promise<{ ok: true; alreadyResolved?: boolean } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -788,7 +903,7 @@ export function resolveFieldIncidentReport(
   if (!payload.resolutionNotes.trim()) {
     return { ok: false, error: "Enter the documented resolution details for audit accountability." }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const report = draft.incidentReports.find((r) => r.id === reportId)
     if (!report) return { ok: false, error: "Incident report not found." }
 
@@ -902,7 +1017,7 @@ export function resolveFieldIncidentReport(
     })
 
     return { ok: true, alreadyResolved: false }
-  })
+  }, { policy: operationPolicy("returns:manage", "warehouse", "resolve field incident report", actor) })
 }
 
 function snapshotInventoryCounts(inv: WarehouseInventoryItem): LegacyInventorySnapshot {
@@ -926,7 +1041,7 @@ function snapshotInventoryCounts(inv: WarehouseInventoryItem): LegacyInventorySn
  * - Preserves original incident, resolution history, and closed-event metadata.
  * - Idempotent: repeated calls after completion return existing audit without modifying stock.
  */
-export function reconcileLegacyIncidentInventory(
+export async function reconcileLegacyIncidentInventory(
   actor: OpsActor,
   reportId: string,
   payload: {
@@ -934,13 +1049,14 @@ export function reconcileLegacyIncidentInventory(
     attributableQty?: number
     reason: string
   },
-):
+): Promise<
   | {
       ok: true
       alreadyReconciled?: boolean
       audit?: LegacyInventoryReconciliationAudit
     }
-  | { ok: false; error: string } {
+  | { ok: false; error: string }
+> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -955,7 +1071,7 @@ export function reconcileLegacyIncidentInventory(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const report = draft.incidentReports.find((r) => r.id === reportId)
     if (!report) {
       return { ok: false, error: "Incident report not found." }
@@ -1086,5 +1202,5 @@ export function reconcileLegacyIncidentInventory(
     }
 
     return { ok: true, alreadyReconciled: false, audit }
-  })
+  }, { policy: operationPolicy("returns:manage", "warehouse", "reconcile legacy incident inventory", actor) })
 }

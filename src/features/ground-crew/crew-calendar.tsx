@@ -86,24 +86,26 @@ export function getSelectedDayAttendanceNotes(
   selectedEvents: readonly Pick<CalendarEvent, "id" | "dateKey">[],
   eventScopes: readonly EventScopeInfo[],
   workerEmail: string,
+  workerAccountId?: number | string | null,
 ): SelectedDayAttendanceNotes {
   if (!selectedKey || selectedEvents.length === 0) {
     return { sharedNote: CREW_ATTENDANCE_NOTE, perEventNotes: {} }
   }
   const cleanEmail = normalizeEmail(workerEmail)
+  const workerRef = { accountId: workerAccountId, email: cleanEmail }
   const scopeByEventId = new Map(eventScopes.map((s) => [s.order.eventId, s]))
 
   const eventSummaries = selectedEvents.map((event) => {
     const scope = scopeByEventId.get(event.id)
-    if (!scope || !cleanEmail) {
+    if (!scope || (!cleanEmail && !workerAccountId)) {
       return { id: event.id, hasLead: false, hasCrew: true, notes: [CREW_ATTENDANCE_NOTE] }
     }
     const activeJobs = scope.assignedJobs.filter((j) =>
-      crewWorkDays(scope.order, cleanEmail, j.job).includes(selectedKey),
+      crewWorkDays(scope.order, workerRef, j.job).includes(selectedKey),
     )
     const hasOnsiteOnDay =
       scope.hasOnsite &&
-      (crewWorkDays(scope.order, cleanEmail).includes(selectedKey) || event.dateKey === selectedKey)
+      (crewWorkDays(scope.order, workerRef).includes(selectedKey) || event.dateKey === selectedKey)
 
     let hasProdLead = activeJobs.some((j) => j.isProductionLead)
     let hasProdCrew = activeJobs.some((j) => !j.isProductionLead)
@@ -164,6 +166,7 @@ export function getSelectedDayAttendanceNotes(
 export default function CrewCalendar({
   events,
   eventScopes = [],
+  workerAccountId,
   workerEmail = "",
   attendanceMarks,
   requests,
@@ -172,6 +175,7 @@ export default function CrewCalendar({
 }: {
   events: CalendarEvent[]
   eventScopes?: EventScopeInfo[]
+  workerAccountId?: number | string | null
   workerEmail?: string
   onsiteEventLead: string
   attendanceMarks: Record<string, AttendanceMark[]>
@@ -251,19 +255,19 @@ export default function CrewCalendar({
     }))
   const overlapRanges =
     from &&
-    to &&
-    from >= earliestLeaveDate &&
-    to >= earliestLeaveDate &&
-    to >= from &&
-    !dateValidationError &&
-    !rangeError
+      to &&
+      from >= earliestLeaveDate &&
+      to >= earliestLeaveDate &&
+      to >= from &&
+      !dateValidationError &&
+      !rangeError
       ? findLeaveOverlapRanges(from, to, existingBlockingLeaves)
       : []
   const overlapError =
     overlapRanges.length > 0
       ? `Overlaps existing leave on ${overlapRanges
-          .map((r) => formatRequestDates(r.start, r.end, today.getFullYear()))
-          .join(", ")}.`
+        .map((r) => formatRequestDates(r.start, r.end, today.getFullYear()))
+        .join(", ")}.`
       : ""
   const canSubmit = Boolean(
     message.trim() &&
@@ -419,6 +423,7 @@ export default function CrewCalendar({
     selectedEvents,
     eventScopes,
     workerEmail,
+    workerAccountId,
   )
   const closeViewer = () => {
     viewerUrls.current.forEach((url) => URL.revokeObjectURL(url))
@@ -622,7 +627,6 @@ export default function CrewCalendar({
       <div className="calendar-heading lg:hidden">
         <div>
           <PageTitle
-            eyebrow="YOUR AVAILABILITY"
             title="Calendar"
             description="Your assignments, attendance results, and leave."
           />
@@ -1155,16 +1159,16 @@ export default function CrewCalendar({
               </span>
               {((selectedRequest.adjustedFrom ?? selectedRequest.from) !== selectedRequest.from ||
                 (selectedRequest.adjustedTo ?? selectedRequest.to) !== selectedRequest.to) && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-line pt-2.5">
-                  <p className="text-xs text-muted-foreground">Approved dates</p>
-                  <p className="text-xs font-semibold text-foreground">
-                    {formatRequestDates(
-                      selectedRequest.adjustedFrom ?? selectedRequest.from,
-                      selectedRequest.adjustedTo ?? selectedRequest.to,
-                    )}
-                  </p>
-                </div>
-              )}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-line pt-2.5">
+                    <p className="text-xs text-muted-foreground">Approved dates</p>
+                    <p className="text-xs font-semibold text-foreground">
+                      {formatRequestDates(
+                        selectedRequest.adjustedFrom ?? selectedRequest.from,
+                        selectedRequest.adjustedTo ?? selectedRequest.to,
+                      )}
+                    </p>
+                  </div>
+                )}
             </div>
 
             <details className="group space-y-2.5 border-t border-line pt-3">
@@ -1246,14 +1250,14 @@ function PageTitle({
   title,
   description,
 }: {
-  eyebrow: string
+  eyebrow?: string
   title: string
   description: string
 }) {
   return (
     <div className="page-heading">
       <div>
-        <div className="eyebrow">{eyebrow}</div>
+        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1 className="sr-only">{title}</h1>
         <p className="mt-1">{description}</p>
       </div>

@@ -2,8 +2,19 @@ import {
   rentalVendors,
   type RentalCatalogVendor,
 } from "../features/event-manager/rentals/rental-catalog"
-import { mutateOperationsStore, type OpsActor } from "./store-core"
-import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+import {
+  operationPolicy,
+  reconciliationPolicy,
+  isOperationsStorageCorrupted,
+  mutateOperationsStoreCoordinated,
+  readAuthoritativeOperationsStore,
+  readOperationsStore,
+  type OpsActor,
+} from "./store-core"
+import { withOperationsAndAuthLocks, type StorageLockContext } from "./storage-coordination"
+import { getStorageErrorMessage, verifiedStorageSetItem } from "./storage-errors"
+import { recordWorkflowAuditCoordinated } from "../auth/crossRoleAudit"
+import { getState as getAuthState, readAuthoritativeAuthState } from "../auth/store"
 import type {
   OperationsStoreState,
   VendorRecord,
@@ -244,12 +255,240 @@ function slugifyVendorId(name: string, existingIds: Set<string>): string {
   return `${prefix}-${counter}`
 }
 
-export function createVendor(
+export const PENDING_VENDOR_TX_KEY = "lumiere.operations.pendingVendorTx.v1"
+
+export type PendingVendorTxStatus = "prepared" | "applied" | "audit_recorded" | "rolled_back"
+
+export interface PendingVendorTransaction {
+  operationId: string
+  action: "Vendor created" | "Vendor updated" | "Vendor deleted"
+  vendorId: string
+  targetLabel: string
+  description: string
+  actor: {
+    accountId?: number | string | null
+    email: string
+    name: string
+    role: string
+  }
+  createdAt: string
+  status?: PendingVendorTxStatus
+  previousUpdatedAt?: string
+  expectedUpdatedAt?: string
+  expectedArchived?: boolean
+}
+
+type VendorTxReadStatus = "valid" | "missing" | "corrupted" | "inaccessible"
+
+function isValidPendingVendorTx(item: unknown): item is PendingVendorTransaction {
+  if (!item || typeof item !== "object") return false
+  const c = item as Partial<PendingVendorTransaction>
+  return (
+    typeof c.operationId === "string" &&
+    c.operationId.length > 0 &&
+    (c.action === "Vendor created" ||
+      c.action === "Vendor updated" ||
+      c.action === "Vendor deleted") &&
+    typeof c.vendorId === "string" &&
+    c.vendorId.length > 0 &&
+    typeof c.targetLabel === "string" &&
+    typeof c.createdAt === "string" &&
+    Boolean(c.actor && typeof c.actor === "object" && typeof c.actor.email === "string")
+  )
+}
+
+function readPendingVendorTransactionsWithStatus(): {
+  status: VendorTxReadStatus
+  entries: PendingVendorTransaction[]
+} {
+  if (typeof window === "undefined") return { status: "missing", entries: [] }
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(PENDING_VENDOR_TX_KEY)
+    if (raw === null) return { status: "missing", entries: [] }
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return { status: "corrupted", entries: [] }
+    }
+    const validEntries = parsed.filter(isValidPendingVendorTx)
+    if (validEntries.length !== parsed.length) {
+      return { status: "corrupted", entries: validEntries }
+    }
+    return { status: "valid", entries: validEntries }
+  } catch {
+    return { status: raw !== null ? "corrupted" : "inaccessible", entries: [] }
+  }
+}
+
+function writePendingVendorTransactions(entries: PendingVendorTransaction[]): void {
+  if (typeof window === "undefined") return
+  if (entries.length === 0) {
+    window.localStorage.removeItem(PENDING_VENDOR_TX_KEY)
+    if (window.localStorage.getItem(PENDING_VENDOR_TX_KEY) !== null) {
+      throw new Error("Failed to clear pending vendor transactions.")
+    }
+    return
+  }
+  verifiedStorageSetItem(window.localStorage, PENDING_VENDOR_TX_KEY, JSON.stringify(entries))
+}
+
+function savePendingVendorTransaction(entry: PendingVendorTransaction): void {
+  const read = readPendingVendorTransactionsWithStatus()
+  if (read.status === "corrupted" || read.status === "inaccessible") {
+    throw new Error("Vendor recovery journal is unavailable or corrupted.")
+  }
+  const existing = read.entries.filter(
+    (e) => e.operationId !== entry.operationId,
+  )
+  writePendingVendorTransactions([...existing, entry])
+}
+
+function clearPendingVendorTransaction(operationId: string): boolean {
+  try {
+    const read = readPendingVendorTransactionsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") {
+      return false
+    }
+    const remaining = read.entries.filter(
+      (e) => e.operationId !== operationId,
+    )
+    writePendingVendorTransactions(remaining)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function reconcilePendingVendorTransactionsInternal(
+  context: StorageLockContext,
+): Promise<boolean> {
+  const read = readPendingVendorTransactionsWithStatus()
+  if (read.status === "corrupted" || read.status === "inaccessible") {
+    return false
+  }
+  const pending = read.entries
+  if (pending.length === 0) return true
+  if (isOperationsStorageCorrupted()) return false
+
+  const opsRes = readAuthoritativeOperationsStore()
+  const authRes = readAuthoritativeAuthState()
+  if (!opsRes.ok || !authRes.ok) {
+    // Never infer missing vendors or audits when authoritative storage is unreadable; preserve journal.
+    return false
+  }
+
+  const ops = opsRes.state
+  const authAudit = authRes.state.audit
+  let allOk = true
+
+  for (const tx of pending) {
+    const vendor = (ops.vendors ?? []).find((v) => v.id === tx.vendorId)
+    const auditExists = authAudit.some(
+      (e) => e.operationId === tx.operationId && e.action === tx.action,
+    )
+
+    if (auditExists || tx.status === "audit_recorded" || tx.status === "rolled_back") {
+      clearPendingVendorTransaction(tx.operationId)
+      continue
+    }
+
+    // Verify the business mutation actually persisted before recording an audit.
+    let businessChangeConfirmed = false
+    let neverApplied = false
+
+    if (tx.action === "Vendor created") {
+      if (!vendor) {
+        neverApplied = true
+      } else {
+        businessChangeConfirmed = true
+      }
+    } else if (tx.action === "Vendor updated") {
+      if (!vendor) {
+        neverApplied = tx.status === "prepared"
+      } else if (tx.status === "applied") {
+        businessChangeConfirmed = true
+      } else if (tx.expectedUpdatedAt && vendor.updatedAt === tx.expectedUpdatedAt) {
+        businessChangeConfirmed = true
+      } else if (tx.previousUpdatedAt && vendor.updatedAt === tx.previousUpdatedAt) {
+        neverApplied = true
+      } else {
+        neverApplied = tx.status === "prepared" && !tx.expectedUpdatedAt
+      }
+    } else if (tx.action === "Vendor deleted") {
+      if (tx.expectedArchived === false) {
+        if (!vendor) {
+          businessChangeConfirmed = true
+        } else {
+          neverApplied = true
+        }
+      } else if (tx.expectedArchived === true) {
+        if (
+          vendor &&
+          vendor.status === "Inactive" &&
+          (!tx.expectedUpdatedAt || vendor.updatedAt === tx.expectedUpdatedAt || vendor.archivedAt === tx.expectedUpdatedAt)
+        ) {
+          businessChangeConfirmed = true
+        } else if (vendor && vendor.status !== "Inactive" && (!tx.previousUpdatedAt || vendor.updatedAt === tx.previousUpdatedAt)) {
+          neverApplied = true
+        }
+      } else {
+        if (!vendor || vendor.status === "Inactive") {
+          businessChangeConfirmed = true
+        } else {
+          neverApplied = true
+        }
+      }
+    }
+
+    if (neverApplied) {
+      clearPendingVendorTransaction(tx.operationId)
+      continue
+    }
+
+    if (!businessChangeConfirmed) {
+      allOk = false
+      continue
+    }
+
+    try {
+      await recordWorkflowAuditCoordinated(
+        {
+          actor: tx.actor,
+          fallbackRole: "Warehouse Operations Manager",
+          action: tx.action,
+          target: { type: "vendor", id: tx.vendorId, label: tx.targetLabel },
+          description: tx.description,
+          operationId: tx.operationId,
+          requirePersistence: true,
+        },
+        context,
+      )
+      if (!clearPendingVendorTransaction(tx.operationId)) {
+        allOk = false
+      }
+    } catch {
+      allOk = false
+    }
+  }
+  return allOk
+}
+
+export async function reconcilePendingVendorTransactionsCoordinated(
+  context?: StorageLockContext,
+): Promise<boolean> {
+  return withOperationsAndAuthLocks(
+    (ctx) => reconcilePendingVendorTransactionsInternal(ctx),
+    context,
+  )
+}
+
+export async function createVendor(
   actor: OpsActor,
   payload: VendorInput,
-):
+): Promise<
   | { ok: true; vendor: VendorRecord }
-  | { ok: false; error: string; errors?: VendorValidationErrors } {
+  | { ok: false; error: string; errors?: VendorValidationErrors }
+> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -265,12 +504,15 @@ export function createVendor(
   }
   const { parsed } = validation
 
-  const res = mutateOperationsStore((draft) => {
-    const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
-    const duplicate = vendors.some(
+  return withOperationsAndAuthLocks(async (ctx) => {
+    await reconcilePendingVendorTransactionsInternal(ctx)
+
+    const currentOps = readOperationsStore()
+    const currentVendors = Array.isArray(currentOps.vendors) ? currentOps.vendors : []
+    const preDuplicate = currentVendors.some(
       (v) => v.name.trim().toLowerCase() === parsed.name.toLowerCase(),
     )
-    if (duplicate) {
+    if (preDuplicate) {
       return {
         ok: false as const,
         error: `A vendor named "${parsed.name}" already exists.`,
@@ -278,42 +520,131 @@ export function createVendor(
       }
     }
 
-    const now = new Date().toISOString()
-    const id = slugifyVendorId(
-      parsed.name,
-      new Set(vendors.map((v) => v.id)),
-    )
-    const vendor: VendorRecord = {
-      id,
-      ...parsed,
-      status: "Active",
-      leadTime: parsed.leadTime ?? "",
-      createdAt: now,
-      updatedAt: now,
+    const historicalIds = new Set<string>(currentVendors.map((v) => v.id))
+    for (const id of currentOps.deletedVendorIds ?? []) historicalIds.add(id)
+    for (const acq of currentOps.acquisitions) {
+      if (acq.vendorId) historicalIds.add(acq.vendorId)
     }
-    draft.vendors = [vendor, ...vendors]
-    return { ok: true as const, vendor }
-  })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
+    for (const def of currentOps.deficitQueue) {
+      if (def.preferredVendorId) historicalIds.add(def.preferredVendorId)
+    }
+    for (const inv of currentOps.inventory) {
+      if (inv.primaryVendorId) historicalIds.add(inv.primaryVendorId)
+    }
+    const plannedId = slugifyVendorId(parsed.name, historicalIds)
+    const operationId = `vendor-create:${plannedId}`
+    const pendingTx: PendingVendorTransaction = {
+      operationId,
       action: "Vendor created",
-      target: { type: "vendor", id: res.vendor.id, label: `${res.vendor.name} (${res.vendor.id})` },
-      description: `Created vendor "${res.vendor.name}" (${res.vendor.category}).`,
-      operationId: `vendor-create:${res.vendor.id}`,
-    })
-  }
-  return res
+      vendorId: plannedId,
+      targetLabel: `${parsed.name} (${plannedId})`,
+      description: `Created vendor "${parsed.name}" (${parsed.category}).`,
+      actor: {
+        accountId: actor.accountId ?? null,
+        email: actor.email,
+        name: actor.name,
+        role: actor.role,
+      },
+      createdAt: new Date().toISOString(),
+      status: "prepared",
+    }
+
+    try {
+      savePendingVendorTransaction(pendingTx)
+    } catch (err) {
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+
+    let res:
+      | { ok: true; vendor: VendorRecord }
+      | { ok: false; error: string; errors?: VendorValidationErrors }
+    try {
+      res = await mutateOperationsStoreCoordinated(
+        (draft) => {
+          const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
+          const duplicate = vendors.some(
+            (v) => v.name.trim().toLowerCase() === parsed.name.toLowerCase(),
+          )
+          if (duplicate) {
+            return {
+              ok: false as const,
+              error: `A vendor named "${parsed.name}" already exists.`,
+              errors: { name: "Vendor name must be unique." },
+            }
+          }
+
+          const now = pendingTx.createdAt
+          const vendor: VendorRecord = {
+            id: plannedId,
+            ...parsed,
+            status: "Active",
+            leadTime: parsed.leadTime ?? "",
+            createdAt: now,
+            updatedAt: now,
+          }
+          draft.vendors = [vendor, ...vendors]
+          return { ok: true as const, vendor }
+        },
+        { rollbackOnStorageFailure: true, policy: operationPolicy("vendor:create", "warehouse", "create vendor", actor) },
+        ctx,
+      )
+    } catch (err) {
+      clearPendingVendorTransaction(operationId)
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+
+    if (!res.ok) {
+      clearPendingVendorTransaction(operationId)
+      return res
+    }
+    try {
+      savePendingVendorTransaction({ ...pendingTx, status: "applied" })
+    } catch {
+      // Best-effort status upgrade
+    }
+
+    try {
+      await recordWorkflowAuditCoordinated(
+        {
+          actor,
+          fallbackRole: "Warehouse Operations Manager",
+          action: "Vendor created",
+          target: { type: "vendor", id: res.vendor.id, label: pendingTx.targetLabel },
+          description: pendingTx.description,
+          operationId,
+          requirePersistence: true,
+        },
+        ctx,
+      )
+      clearPendingVendorTransaction(operationId)
+    } catch (err) {
+      try {
+        await mutateOperationsStoreCoordinated(
+          (draft) => {
+            draft.vendors = (draft.vendors ?? []).filter((v) => v.id !== res.vendor.id)
+          },
+          { rollbackOnStorageFailure: true, policy: reconciliationPolicy },
+          ctx,
+        )
+        // Rollback succeeded; safe to clear pending journal.
+        clearPendingVendorTransaction(operationId)
+      } catch {
+        // Rollback also failed: keep pendingTx in PENDING_VENDOR_TX_KEY for recovery on refresh/retry!
+      }
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+    return res
+  })
 }
 
-export function updateVendor(
+export async function updateVendor(
   actor: OpsActor,
   vendorId: string,
   payload: VendorInput,
-):
+): Promise<
   | { ok: true; vendor: VendorRecord }
-  | { ok: false; error: string; errors?: VendorValidationErrors } {
+  | { ok: false; error: string; errors?: VendorValidationErrors }
+> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -329,105 +660,294 @@ export function updateVendor(
   }
   const { parsed } = validation
 
-  const res = mutateOperationsStore((draft) => {
-    const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
-    const existing = vendors.find((v) => v.id === vendorId)
-    if (!existing) {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    await reconcilePendingVendorTransactionsInternal(ctx)
+
+    const currentOps = readOperationsStore()
+    const currentExisting = (currentOps.vendors ?? []).find((v) => v.id === vendorId)
+    if (!currentExisting) {
       return { ok: false as const, error: "Vendor not found." }
     }
-    const duplicate = vendors.some(
-      (v) =>
-        v.id !== vendorId &&
-        v.name.trim().toLowerCase() === parsed.name.toLowerCase(),
-    )
-    if (duplicate) {
-      return {
-        ok: false as const,
-        error: `Another vendor named "${parsed.name}" already exists.`,
-        errors: { name: "Vendor name must be unique." },
+    const operationId = `vendor-update:${vendorId}:${Date.now()}`
+    const txTimestamp = new Date().toISOString()
+    const pendingTx: PendingVendorTransaction = {
+      operationId,
+      action: "Vendor updated",
+      vendorId,
+      targetLabel: `${parsed.name} (${vendorId})`,
+      description: `Updated vendor "${parsed.name}" (${parsed.status}).`,
+      actor: {
+        accountId: actor.accountId ?? null,
+        email: actor.email,
+        name: actor.name,
+        role: actor.role,
+      },
+      createdAt: txTimestamp,
+      status: "prepared",
+      previousUpdatedAt: currentExisting.updatedAt,
+      expectedUpdatedAt: txTimestamp,
+    }
+    try {
+      savePendingVendorTransaction(pendingTx)
+    } catch (err) {
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+
+    let previousVendor: VendorRecord | null = null
+    let res:
+      | { ok: true; vendor: VendorRecord }
+      | { ok: false; error: string; errors?: VendorValidationErrors }
+    try {
+      res = await mutateOperationsStoreCoordinated(
+        (draft) => {
+          const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
+          const existing = vendors.find((v) => v.id === vendorId)
+          if (!existing) {
+            return { ok: false as const, error: "Vendor not found." }
+          }
+          previousVendor = { ...existing }
+          const duplicate = vendors.some(
+            (v) =>
+              v.id !== vendorId &&
+              v.name.trim().toLowerCase() === parsed.name.toLowerCase(),
+          )
+          if (duplicate) {
+            return {
+              ok: false as const,
+              error: `Another vendor named "${parsed.name}" already exists.`,
+              errors: { name: "Vendor name must be unique." },
+            }
+          }
+
+          const now = txTimestamp
+          existing.name = parsed.name
+          existing.contactPerson = parsed.contactPerson
+          existing.vendorType = parsed.vendorType
+          existing.category = parsed.category
+          existing.specialty = parsed.specialty
+          existing.email = parsed.email
+          existing.phone = parsed.phone
+          existing.location = parsed.location
+          if (parsed.leadTime !== undefined && parsed.leadTime !== "") {
+            existing.leadTime = parsed.leadTime
+          }
+          existing.status = parsed.status
+          existing.updatedAt = now
+          if (parsed.status !== "Inactive") {
+            delete existing.archivedAt
+            delete existing.archivedByEmail
+            delete existing.archivedByName
+          }
+          return { ok: true as const, vendor: { ...existing } }
+        },
+        { rollbackOnStorageFailure: true, policy: operationPolicy("vendor:update", "warehouse", "update vendor", actor) },
+        ctx,
+      )
+    } catch (err) {
+      clearPendingVendorTransaction(operationId)
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+    if (!res.ok) {
+      clearPendingVendorTransaction(operationId)
+      return res
+    }
+    if (res.ok) {
+      try {
+        savePendingVendorTransaction({ ...pendingTx, status: "applied" })
+      } catch {
+        // Best-effort status upgrade
+      }
+      try {
+        await recordWorkflowAuditCoordinated(
+          {
+            actor,
+            fallbackRole: "Warehouse Operations Manager",
+            action: "Vendor updated",
+            target: { type: "vendor", id: res.vendor.id, label: `${res.vendor.name} (${res.vendor.id})` },
+            description: `Updated vendor "${res.vendor.name}" (${res.vendor.status}).`,
+            operationId,
+            requirePersistence: true,
+          },
+          ctx,
+        )
+        clearPendingVendorTransaction(operationId)
+      } catch (err) {
+        if (previousVendor) {
+          const snapshot = previousVendor
+          try {
+            await mutateOperationsStoreCoordinated(
+              (draft) => {
+                draft.vendors = (draft.vendors ?? []).map((v) =>
+                  v.id === vendorId && v.updatedAt === txTimestamp ? snapshot : v,
+                )
+              },
+              { rollbackOnStorageFailure: true, policy: reconciliationPolicy },
+              ctx,
+            )
+            clearPendingVendorTransaction(operationId)
+          } catch {
+            // Rollback also failed: keep pendingTx for recovery on refresh/retry
+          }
+        }
+        return { ok: false, error: getStorageErrorMessage(err) }
       }
     }
-
-    const now = new Date().toISOString()
-    existing.name = parsed.name
-    existing.contactPerson = parsed.contactPerson
-    existing.vendorType = parsed.vendorType
-    existing.category = parsed.category
-    existing.specialty = parsed.specialty
-    existing.email = parsed.email
-    existing.phone = parsed.phone
-    existing.location = parsed.location
-    if (parsed.leadTime !== undefined && parsed.leadTime !== "") {
-      existing.leadTime = parsed.leadTime
-    }
-    existing.status = parsed.status
-    existing.updatedAt = now
-    if (parsed.status !== "Inactive") {
-      delete existing.archivedAt
-      delete existing.archivedByEmail
-      delete existing.archivedByName
-    }
-    return { ok: true as const, vendor: { ...existing } }
+    return res
   })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
-      action: "Vendor updated",
-      target: { type: "vendor", id: res.vendor.id, label: `${res.vendor.name} (${res.vendor.id})` },
-      description: `Updated vendor "${res.vendor.name}" (${res.vendor.status}).`,
-    })
-  }
-  return res
 }
 
-export function deleteOrArchiveVendor(
+export async function deleteOrArchiveVendor(
   actor: OpsActor,
   vendorId: string,
-):
+): Promise<
   | { ok: true; archived: boolean; vendor?: VendorRecord }
-  | { ok: false; error: string } {
+  | { ok: false; error: string }
+> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
       error: "Only Warehouse Operations Managers can remove or archive vendors.",
     }
   }
-  let vendorLabel = vendorId
-  const res = mutateOperationsStore((draft) => {
-    const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
-    const existing = vendors.find((v) => v.id === vendorId)
-    if (!existing) {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    await reconcilePendingVendorTransactionsInternal(ctx)
+
+    const currentOps = readOperationsStore()
+    const currentExisting = (currentOps.vendors ?? []).find((v) => v.id === vendorId)
+    if (!currentExisting) {
       return { ok: false as const, error: "Vendor not found." }
     }
-    vendorLabel = `${existing.name} (${existing.id})`
-
-    if (isVendorReferenced(draft, vendorId)) {
-      const now = new Date().toISOString()
-      existing.status = "Inactive"
-      existing.archivedAt = existing.archivedAt ?? now
-      existing.archivedByEmail = actor.email.toLowerCase()
-      existing.archivedByName = actor.name
-      existing.updatedAt = now
-      return { ok: true as const, archived: true, vendor: { ...existing } }
-    }
-
-    draft.vendors = vendors.filter((v) => v.id !== vendorId)
-    return { ok: true as const, archived: false }
-  })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
+    const willArchive = isVendorReferenced(currentOps, vendorId)
+    let vendorLabel = `${currentExisting.name} (${currentExisting.id})`
+    const operationId = `vendor-delete:${vendorId}`
+    const txTimestamp = new Date().toISOString()
+    const pendingTx: PendingVendorTransaction = {
+      operationId,
       action: "Vendor deleted",
-      target: { type: "vendor", id: vendorId, label: vendorLabel },
-      description: res.archived
+      vendorId,
+      targetLabel: vendorLabel,
+      description: willArchive
         ? `Archived referenced vendor ${vendorLabel}.`
         : `Deleted vendor ${vendorLabel}.`,
-      operationId: `vendor-delete:${vendorId}`,
-    })
-  }
-  return res
+      actor: {
+        accountId: actor.accountId ?? null,
+        email: actor.email,
+        name: actor.name,
+        role: actor.role,
+      },
+      createdAt: txTimestamp,
+      status: "prepared",
+      previousUpdatedAt: currentExisting.updatedAt,
+      expectedUpdatedAt: txTimestamp,
+      expectedArchived: willArchive,
+    }
+    try {
+      savePendingVendorTransaction(pendingTx)
+    } catch (err) {
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+
+    let previousVendor: VendorRecord | null = null
+    let previousIndex = -1
+    let res:
+      | { ok: true; archived: boolean; vendor?: VendorRecord }
+      | { ok: false; error: string }
+    try {
+      res = await mutateOperationsStoreCoordinated(
+        (draft) => {
+          const vendors = Array.isArray(draft.vendors) ? draft.vendors : []
+          const idx = vendors.findIndex((v) => v.id === vendorId)
+          if (idx === -1) {
+            return { ok: false as const, error: "Vendor not found." }
+          }
+          const existing = vendors[idx]
+          previousVendor = { ...existing }
+          previousIndex = idx
+          vendorLabel = `${existing.name} (${existing.id})`
+
+          if (isVendorReferenced(draft, vendorId)) {
+            const now = txTimestamp
+            existing.status = "Inactive"
+            existing.archivedAt = existing.archivedAt ?? now
+            existing.archivedByEmail = actor.email.toLowerCase()
+            existing.archivedByName = actor.name
+            existing.updatedAt = now
+            return { ok: true as const, archived: true, vendor: { ...existing } }
+          }
+
+          draft.vendors = vendors.filter((v) => v.id !== vendorId)
+          draft.deletedVendorIds = [
+            ...(draft.deletedVendorIds ?? []).filter((id) => id !== vendorId),
+            vendorId,
+          ]
+          return { ok: true as const, archived: false }
+        },
+        { rollbackOnStorageFailure: true, policy: operationPolicy("vendor:delete", "warehouse", "delete or archive vendor", actor) },
+        ctx,
+      )
+    } catch (err) {
+      clearPendingVendorTransaction(operationId)
+      return { ok: false, error: getStorageErrorMessage(err) }
+    }
+    if (!res.ok) {
+      clearPendingVendorTransaction(operationId)
+      return res
+    }
+    if (res.ok) {
+      try {
+        savePendingVendorTransaction({
+          ...pendingTx,
+          status: "applied",
+          expectedArchived: res.archived,
+        })
+      } catch {
+        // Best-effort status upgrade
+      }
+      try {
+        await recordWorkflowAuditCoordinated(
+          {
+            actor,
+            fallbackRole: "Warehouse Operations Manager",
+            action: "Vendor deleted",
+            target: { type: "vendor", id: vendorId, label: vendorLabel },
+            description: res.archived
+              ? `Archived referenced vendor ${vendorLabel}.`
+              : `Deleted vendor ${vendorLabel}.`,
+            operationId,
+            requirePersistence: true,
+          },
+          ctx,
+        )
+        clearPendingVendorTransaction(operationId)
+      } catch (err) {
+        if (previousVendor) {
+          const snapshot = previousVendor
+          try {
+            await mutateOperationsStoreCoordinated(
+              (draft) => {
+                const list = Array.isArray(draft.vendors) ? [...draft.vendors] : []
+                const existingIdx = list.findIndex((v) => v.id === vendorId)
+                if (existingIdx !== -1) {
+                  list[existingIdx] = snapshot
+                } else {
+                  const insertAt = Math.max(0, Math.min(previousIndex, list.length))
+                  list.splice(insertAt, 0, snapshot)
+                }
+                draft.vendors = list
+              },
+              { rollbackOnStorageFailure: true, policy: reconciliationPolicy },
+              ctx,
+            )
+            clearPendingVendorTransaction(operationId)
+          } catch {
+            // Rollback also failed: keep pendingTx for recovery on refresh/retry
+          }
+        }
+        return { ok: false, error: getStorageErrorMessage(err) }
+      }
+    }
+    return res
+  })
 }
 
 export function getVendorSelectOptions(

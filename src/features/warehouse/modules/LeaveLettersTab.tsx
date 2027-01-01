@@ -171,10 +171,10 @@ export default function LeaveLettersTab({
     state,
   ])
 
-  const handleDecision = (decision: "Approved" | "Declined") => {
+  const handleDecision = async (decision: "Approved" | "Declined") => {
     if (!activeLetter || !actor) return
     setSubmitting(true)
-    const res = decideLeaveLetter(actor, {
+    const res = await decideLeaveLetter(actor, {
       leaveId: activeLetter.id,
       decision,
       startDate: effectiveStart,

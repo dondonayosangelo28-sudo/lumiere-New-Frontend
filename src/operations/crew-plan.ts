@@ -1,3 +1,9 @@
+import type { AccountIdentityRef } from "../auth/identity"
+import {
+  matchesAccountListRef,
+  matchesAccountRef,
+  toActorIdentityRef,
+} from "./identity-helpers"
 import type {
   FabricationJob,
   OperationsStoreState,
@@ -8,10 +14,10 @@ import type {
 export function isCrewPlanConfirmedForEmail(
   state: OperationsStoreState,
   order: WarehouseOrderRequest,
-  workerEmail: string,
+  workerEmailOrRef: string | AccountIdentityRef,
 ): boolean {
-  const email = workerEmail.trim().toLowerCase()
-  if (!email) return false
+  const actorRef = toActorIdentityRef(workerEmailOrRef)
+  if (!actorRef.accountId && !actorRef.email?.trim()) return false
   const eventJobs: FabricationJob[] = state.fabricationJobs.filter(
     (j) => j.eventId === order.eventId,
   )
@@ -19,31 +25,43 @@ export function isCrewPlanConfirmedForEmail(
     eventJobs.length > 0
       ? eventJobs.every((j) => Boolean(j.productionWindow?.confirmed))
       : (order.eventRoster ?? []).some((r) => !r.removedAt) &&
-        (Boolean(order.teamLeadEmail) ||
+        (Boolean(order.teamLeadAccountId ?? order.teamLeadEmail) ||
           (order.eventSchedules ?? []).some((s) => s.status === "scheduled"))
   if (!planConfirmed) return false
 
   const inJob = eventJobs.some(
     (j) =>
-      (j.assignments ?? []).some(
-        (a) => a.crewEmail.trim().toLowerCase() === email,
+      (j.assignments ?? []).some((a) =>
+        matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
       ) ||
-      (j.participantEmails ?? []).some(
-        (e) => e.trim().toLowerCase() === email,
+      matchesAccountListRef(
+        {
+          accountIds: j.participantAccountIds,
+          emails: j.participantEmails,
+        },
+        actorRef,
       ) ||
-      (j.assignedCrewEmails ?? []).some(
-        (e) => e.trim().toLowerCase() === email,
+      matchesAccountListRef(
+        {
+          accountIds: j.assignedCrewAccountIds,
+          emails: j.assignedCrewEmails,
+        },
+        actorRef,
       ) ||
       (j.schedules ?? []).some(
         (s) =>
           s.status === "scheduled" &&
-          s.crewEmail.trim().toLowerCase() === email,
+          matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, actorRef),
       ) ||
-      (j.productionLeadEmail ?? j.inheritedLeadEmail ?? "")
-        .trim()
-        .toLowerCase() === email,
+      matchesAccountRef(
+        {
+          accountId: j.productionLeadAccountId ?? j.inheritedLeadAccountId,
+          email: j.productionLeadEmail ?? j.inheritedLeadEmail,
+        },
+        actorRef,
+      ),
   )
-  return inJob || isOnsiteWorker(order, email)
+  return inJob || isOnsiteWorker(order, actorRef)
 }
 
 export function shiftDays(shift: ShiftScheduleWindow) {
@@ -51,28 +69,42 @@ export function shiftDays(shift: ShiftScheduleWindow) {
   const dates = Object.keys(shift.dailyProductiveHoursByManilaDate ?? {})
   return dates.length ? dates : [shift.startDateTime.slice(0, 10)]
 }
-export function isOnsiteWorker(order: WarehouseOrderRequest, email: string) {
-  const matches = (e?: string) =>
-    !!email && e?.trim().toLowerCase() === email.trim().toLowerCase()
-  const member = order.eventRoster?.find((r) => matches(r.crewEmail))
+export function isOnsiteWorker(
+  order: WarehouseOrderRequest,
+  emailOrRef: string | AccountIdentityRef,
+) {
+  const actorRef = toActorIdentityRef(emailOrRef)
+  if (!actorRef.accountId && !actorRef.email?.trim()) return false
+  const member = order.eventRoster?.find((r) =>
+    matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, actorRef),
+  )
   if (member?.removedAt) return false
-  if (member?.onsite !== undefined)
-    return member.onsite || matches(order.teamLeadEmail)
+  const matchesLead = matchesAccountRef(
+    { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
+    actorRef,
+  )
+  if (member?.onsite !== undefined) return member.onsite || matchesLead
   // Older onsite-only plans stored only the combined roster and lead.
   if (
     member &&
-    order.teamLeadEmail &&
+    (order.teamLeadAccountId || order.teamLeadEmail) &&
     !order.customSpecs.length &&
     !order.eventAssignments?.length &&
     !order.eventSchedules?.length
   )
     return true
   return !!(
-    matches(order.teamLeadEmail) ||
-    order.eventAssignments?.some((a) => matches(a.crewEmail)) ||
-    order.crewAssignments.some((a) => matches(a.crewEmail)) ||
+    matchesLead ||
+    order.eventAssignments?.some((a) =>
+      matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
+    ) ||
+    order.crewAssignments.some((a) =>
+      matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
+    ) ||
     order.eventSchedules?.some(
-      (a) => a.status === "scheduled" && matches(a.crewEmail),
+      (a) =>
+        a.status === "scheduled" &&
+        matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
     )
   )
 }
@@ -81,24 +113,39 @@ export function isOnsiteWorker(order: WarehouseOrderRequest, email: string) {
 // confirmed dates without individual timed shifts.
 export function crewWorkDays(
   order: WarehouseOrderRequest,
-  email: string,
+  emailOrRef: string | AccountIdentityRef,
   job?: FabricationJob,
 ) {
-  const matches = (e?: string) =>
-    e?.trim().toLowerCase() === email.trim().toLowerCase()
-  if (!job && !isOnsiteWorker(order, email)) return []
+  const actorRef = toActorIdentityRef(emailOrRef)
+  if (!job && !isOnsiteWorker(order, actorRef)) return []
   const shifts = ((job ? job.schedules : order.eventSchedules) ?? []).filter(
-    (s) => matches(s.crewEmail),
+    (s) => matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, actorRef),
   )
   if (shifts.length) return shifts.flatMap(shiftDays)
   if (
     job &&
     (!job.productionWindow?.confirmed ||
-      ![
-        ...(job.participantEmails ?? []),
-        ...job.assignedCrewEmails,
-        job.productionLeadEmail,
-      ].some(matches))
+      (!matchesAccountListRef(
+        {
+          accountIds: job.participantAccountIds,
+          emails: job.participantEmails,
+        },
+        actorRef,
+      ) &&
+        !matchesAccountListRef(
+          {
+            accountIds: job.assignedCrewAccountIds,
+            emails: job.assignedCrewEmails,
+          },
+          actorRef,
+        ) &&
+        !matchesAccountRef(
+          {
+            accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+            email: job.productionLeadEmail ?? job.inheritedLeadEmail,
+          },
+          actorRef,
+        )))
   )
     return []
   const start = job

@@ -19,7 +19,7 @@ export type HomeAsset = {
 }
 
 export type ProductionStore = {
-  saveAsset: (id: string, count: number) => boolean
+  saveAsset: (id: string, count: number) => boolean | Promise<boolean>
   needsUpdate: (asset: HomeAsset) => boolean
 }
 export function ProductionDisclosure({

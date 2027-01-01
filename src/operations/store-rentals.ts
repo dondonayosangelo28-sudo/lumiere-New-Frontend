@@ -1,12 +1,13 @@
 import { v51ContractApis } from "./apiClients"
-import { mutateOperationsStore, type OpsActor } from "./store-core"
+import { mutateOperationsStoreCoordinated, type OpsActor } from "./store-core"
+import { matchesAccountRef, resolveOpsAccountId } from "./identity-helpers"
 
 /**
  * D08 & Scenario 5, 7, 8 — Direct-to-Venue Rental Receipt Verification at Venue Arrival:
  * Only the currently designated Team Lead can verify the supplier's delivered items and quantities
  * at the venue and record any discrepancy against the rental record.
  */
-export function recordDirectVenueRentalReceipt(
+export async function recordDirectVenueRentalReceipt(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -15,12 +16,12 @@ export function recordDirectVenueRentalReceipt(
     discrepancyNotes: string
     photoUrl?: string
   },
-): { ok: true } | { ok: false; error: string } {
-  return mutateOperationsStore((draft) => {
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    if (!matchesAccountRef({ accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor)) {
       return {
         ok: false,
         error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) can record direct-to-venue rental receipt confirmations.`,
@@ -43,6 +44,7 @@ export function recordDirectVenueRentalReceipt(
           ? `Delivered ${payload.deliveredQty} of ${rental.ApprovedRequestedQty} requested units.`
           : "Full requested rental quantity delivered directly to venue in good condition."),
       photoUrl: payload.photoUrl?.trim(),
+      verifiedByAccountId: resolveOpsAccountId(actor),
       verifiedByEmail: actor.email.toLowerCase(),
       verifiedByName: actor.name,
       verifiedAt: new Date().toISOString(),
@@ -51,6 +53,13 @@ export function recordDirectVenueRentalReceipt(
 
     void v51ContractApis.recordRentalVenueReceipt(payload.eventId, payload.rentalId, rental.venueReceipt)
     return { ok: true }
+  }, {
+    policy: {
+      action: "rental:manage",
+      allowedRoles: ["Ground Crew"],
+      expectedOwnerAccountId: resolveOpsAccountId(actor) ?? null,
+      unauthorizedMessage: "You no longer have permission to record rental receipts.",
+    },
   })
 }
 
@@ -59,7 +68,7 @@ export function recordDirectVenueRentalReceipt(
  * After the event, the current Team Lead verifies the items handed back to the supplier
  * and records any missing or damaged items. Any discrepancy blocks event closeout until resolved.
  */
-export function recordDirectVenueRentalReturn(
+export async function recordDirectVenueRentalReturn(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -70,7 +79,7 @@ export function recordDirectVenueRentalReturn(
     discrepancyNotes: string
     photoUrl?: string
   },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (
     !Number.isInteger(payload.handedBackQty) ||
     payload.handedBackQty < 0 ||
@@ -85,7 +94,7 @@ export function recordDirectVenueRentalReturn(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
     if (order.warehouseClosed) {
@@ -95,7 +104,7 @@ export function recordDirectVenueRentalReturn(
       }
     }
 
-    if (!order.teamLeadEmail || order.teamLeadEmail.toLowerCase() !== actor.email.toLowerCase()) {
+    if (!matchesAccountRef({ accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor)) {
       return {
         ok: false,
         error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) can submit rental supplier return confirmations.`,
@@ -153,6 +162,7 @@ export function recordDirectVenueRentalReturn(
         payload.discrepancyNotes.trim() ||
         "All supplier rental items handed back complete and undamaged.",
       photoUrl: payload.photoUrl?.trim(),
+      verifiedByAccountId: resolveOpsAccountId(actor),
       verifiedByEmail: actor.email.toLowerCase(),
       verifiedByName: actor.name,
       verifiedAt: new Date().toISOString(),
@@ -161,5 +171,12 @@ export function recordDirectVenueRentalReturn(
 
     void v51ContractApis.recordRentalSupplierReturn(payload.eventId, payload.rentalId, rental.supplierReturn)
     return { ok: true }
+  }, {
+    policy: {
+      action: "rental:manage",
+      allowedRoles: ["Ground Crew"],
+      expectedOwnerAccountId: resolveOpsAccountId(actor) ?? null,
+      unauthorizedMessage: "You no longer have permission to record rental returns.",
+    },
   })
 }

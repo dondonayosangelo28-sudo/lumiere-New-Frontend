@@ -1,13 +1,19 @@
 import { qualityInspectionEnabled } from "./quality-inspection"
+import { matchesAccountRef } from "./identity-helpers"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
-import { recordWorkflowAudit } from "../auth/crossRoleAudit"
+import { withOperationsAndAuthLocks } from "./storage-coordination"
+import { getStorageErrorMessage } from "./storage-errors"
 import { fmtDateTime } from "../auth/manilaTime"
 import { parseManilaDateTimeMs } from "./staffing-calculator"
 import {
+  operationPolicy,
+  archiveAndInvalidateLoadingChecklist,
   getEventManifestLines,
   getStockLinePlannedLoadQty,
   getTripItemDamageSummary,
-  mutateOperationsStore,
+  mutateOperationsStoreCoordinated,
+  readOperationsStore,
+  recordOperationsAuditWithRecovery,
   tryAutoCompleteWarehouseDispatch,
   type OpsActor,
 } from "./store-core"
@@ -37,21 +43,65 @@ function archiveReturnChecklist(order: WarehouseOrderRequest) {
   order.returnChecklist = undefined
 }
 
+function resolveLoadingLine(draft: OperationsStoreState, order: WarehouseOrderRequest, assetId: string) {
+  const eventId = order.eventId
+  let line = order.stockLines.find((s) => s.assetId === assetId)
+  if (!line) {
+    const readyJob = draft.fabricationJobs.find(
+      (j) =>
+        j.eventId === eventId &&
+        j.customItemId === assetId &&
+        j.status === "Ready to Load" &&
+        j.releasedForLoading,
+    )
+    if (readyJob) {
+      line = {
+        assetId: readyJob.customItemId,
+        assetCode: `FAB-${readyJob.id.slice(-4).toUpperCase()}`,
+        name: `${readyJob.spec.name} (Custom Fabrication)`,
+        category: "Custom Fabrication",
+        image: readyJob.spec.referenceImages[0] || "/event-manager-images/planning.jpg",
+        unit: "unit",
+        approvedRequestedQty: readyJob.spec.requestedQty,
+        allocatedQty: readyJob.spec.requestedQty,
+        deficitQty: 0,
+        releasedForLoadQty: readyJob.spec.requestedQty,
+        loadedQty: 0,
+        loadingVerified: false,
+        returnedQty: 0,
+        returnCounted: false,
+      }
+      order.stockLines.push(line)
+    }
+  }
+  return line
+}
+
 /**
  * D03 & Checkpoint 1 (DISPATCH LOADING):
  * Ground Crew counts the physical load on each manifest line.
  * If a line is modified after checklist submission, the checklist must be re-verified.
  */
-export function updateManifestLoadedQuantity(
+export async function updateManifestLoadedQuantity(
+  actor: OpsActor,
   eventId: string,
   assetId: string,
   loadedQty: number,
   notes?: string,
-): { ok: true; hasShortfall: boolean } | { ok: false; error: string } {
+): Promise<{ ok: true; hasShortfall: boolean } | { ok: false; error: string }> {
   let eventLabel = eventId
-  const res = mutateOperationsStore<{ ok: true; hasShortfall: boolean } | { ok: false; error: string }>((draft) => {
+  const initialOrder = readOperationsStore().orderRequests.find((o) => o.eventId === eventId)
+  const initialLine = initialOrder?.stockLines.find((s) => s.assetId === assetId)
+  const expectedLoadedQty = initialLine?.loadedQty
+  const expectedLoadingCounted = Boolean(initialLine?.loadingCounted)
+  const res = await mutateOperationsStoreCoordinated<{ ok: true; hasShortfall: boolean } | { ok: false; error: string }>((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
+    if (actor.role === "Ground Crew" && !matchesAccountRef(
+      { accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor,
+    )) {
+      return { ok: false as const, error: "Only the assigned event lead can save these counts." }
+    }
     eventLabel = `${order.eventTitle} (${order.eventId})`
     if (order.warehouseClosed) {
       return {
@@ -66,35 +116,7 @@ export function updateManifestLoadedQuantity(
       }
     }
 
-    let line = order.stockLines.find((s) => s.assetId === assetId)
-    if (!line) {
-      const readyJob = draft.fabricationJobs.find(
-        (j) =>
-          j.eventId === eventId &&
-          j.customItemId === assetId &&
-          j.status === "Ready to Load" &&
-          j.releasedForLoading,
-      )
-      if (readyJob) {
-        line = {
-          assetId: readyJob.customItemId,
-          assetCode: `FAB-${readyJob.id.slice(-4).toUpperCase()}`,
-          name: `${readyJob.spec.name} (Custom Fabrication)`,
-          category: "Custom Fabrication",
-          image: readyJob.spec.referenceImages[0] || "/event-manager-images/planning.jpg",
-          unit: "unit",
-          approvedRequestedQty: readyJob.spec.requestedQty,
-          allocatedQty: readyJob.spec.requestedQty,
-          deficitQty: 0,
-          releasedForLoadQty: readyJob.spec.requestedQty,
-          loadedQty: 0,
-          loadingVerified: false,
-          returnedQty: 0,
-          returnCounted: false,
-        }
-        order.stockLines.push(line)
-      }
-    }
+    const line = resolveLoadingLine(draft, order, assetId)
     if (!line) return { ok: false, error: "Manifest line item not found." }
 
     const planned = getStockLinePlannedLoadQty(line)
@@ -111,10 +133,32 @@ export function updateManifestLoadedQuantity(
       return p > 0 && s.loadedQty < p
     })
     if (anyShortfall) {
-      order.loadingChecklist = undefined
+      archiveAndInvalidateLoadingChecklist(
+        order,
+        "Loading checklist invalidated by physical loading count shortfall.",
+      )
     }
 
     return { ok: true as const, hasShortfall: clamped < planned }
+  }, {
+    policy: operationPolicy("dispatch:manage", "checkpoint", "update manifest loaded quantity", actor),
+    targetKey: `manifest-loaded:${eventId}:${assetId}`,
+    precondition: (draft) => {
+      const ord = draft.orderRequests.find((o) => o.eventId === eventId)
+      const ln = ord?.stockLines.find((s) => s.assetId === assetId)
+      if (
+        expectedLoadedQty !== undefined &&
+        ln &&
+        (ln.loadedQty !== expectedLoadedQty || Boolean(ln.loadingCounted) !== expectedLoadingCounted)
+      ) {
+        return {
+          ok: false,
+          error: "This record has changed. Review it before trying again.",
+          superseded: true,
+        }
+      }
+      return { ok: true }
+    },
   })
   void eventLabel
   return res as { ok: true } | { ok: false; error: string } as { ok: true; hasShortfall: boolean } | { ok: false; error: string }
@@ -127,11 +171,12 @@ export function updateManifestLoadedQuantity(
  */
 function isAuthorizedCheckpointActor(
   actor: OpsActor,
-  order: Pick<WarehouseOrderRequest, "teamLeadEmail" | "teamLeadName">,
+  order: Pick<WarehouseOrderRequest, "teamLeadAccountId" | "teamLeadEmail" | "teamLeadName">,
 ): { authorized: boolean; isLead: boolean; isWarehouseBackup: boolean } {
-  const isLead =
-    Boolean(order.teamLeadEmail) &&
-    order.teamLeadEmail!.trim().toLowerCase() === actor.email.trim().toLowerCase()
+  const isLead = matchesAccountRef(
+    { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
+    actor,
+  )
   const isWarehouseBackup =
     actor.role === "Warehouse Operations Manager" ||
     actor.role === "System Admin"
@@ -293,10 +338,9 @@ function applyBatchLoadingInDraft(
     }
     if (options?.counts !== undefined) {
       for (const item of batch.items) {
-        const stockLine = order.stockLines.find(
-          (s) => s.assetId === (item.assetId ?? item.manifestLineId),
-        )
-        if (!stockLine) continue
+        const manifest = lines.find((line) => line.lineId === item.manifestLineId)!
+        const stockLine = resolveLoadingLine(draft, order, manifest.sourceId)
+        if (!stockLine) return { ok: false, error: "Manifest line item not found." }
         const planned = getStockLinePlannedLoadQty(stockLine)
         if (planned <= 0) continue
         const totalBatchLoaded = (order.dispatchBatches ?? [])
@@ -375,7 +419,7 @@ function applyBatchLoadingInDraft(
   return { ok: true, alreadyRecorded: false }
 }
 
-export function scheduleWarehouseLoading(actor: OpsActor, eventId: string, localDateTime: string) {
+export async function scheduleWarehouseLoading(actor: OpsActor, eventId: string, localDateTime: string) {
   if (actor.role !== "Warehouse Operations Manager" && actor.role !== "System Admin") {
     return { ok: false as const, error: "Only Warehouse can schedule loading." }
   }
@@ -383,7 +427,7 @@ export function scheduleWarehouseLoading(actor: OpsActor, eventId: string, local
   if (scheduledMs === null) {
     return { ok: false as const, error: "Enter a valid warehouse loading date and time." }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((item) => item.eventId === eventId)
     if (!order || order.warehouseClosed) {
       return { ok: false as const, error: "This event is unavailable for loading scheduling." }
@@ -398,7 +442,7 @@ export function scheduleWarehouseLoading(actor: OpsActor, eventId: string, local
     }
     order.scheduledWarehouseLoadingAt = new Date(scheduledMs).toISOString()
     return { ok: true as const }
-  })
+  }, { policy: operationPolicy("dispatch:manage", "management", "schedule warehouse loading", actor) })
 }
 
 export function getScheduledLoadingLock(
@@ -425,16 +469,21 @@ export function getScheduledLoadingLock(
   return null
 }
 
-export function submitFinalLoadingChecklist(
+export async function submitFinalLoadingChecklist(
   actor: OpsActor,
   eventId: string,
   notes: string,
   evidence?: CheckpointEvidence,
   batchId?: string,
-): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
-  let eventLabel = eventId
-  let onBehalfOfGroundCrew = false
-  const res = mutateOperationsStore<{ ok: true; alreadyRecorded: boolean } | { ok: false; error: string }>((draft) => {
+  counts?: Record<string, number>,
+): Promise<{ ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    let onBehalfOfGroundCrew = false
+    let newlyRecorded = false
+    const operationId = batchId ? `gc-load-check:${eventId}:${batchId}` : `gc-load-check:${eventId}`
+    const txTime = new Date().toISOString()
+    const res = await mutateOperationsStoreCoordinated<{ ok: true; alreadyRecorded: boolean } | { ok: false; error: string }>((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -464,6 +513,13 @@ export function submitFinalLoadingChecklist(
       }
       if (batch.loadedAt || batch.stage === "Loaded" || isOutboundBatchDeparted(batch)) {
         return { ok: true as const, alreadyRecorded: true }
+      }
+      if (counts) {
+        if (!batch.items.length || batch.items.length !== Object.keys(counts).length ||
+            batch.items.some(item => counts[item.manifestLineId] !== item.plannedQty)) {
+          return { ok: false, error: "Truck plan changed. Review the items again." }
+        }
+        return applyBatchLoadingInDraft(draft, order, batch, actor, now, { counts, evidence, notes })
       }
       const lines = getEventManifestLines(draft, eventId)
       const shortfalls = lines.filter((l) => l.loadedQty < l.plannedQty)
@@ -529,22 +585,45 @@ export function submitFinalLoadingChecklist(
     }
     order.loadingChecklist = submission
 
-    void v51ContractApis.submitLoadingChecklist(eventId, submission)
-    return { ok: true as const, alreadyRecorded: false }
+      void v51ContractApis.submitLoadingChecklist(eventId, submission)
+      newlyRecorded = true
+      return { ok: true as const, alreadyRecorded: false }
+    }, {
+      operationId,
+      policy: operationPolicy("dispatch:manage", "checkpoint", "submit final loading checklist", actor),
+      onPersistedAudit: () =>
+        newlyRecorded
+          ? {
+              operationId,
+              actor,
+              fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+              action: "Loading checklist submitted",
+              target: { type: "order", id: eventId, label: eventLabel },
+              description: batchId
+                ? `Submitted loading verification for batch ${batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+                : `Submitted final dispatch loading checklist for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+              createdAt: txTime,
+            }
+          : null,
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyRecorded) {
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId,
+        actor,
+        fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+        action: "Loading checklist submitted",
+        target: { type: "order", id: eventId, label: eventLabel },
+        description: batchId
+          ? `Submitted loading verification for batch ${batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+          : `Submitted final dispatch loading checklist for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
   })
-  if (res.ok && !res.alreadyRecorded) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
-      action: "Loading checklist submitted",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: batchId
-        ? `Submitted loading verification for batch ${batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
-        : `Submitted final dispatch loading checklist for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
-      operationId: batchId ? `gc-load-check:${eventId}:${batchId}` : `gc-load-check:${eventId}`,
-    })
-  }
-  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
 }
 
 /**
@@ -775,15 +854,22 @@ export function getEventOutboundDepartureState(
   }
 }
 
-export function confirmOutboundDeparture(
+export async function confirmOutboundDeparture(
   actor: OpsActor,
   eventId: string,
   payload: { vehiclePlate: string; driverName: string; notes: string; batchId?: string },
-):
+): Promise<
   | { ok: true; alreadyConfirmed?: boolean; batchId?: string }
-  | { ok: false; error: string } {
-  let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
+  | { ok: false; error: string }
+> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    let newlyConfirmed = false
+    const txTime = new Date().toISOString()
+    const departureOpId = payload.batchId
+      ? `outbound-departure:${eventId}:${payload.batchId}`
+      : `outbound-departure:${eventId}`
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -947,27 +1033,51 @@ export function confirmOutboundDeparture(
 
     applyPlannedOutboundTransfers(plannedTransfers)
 
-    void oldSystemApis.dispatch.dispatchAssets(eventId, departure.notes)
-    void v51ContractApis.confirmOutboundDeparture(eventId, departure)
-    return { ok: true as const, alreadyConfirmed: false }
-  })
-  if (res.ok && !res.alreadyConfirmed) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Ground Crew",
-      action: "Dispatch batch stage updated",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: res.batchId
-        ? `Confirmed outbound departure for batch ${res.batchId} (${eventLabel}).`
-        : `Confirmed outbound departure for ${eventLabel}.`,
-      operationId: res.batchId
+      void oldSystemApis.dispatch.dispatchAssets(eventId, departure.notes)
+      void v51ContractApis.confirmOutboundDeparture(eventId, departure)
+      newlyConfirmed = true
+      return { ok: true as const, alreadyConfirmed: false }
+    }, {
+      operationId: departureOpId,
+      policy: operationPolicy("dispatch:manage", "checkpoint", "confirm outbound departure", actor),
+      onPersistedAudit: () =>
+        newlyConfirmed
+          ? {
+              operationId: departureOpId,
+              actor,
+              fallbackRole: "Ground Crew",
+              action: "Dispatch batch stage updated",
+              target: { type: "order", id: eventId, label: eventLabel },
+              description: payload.batchId
+                ? `Confirmed outbound departure for batch ${payload.batchId} (${eventLabel}).`
+                : `Confirmed outbound departure for ${eventLabel}.`,
+              createdAt: txTime,
+            }
+          : null,
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyConfirmed) {
+      const auditOpId = res.batchId
         ? `outbound-departure:${eventId}:${res.batchId}`
-        : `outbound-departure:${eventId}`,
-    })
-  }
-  return res as
+        : `outbound-departure:${eventId}`
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId: auditOpId,
+        actor,
+        fallbackRole: "Ground Crew",
+        action: "Dispatch batch stage updated",
+        target: { type: "order", id: eventId, label: eventLabel },
+        description: res.batchId
+          ? `Confirmed outbound departure for batch ${res.batchId} (${eventLabel}).`
+          : `Confirmed outbound departure for ${eventLabel}.`,
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as
     | { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean; batchId?: string }
     | { ok: false; error: string }
+  })
 }
 
 /**
@@ -1003,7 +1113,7 @@ function applyBatchVenueArrival(
   }
 }
 
-export function submitArrivalCheckpoint(
+export async function submitArrivalCheckpoint(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -1014,7 +1124,7 @@ export function submitArrivalCheckpoint(
     photoUrl: string
     notes: string
   },
-): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
+): Promise<{ ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }> {
   if (!payload.photoUrl.trim()) {
     return {
       ok: false,
@@ -1022,12 +1132,16 @@ export function submitArrivalCheckpoint(
     }
   }
 
-  let eventLabel = payload.eventId
-  let onBehalfOfGroundCrew = false
-  let res: { ok: true; alreadyRecorded?: boolean; savedToStorage?: boolean } | { ok: false; error: string }
-  try {
-    res = mutateOperationsStore(
-      (draft) => {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = payload.eventId
+    let onBehalfOfGroundCrew = false
+    let newlyRecorded = false
+    const operationId = `arrival-${payload.checkpoint === "Venue Arrival" ? "venue" : "warehouse"}:${payload.eventId}:${payload.batchId ?? "order"}`
+    const txTime = new Date().toISOString()
+    let res: { ok: true; alreadyRecorded?: boolean; savedToStorage?: boolean } | { ok: false; error: string }
+    try {
+      res = await mutateOperationsStoreCoordinated(
+        (draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1145,31 +1259,55 @@ export function submitArrivalCheckpoint(
     }
 
     void v51ContractApis.submitArrivalConfirmation(payload.eventId, record)
-    return { ok: true as const, alreadyRecorded: false }
-  },
-      payload.checkpoint === "Venue Arrival"
-        ? { rollbackOnStorageFailure: true }
-        : undefined,
-    )
-  } catch {
-    return {
-      ok: false,
-      error:
-        "Could not save Venue Arrival to browser storage. Try fewer or smaller photos and click Save again.",
+      newlyRecorded = true
+      return { ok: true as const, alreadyRecorded: false }
+    },
+        {
+          operationId,
+          rollbackOnStorageFailure: payload.checkpoint === "Venue Arrival",
+          policy: operationPolicy("dispatch:manage", "checkpoint", "submit arrival checkpoint", actor),
+          onPersistedAudit: () =>
+            newlyRecorded
+              ? {
+                  operationId,
+                  actor,
+                  fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+                  action: payload.checkpoint === "Venue Arrival" ? "Venue arrival confirmed" : "Warehouse arrival confirmed",
+                  target: { type: "order", id: payload.eventId, label: eventLabel },
+                  description: payload.batchId
+                    ? `Confirmed ${payload.checkpoint} for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+                    : `Confirmed ${payload.checkpoint} for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+                  createdAt: txTime,
+                }
+              : null,
+        },
+        ctx,
+      )
+    } catch {
+      return {
+        ok: false,
+        error:
+          "Could not save Venue Arrival to browser storage. Try fewer or smaller photos and click Save again.",
+      }
     }
-  }
-  if (res.ok && !res.alreadyRecorded) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
-      action: payload.checkpoint === "Venue Arrival" ? "Venue arrival confirmed" : "Warehouse arrival confirmed",
-      target: { type: "order", id: payload.eventId, label: eventLabel },
-      description: payload.batchId
-        ? `Confirmed ${payload.checkpoint} for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
-        : `Confirmed ${payload.checkpoint} for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
-    })
-  }
-  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
+    if (res.ok && res.savedToStorage !== false && !res.alreadyRecorded) {
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId,
+        actor,
+        fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+        action: payload.checkpoint === "Venue Arrival" ? "Venue arrival confirmed" : "Warehouse arrival confirmed",
+        target: { type: "order", id: payload.eventId, label: eventLabel },
+        description: payload.batchId
+          ? `Confirmed ${payload.checkpoint} for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+          : `Confirmed ${payload.checkpoint} for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
+  })
 }
 
 export function isBatchReturnPhase(batch: Pick<DispatchBatchRecord, "direction" | "stage">): boolean {
@@ -1235,7 +1373,7 @@ export function getEventDispatchBatchBalances(
   })
 }
 
-export function createDispatchBatch(
+export async function createDispatchBatch(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -1247,7 +1385,7 @@ export function createDispatchBatch(
     assignedCrewEmails?: string[]
     items: { manifestLineId: string; qty: number }[]
   },
-): { ok: true; batch: DispatchBatchRecord } | { ok: false; error: string } {
+): Promise<{ ok: true; batch: DispatchBatchRecord } | { ok: false; error: string }> {
   const vehicleType = payload.vehicleType.trim()
   const plateNumber = payload.plateNumber.trim()
   const driverName = payload.driverName.trim()
@@ -1258,8 +1396,9 @@ export function createDispatchBatch(
     return { ok: false, error: "Select at least one asset with a positive quantity." }
   }
 
-  let createdBatch: DispatchBatchRecord | null = null
-  const res = mutateOperationsStore((draft) => {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let createdBatch: DispatchBatchRecord | null = null
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
     if (order.warehouseClosed) {
@@ -1326,25 +1465,53 @@ export function createDispatchBatch(
       createdByEmail: actor.email.toLowerCase(),
       updatedAt: now,
     }
-    order.dispatchBatches = [...existingBatches, batch]
-    createdBatch = batch
-    return { ok: true }
-  })
+      order.dispatchBatches = [...existingBatches, batch]
+      createdBatch = batch
+      return { ok: true }
+    }, {
+      policy: operationPolicy("dispatch:manage", "management", "create dispatch batch", actor),
+      onPersistedAudit: () =>
+        createdBatch
+          ? {
+              operationId: `dispatch-create:${createdBatch.id}`,
+              actor,
+              fallbackRole: "Warehouse Operations Manager",
+              action: "Dispatch batch created",
+              target: {
+                type: "dispatch",
+                id: createdBatch.id,
+                label: `${createdBatch.id} · ${createdBatch.vehicleType} (${payload.eventId})`,
+              },
+              description: `Created ${createdBatch.direction} dispatch batch ${createdBatch.id} (${createdBatch.vehicleType}, ${createdBatch.plateNumber}).`,
+              createdAt: createdBatch.createdAt,
+            }
+          : null,
+    }, ctx)
 
-  if (!res.ok || !createdBatch) return res as { ok: false; error: string }
-  const created = createdBatch as DispatchBatchRecord
-  recordWorkflowAudit({
-    actor,
-    fallbackRole: "Warehouse Operations Manager",
-    action: "Dispatch batch created",
-    target: { type: "dispatch", id: created.id, label: `${created.id} · ${created.vehicleType} (${payload.eventId})` },
-    description: `Created ${created.direction} dispatch batch ${created.id} (${created.vehicleType}, ${created.plateNumber}).`,
-    operationId: `dispatch-create:${created.id}`,
+    if (!res.ok || !createdBatch) return res as { ok: false; error: string }
+    const created = createdBatch as DispatchBatchRecord
+    if ((res as { savedToStorage?: boolean }).savedToStorage !== false) {
+      const auditRes = await recordOperationsAuditWithRecovery(
+        {
+          operationId: `dispatch-create:${created.id}`,
+          actor,
+          fallbackRole: "Warehouse Operations Manager",
+          action: "Dispatch batch created",
+          target: { type: "dispatch", id: created.id, label: `${created.id} · ${created.vehicleType} (${payload.eventId})` },
+          description: `Created ${created.direction} dispatch batch ${created.id} (${created.vehicleType}, ${created.plateNumber}).`,
+          createdAt: created.createdAt,
+        },
+        ctx,
+      )
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return { ok: true, batch: created }
   })
-  return { ok: true, batch: created }
 }
 
-export function updateDispatchBatchDetails(
+export async function updateDispatchBatchDetails(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -1355,11 +1522,17 @@ export function updateDispatchBatchDetails(
     handoffNotes?: string
     assignedCrewEmails?: string[]
   },
-): { ok: true } | { ok: false; error: string } {
-  let eventLabel = payload.eventId
-  let batchLabel = payload.batchId
-  let prevStage = ""
-  const res = mutateOperationsStore((draft) => {
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = payload.eventId
+    let batchLabel = payload.batchId
+    const initialOrder = readOperationsStore().orderRequests.find((o) => o.eventId === payload.eventId)
+    const initialBatch = (initialOrder?.dispatchBatches ?? []).find((b) => b.id === payload.batchId)
+    const expectedUpdatedAt = initialBatch?.updatedAt
+    const operationId = `dispatch-update:${payload.batchId}:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    let auditCreatedAt = new Date().toISOString()
+
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1368,7 +1541,6 @@ export function updateDispatchBatchDetails(
     }
     const batch = (order.dispatchBatches ?? []).find((b) => b.id === payload.batchId)
     if (!batch) return { ok: false as const, error: "Dispatch batch not found." }
-    prevStage = batch.stage
     batchLabel = `${batch.id} · ${batch.vehicleType} (${order.eventTitle})`
     void eventLabel
     if (batch.stage === "Cancelled") {
@@ -1401,35 +1573,88 @@ export function updateDispatchBatchDetails(
     if (payload.assignedCrewEmails !== undefined) {
       batch.assignedCrewEmails = payload.assignedCrewEmails
     }
-    batch.updatedAt = new Date().toISOString()
-    void actor
-    return { ok: true as const }
+      auditCreatedAt = new Date().toISOString()
+      batch.updatedAt = auditCreatedAt
+      void actor
+      return { ok: true as const }
+    }, {
+      operationId,
+      targetKey: `dispatch-batch:${payload.eventId}:${payload.batchId}`,
+      policy: operationPolicy("dispatch:manage", "management", "update dispatch batch details", actor),
+      precondition: (draft) => {
+        const ord = draft.orderRequests.find((o) => o.eventId === payload.eventId)
+        const b = (ord?.dispatchBatches ?? []).find((x) => x.id === payload.batchId)
+        if (!b || b.deletedAt) {
+          return { ok: false, error: "This record has already been deleted.", superseded: true }
+        }
+        if (expectedUpdatedAt !== undefined && b.updatedAt !== expectedUpdatedAt) {
+          return {
+            ok: false,
+            error: "This record has changed. Review it before trying again.",
+            superseded: true,
+          }
+        }
+        return { ok: true }
+      },
+      onPersistedAudit: () => ({
+        operationId,
+        actor,
+        fallbackRole: "Warehouse Operations Manager",
+        action: "Dispatch batch updated",
+        target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+        description: `Updated dispatch batch details for ${batchLabel}.`,
+        createdAt: auditCreatedAt,
+      }),
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) {
+      const auditRes = await recordOperationsAuditWithRecovery(
+        {
+          operationId,
+          actor,
+          fallbackRole: "Warehouse Operations Manager",
+          action: "Dispatch batch updated",
+          target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+          description: `Updated dispatch batch details for ${batchLabel}.`,
+          createdAt: auditCreatedAt,
+        },
+        ctx,
+      )
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true } | { ok: false; error: string }
   })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
-      action: "Dispatch batch updated",
-      target: { type: "dispatch", id: payload.batchId, label: batchLabel },
-      description: `Updated dispatch batch details for ${batchLabel}.`,
-    })
-  }
-  return res as { ok: true } | { ok: false; error: string }
 }
 
-export function updateTripItemReturnedQuantity(
+export async function updateTripItemReturnedQuantity(
+  actor: OpsActor,
   eventId: string,
   batchId: string,
   manifestLineId: string,
   returnedQty: number,
-): { ok: true; discrepancy: number } | { ok: false; error: string } {
+): Promise<{ ok: true; discrepancy: number } | { ok: false; error: string }> {
   if (!Number.isFinite(returnedQty) || returnedQty < 0) {
     return { ok: false, error: "Returned quantity must be a finite number (0 or greater)." }
   }
-  let eventLabel = eventId
-  const res = mutateOperationsStore<{ ok: true; discrepancy: number } | { ok: false; error: string }>((draft) => {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    const initialOrder = readOperationsStore().orderRequests.find((o) => o.eventId === eventId)
+    const initialBatch = (initialOrder?.dispatchBatches ?? []).find((b) => b.id === batchId && !b.deletedAt)
+    const initialItem = initialBatch?.items.find((i) => i.manifestLineId === manifestLineId)
+    const expectedReturnCounted = Boolean(initialItem?.returnCounted)
+    const expectedReturnActualQty = initialItem?.returnActualQty
+    const operationId = `trip-return:${batchId}:${manifestLineId}:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const txTime = new Date().toISOString()
+
+    const res = await mutateOperationsStoreCoordinated<{ ok: true; discrepancy: number } | { ok: false; error: string }>((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
+    if (actor.role === "Ground Crew" && !matchesAccountRef(
+      { accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor,
+    )) {
+      return { ok: false as const, error: "Only the assigned event lead can save these counts." }
+    }
     eventLabel = `${order.eventTitle} (${order.eventId})`
     if (order.warehouseClosed) {
       return {
@@ -1549,27 +1774,69 @@ export function updateTripItemReturnedQuantity(
       }
     }
 
-    return { ok: true as const, discrepancy: Math.max(0, plannedRet - nextQty) }
+      return { ok: true as const, discrepancy: Math.max(0, plannedRet - nextQty) }
+    }, {
+      operationId,
+      targetKey: `trip-return:${eventId}:${batchId}:${manifestLineId}`,
+      policy: operationPolicy("dispatch:manage", "checkpoint", "update trip item returned quantity", actor),
+      precondition: (draft) => {
+        const ord = draft.orderRequests.find((o) => o.eventId === eventId)
+        const b = (ord?.dispatchBatches ?? []).find((x) => x.id === batchId && !x.deletedAt)
+        const it = b?.items.find((i) => i.manifestLineId === manifestLineId)
+        if (!b || !it) {
+          return { ok: false, error: "This record has already been deleted.", superseded: true }
+        }
+        if (
+          initialItem &&
+          (Boolean(it.returnCounted) !== expectedReturnCounted ||
+            it.returnActualQty !== expectedReturnActualQty)
+        ) {
+          return {
+            ok: false,
+            error: "This record has changed. Review it before trying again.",
+            superseded: true,
+          }
+        }
+        return { ok: true }
+      },
+      onPersistedAudit: () => ({
+        operationId,
+        actor,
+        fallbackRole: "Ground Crew",
+        action: "Return count submitted",
+        target: { type: "dispatch", id: batchId, label: `${batchId} (${eventLabel})` },
+        description: `Recorded return count (${returnedQty}) for item in ${batchId}.`,
+        createdAt: txTime,
+      }),
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) {
+      const auditRes = await recordOperationsAuditWithRecovery(
+        {
+          operationId,
+          actor,
+          fallbackRole: "Ground Crew",
+          action: "Return count submitted",
+          target: { type: "dispatch", id: batchId, label: `${batchId} (${eventLabel})` },
+          description: `Recorded return count (${returnedQty}) for item in ${batchId}.`,
+          createdAt: txTime,
+        },
+        ctx,
+      )
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true } | { ok: false; error: string } as { ok: true; discrepancy: number } | { ok: false; error: string }
   })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor: { role: "Ground Crew" },
-      fallbackRole: "Ground Crew",
-      action: "Return count submitted",
-      target: { type: "dispatch", id: batchId, label: `${batchId} (${eventLabel})` },
-      description: `Recorded return count (${returnedQty}) for item in ${batchId}.`,
-    })
-  }
-  return res as { ok: true } | { ok: false; error: string } as { ok: true; discrepancy: number } | { ok: false; error: string }
 }
 
-export function reconcileLegacyReturnTotal(
+export async function reconcileLegacyReturnTotal(
   actor: OpsActor,
   eventId: string,
   assetId: string,
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
+  const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1643,17 +1910,17 @@ export function reconcileLegacyReturnTotal(
     stockLine.legacyEventReturnedQty = undefined
     tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const }
-  })
+  }, { policy: operationPolicy("dispatch:manage", "management", "reconcile legacy return total", actor) })
   void eventLabel
   return res as { ok: true } | { ok: false; error: string } as { ok: true; hasShortfall: boolean } | { ok: false; error: string }
 }
 
-export function reconcileLegacyReturnManually(
+export async function reconcileLegacyReturnManually(
   actor: OpsActor,
   eventId: string,
   assetId: string,
   payload: { verifiedQty: number; reason: string },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -1667,7 +1934,7 @@ export function reconcileLegacyReturnManually(
     return { ok: false, error: "Enter a documented reason for manual return count reconciliation." }
   }
   let eventLabel = eventId
-  const res = mutateOperationsStore((draft) => {
+  const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1721,12 +1988,12 @@ export function reconcileLegacyReturnManually(
     stockLine.legacyEventReturnedQty = undefined
     tryAutoCompleteWarehouseDispatch(draft, order, actor)
     return { ok: true as const }
-  })
+  }, { policy: operationPolicy("dispatch:manage", "warehouse", "reconcile legacy return manually", actor) })
   void eventLabel
   return res as { ok: true } | { ok: false; error: string } as { ok: true; hasShortfall: boolean } | { ok: false; error: string }
 }
 
-export function advanceDispatchBatchStage(
+export async function advanceDispatchBatchStage(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -1735,11 +2002,15 @@ export function advanceDispatchBatchStage(
     evidence?: CheckpointEvidence & { photoUrl?: string; notes?: string }
     counts?: Record<string, number>
   },
-): { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string } {
-  let eventLabel = payload.eventId
-  let batchLabel = payload.batchId
-  let prevStage = ""
-  const res = mutateOperationsStore((draft) => {
+): Promise<{ ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = payload.eventId
+    let batchLabel = payload.batchId
+    let prevStage = ""
+    let newlyAdvanced = false
+    const operationId = `dispatch-stage:${payload.batchId}:${payload.nextStage}`
+    const txTime = new Date().toISOString()
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -1988,33 +2259,59 @@ export function advanceDispatchBatchStage(
       batch.departedAt = batch.departedAt || now
       batch.updatedAt = now
       tryAutoCompleteWarehouseDispatch(draft, order, actor)
+      newlyAdvanced = true
       return { ok: true }
     }
 
-    void actor
-    return { ok: false as const, error: "Unsupported stage transition." }
+      void actor
+      return { ok: false as const, error: "Unsupported stage transition." }
+    }, {
+      operationId,
+      policy: operationPolicy("dispatch:manage", "checkpoint", "advance dispatch batch stage", actor),
+      onPersistedAudit: () =>
+        newlyAdvanced
+          ? {
+              operationId,
+              actor,
+              fallbackRole: actor.role === "Ground Crew" ? "Ground Crew" : "Warehouse Operations Manager",
+              action: "Dispatch batch stage updated",
+              target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+              description: `Moved dispatch batch ${batchLabel} from ${prevStage} to ${payload.nextStage}.`,
+              changes: [{ field: "stage", from: prevStage, to: payload.nextStage }],
+              createdAt: txTime,
+            }
+          : null,
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyRecorded) {
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId,
+        actor,
+        fallbackRole: actor.role === "Ground Crew" ? "Ground Crew" : "Warehouse Operations Manager",
+        action: "Dispatch batch stage updated",
+        target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+        description: `Moved dispatch batch ${batchLabel} from ${prevStage} to ${payload.nextStage}.`,
+        changes: [{ field: "stage", from: prevStage, to: payload.nextStage }],
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
   })
-  if (res.ok && !res.alreadyRecorded) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: actor.role === "Ground Crew" ? "Ground Crew" : "Warehouse Operations Manager",
-      action: "Dispatch batch stage updated",
-      target: { type: "dispatch", id: payload.batchId, label: batchLabel },
-      description: `Moved dispatch batch ${batchLabel} from ${prevStage} to ${payload.nextStage}.`,
-      changes: [{ field: "stage", from: prevStage, to: payload.nextStage }],
-      operationId: `dispatch-stage:${payload.batchId}:${payload.nextStage}`,
-    })
-  }
-  return res as { ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }
 }
 
-export function cancelDispatchBatch(
+export async function cancelDispatchBatch(
   actor: OpsActor,
   payload: { eventId: string; batchId: string; reason?: string; deleteFromDispatch?: boolean },
-): { ok: true } | { ok: false; error: string } {
-  let prevStage = ""
-  let batchLabel = payload.batchId
-  const res = mutateOperationsStore((draft) => {
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let prevStage = ""
+    let batchLabel = payload.batchId
+    let newlyCancelled = false
+    const operationId = `dispatch-${payload.deleteFromDispatch ? "delete" : "cancel"}:${payload.batchId}`
+    const txTime = new Date().toISOString()
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     const batch = (order.dispatchBatches ?? []).find((b) => b.id === payload.batchId)
@@ -2080,23 +2377,47 @@ export function cancelDispatchBatch(
     batch.cancelReason = payload.reason?.trim() || `Cancelled by ${actor.name}`
     if (payload.deleteFromDispatch) batch.deletedAt = batch.cancelledAt
     batch.updatedAt = batch.cancelledAt
-    tryAutoCompleteWarehouseDispatch(draft, order, actor)
-    return { ok: true as const }
+      tryAutoCompleteWarehouseDispatch(draft, order, actor)
+      newlyCancelled = true
+      return { ok: true as const }
+    }, {
+      operationId,
+      policy: operationPolicy("dispatch:manage", "management", "cancel dispatch batch", actor),
+      onPersistedAudit: () =>
+        newlyCancelled
+          ? {
+              operationId,
+              actor,
+              fallbackRole: "Warehouse Operations Manager",
+              action: payload.deleteFromDispatch ? "Dispatch batch deleted" : "Dispatch batch stage updated",
+              target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+              description: payload.deleteFromDispatch
+                ? `Deleted dispatch batch ${batchLabel} (previous stage: ${prevStage}).`
+                : `Cancelled dispatch batch ${batchLabel} (previous stage: ${prevStage}).`,
+              changes: [{ field: "stage", from: prevStage, to: payload.deleteFromDispatch ? "Deleted" : "Cancelled" }],
+              createdAt: txTime,
+            }
+          : null,
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) {
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId,
+        actor,
+        fallbackRole: "Warehouse Operations Manager",
+        action: payload.deleteFromDispatch ? "Dispatch batch deleted" : "Dispatch batch stage updated",
+        target: { type: "dispatch", id: payload.batchId, label: batchLabel },
+        description: payload.deleteFromDispatch
+          ? `Deleted dispatch batch ${batchLabel} (previous stage: ${prevStage}).`
+          : `Cancelled dispatch batch ${batchLabel} (previous stage: ${prevStage}).`,
+        changes: [{ field: "stage", from: prevStage, to: payload.deleteFromDispatch ? "Deleted" : "Cancelled" }],
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true } | { ok: false; error: string }
   })
-  if (res.ok) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: "Warehouse Operations Manager",
-      action: payload.deleteFromDispatch ? "Dispatch batch deleted" : "Dispatch batch stage updated",
-      target: { type: "dispatch", id: payload.batchId, label: batchLabel },
-      description: payload.deleteFromDispatch
-        ? `Deleted dispatch batch ${batchLabel} (previous stage: ${prevStage}).`
-        : `Cancelled dispatch batch ${batchLabel} (previous stage: ${prevStage}).`,
-      changes: [{ field: "stage", from: prevStage, to: payload.deleteFromDispatch ? "Deleted" : "Cancelled" }],
-      operationId: `dispatch-${payload.deleteFromDispatch ? "delete" : "cancel"}:${payload.batchId}`,
-    })
-  }
-  return res as { ok: true } | { ok: false; error: string }
 }
 
 export type PostEventPullOutReadiness = {
@@ -2165,14 +2486,18 @@ export function getPostEventPullOutReadiness(
  * Scoped strictly to the designated Onsite Event Lead for that event, and allowed only after
  * venue arrival is recorded and the scheduled event end time has passed.
  */
-export function confirmPostEventPullOut(
+export async function confirmPostEventPullOut(
   actor: OpsActor,
   eventId: string,
   payload: CheckpointEvidence & { notes: string; photoUrl?: string; batchId?: string },
-): { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string } {
-  let eventLabel = eventId
-  let onBehalfOfGroundCrew = false
-  const res = mutateOperationsStore((draft) => {
+): Promise<{ ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string }> {
+  return withOperationsAndAuthLocks(async (ctx) => {
+    let eventLabel = eventId
+    let onBehalfOfGroundCrew = false
+    let newlyConfirmed = false
+    const operationId = payload.batchId ? `post-event-pullout:${eventId}:${payload.batchId}` : `post-event-pullout:${eventId}`
+    const txTime = new Date().toISOString()
+    const res = await mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false as const, error: "Event Order Request not found." }
     eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -2285,19 +2610,42 @@ export function confirmPostEventPullOut(
       ...(onBehalfOfGroundCrew ? { recordedOnBehalfOf: "Ground Crew" as const } : {}),
     }
 
-    return { ok: true as const, alreadyConfirmed: false, alreadyRecorded: false }
+      newlyConfirmed = true
+      return { ok: true as const, alreadyConfirmed: false, alreadyRecorded: false }
+    }, {
+      operationId,
+      policy: operationPolicy("dispatch:manage", "checkpoint", "confirm post event pull out", actor),
+      onPersistedAudit: () =>
+        newlyConfirmed
+          ? {
+              operationId,
+              actor,
+              fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+              action: "Dispatch batch stage updated",
+              target: { type: "order", id: eventId, label: eventLabel },
+              description: payload.batchId
+                ? `Confirmed Post-Event Pull-Out for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+                : `Confirmed Post-Event Pull-Out for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+              createdAt: txTime,
+            }
+          : null,
+    }, ctx)
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyConfirmed) {
+      const auditRes = await recordOperationsAuditWithRecovery({
+        operationId,
+        actor,
+        fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
+        action: "Dispatch batch stage updated",
+        target: { type: "order", id: eventId, label: eventLabel },
+        description: payload.batchId
+          ? `Confirmed Post-Event Pull-Out for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
+          : `Confirmed Post-Event Pull-Out for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
+        createdAt: txTime,
+      }, ctx)
+      if (!auditRes.ok) {
+        return { ok: false, error: auditRes.error }
+      }
+    }
+    return res as { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string }
   })
-  if (res.ok && !res.alreadyConfirmed) {
-    recordWorkflowAudit({
-      actor,
-      fallbackRole: onBehalfOfGroundCrew ? "Warehouse Operations Manager" : "Ground Crew",
-      action: "Dispatch batch stage updated",
-      target: { type: "order", id: eventId, label: eventLabel },
-      description: payload.batchId
-        ? `Confirmed Post-Event Pull-Out for batch ${payload.batchId} (${eventLabel})${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`
-        : `Confirmed Post-Event Pull-Out for ${eventLabel}${onBehalfOfGroundCrew ? " on behalf of Ground Crew" : ""}.`,
-      operationId: payload.batchId ? `post-event-pullout:${eventId}:${payload.batchId}` : `post-event-pullout:${eventId}`,
-    })
-  }
-  return res as { ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string }
 }

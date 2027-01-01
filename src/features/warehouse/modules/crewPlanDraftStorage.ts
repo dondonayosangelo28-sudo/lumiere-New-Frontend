@@ -1,5 +1,10 @@
+import { verifiedStorageSetItem, getStorageErrorMessage } from "../../../operations/storage-errors"
+import { withStorageLock, LUMIERE_LOCK_OPS } from "../../../operations/storage-coordination"
+import { clearEventCrewShortageFlag } from "../../../operations/store-deployment"
+import { enforceOperationsAuthorization, mutateOperationsStore, operationPolicy, readAuthoritativeOperationsStore, type OpsActor } from "../../../operations/store-core"
 import { qualityInspectionEnabled } from "../../../operations/quality-inspection"
 import { DEMO_STATE_RESET_EVENT } from "../../../auth/store"
+import { linkDraftCrew } from "../../../operations/identity-helpers"
 import {
   computeProductionDeadlineDateKey,
   type CrewAccountRef,
@@ -13,6 +18,7 @@ import {
   getCrewBookingsForRange,
   getManilaTodayKey,
   getOnsiteGuestRange,
+  getOnsiteBookings,
   getValidApprovedLeaves,
   shiftManilaDateKey,
   type ApprovedLeaveSummary,
@@ -31,6 +37,7 @@ export type CrewPlanJobDraft = {
 }
 
 export type CrewPlanDraftRecord = {
+  crewIdsByAddress?: Record<string, number>
   eventId: string
   step: CrewPlanStepKey
   maxReachedStep: CrewPlanStepKey
@@ -48,31 +55,30 @@ export type CrewPlanDraftRecord = {
 
 const CREW_PLAN_DRAFTS_KEY = "lumiere.operations.crewPlanDrafts.v1"
 
+
+type DraftResult = { ok: true } | { ok: false; error: string }
+const draftUnavailable = "Unable to read crew drafts. Reopen the event and try again."
+const draftChanged = "The crew draft has changed. Reopen the event to review it."
+
 function readAllDrafts(): Record<string, CrewPlanDraftRecord> {
-  if (typeof window === "undefined") return {}
-  try {
-    const raw = window.localStorage.getItem(CREW_PLAN_DRAFTS_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {}
-    }
-    return parsed as Record<string, CrewPlanDraftRecord>
-  } catch {
-    return {}
+  const raw = window.localStorage.getItem(CREW_PLAN_DRAFTS_KEY)
+  if (raw === null) return {}
+  const parsed = JSON.parse(raw)
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      Object.entries(parsed).some(([id, value]) => !value || typeof value !== "object" ||
+        !("eventId" in value) || value.eventId !== id)) {
+    throw new Error(draftUnavailable)
   }
+  return parsed
 }
 
 function writeAllDrafts(drafts: Record<string, CrewPlanDraftRecord>): void {
-  if (typeof window === "undefined") return
-  try {
-    if (Object.keys(drafts).length === 0) {
-      window.localStorage.removeItem(CREW_PLAN_DRAFTS_KEY)
-    } else {
-      window.localStorage.setItem(CREW_PLAN_DRAFTS_KEY, JSON.stringify(drafts))
-    }
-  } catch {
-    // ignore storage quota errors
+  const storage = window.localStorage
+  if (Object.keys(drafts).length) {
+    verifiedStorageSetItem(storage, CREW_PLAN_DRAFTS_KEY, JSON.stringify(drafts))
+  } else {
+    storage.removeItem(CREW_PLAN_DRAFTS_KEY)
+    if (storage.getItem(CREW_PLAN_DRAFTS_KEY) !== null) throw new Error("Draft removal failed")
   }
 }
 
@@ -86,30 +92,218 @@ if (typeof window !== "undefined") {
   })
 }
 
-export function getCrewPlanDraft(eventId: string): CrewPlanDraftRecord | null {
+// Undefined indicates a failed read. Only null means the event has no draft.
+export function getCrewPlanDraft(eventId: string): CrewPlanDraftRecord | null | undefined {
   if (!eventId) return null
-  const all = readAllDrafts()
-  const entry = all[eventId]
-  return entry && entry.eventId === eventId ? entry : null
+  try {
+    const entry = readAllDrafts()[eventId]
+    return entry ? linkDraftCrew(entry) : null
+  } catch {
+    return undefined
+  }
 }
 
-export function saveCrewPlanDraft(draft: CrewPlanDraftRecord): void {
-  if (!draft.eventId) return
-  const all = readAllDrafts()
-  all[draft.eventId] = draft
-  writeAllDrafts(all)
+function changeDraft(eventId: string, next: CrewPlanDraftRecord | null, expected?: number | null): DraftResult {
+  try {
+    const all = readAllDrafts()
+    if (expected !== undefined && (all[eventId]?.updatedAt ?? null) !== expected) {
+      return { ok: false, error: draftChanged }
+    }
+    if (next) all[eventId] = linkDraftCrew(next, true)
+    else if (all[eventId]) delete all[eventId]
+    else return { ok: true }
+    writeAllDrafts(all)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err, "Could not save crew draft changes. Please try again.") }
+  }
 }
 
-export function clearCrewPlanDraft(eventId: string): void {
-  if (!eventId) return
-  const all = readAllDrafts()
-  if (!(eventId in all)) return
-  delete all[eventId]
-  writeAllDrafts(all)
+export function saveCrewPlanDraft(draft: CrewPlanDraftRecord, expected?: number | null) {
+  return changeDraft(draft.eventId, draft, expected)
+}
+
+export function clearCrewPlanDraft(eventId: string, expected?: number | null) {
+  return changeDraft(eventId, null, expected)
 }
 
 export function clearAllCrewPlanDrafts(): void {
   writeAllDrafts({})
+}
+
+const PENDING_CREW_DISPOSAL_KEY = "lumiere.operations.pendingCrewDisposal.v1"
+
+type PendingCrewDisposalEntry = {
+  eventId: string
+  expectedDraftUpdatedAt: number | null
+  flaggedAt: string
+  createdAt: string
+}
+
+function readPendingCrewDisposalsWithStatus(): {
+  status: "valid" | "missing" | "corrupted" | "inaccessible"
+  entries: PendingCrewDisposalEntry[]
+} {
+  if (typeof window === "undefined") return { status: "missing", entries: [] }
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(PENDING_CREW_DISPOSAL_KEY)
+    if (raw === null) return { status: "missing", entries: [] }
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return { status: "corrupted", entries: [] }
+    const valid = parsed.filter(
+      (e): e is PendingCrewDisposalEntry =>
+        Boolean(e && typeof e === "object" && typeof e.eventId === "string" && typeof e.flaggedAt === "string"),
+    )
+    if (valid.length !== parsed.length) return { status: "corrupted", entries: valid }
+    return { status: "valid", entries: valid }
+  } catch {
+    return { status: raw !== null ? "corrupted" : "inaccessible", entries: [] }
+  }
+}
+
+function savePendingCrewDisposal(entry: PendingCrewDisposalEntry): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const read = readPendingCrewDisposalsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    const next = [...read.entries.filter((e) => e.eventId !== entry.eventId), entry]
+    verifiedStorageSetItem(window.localStorage, PENDING_CREW_DISPOSAL_KEY, JSON.stringify(next))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clearPendingCrewDisposal(eventId: string): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const read = readPendingCrewDisposalsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    const remaining = read.entries.filter((e) => e.eventId !== eventId)
+    if (remaining.length === 0) {
+      window.localStorage.removeItem(PENDING_CREW_DISPOSAL_KEY)
+      return window.localStorage.getItem(PENDING_CREW_DISPOSAL_KEY) === null
+    }
+    verifiedStorageSetItem(window.localStorage, PENDING_CREW_DISPOSAL_KEY, JSON.stringify(remaining))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function reconcilePendingCrewDisposalsCoordinated(): Promise<boolean> {
+  return withStorageLock(LUMIERE_LOCK_OPS, async () => {
+    const read = readPendingCrewDisposalsWithStatus()
+    if (read.status === "corrupted" || read.status === "inaccessible") return false
+    if (read.entries.length === 0) return true
+    const current = readAuthoritativeOperationsStore()
+    if (!current.ok) return false
+    let allOk = true
+    for (const entry of read.entries) {
+      const draft = getCrewPlanDraft(entry.eventId)
+      if (draft === undefined) {
+        allOk = false
+        continue
+      }
+      if (draft === null) {
+        if (!clearPendingCrewDisposal(entry.eventId)) allOk = false
+        continue
+      }
+      const order = current.state.orderRequests.find((o) => o.eventId === entry.eventId)
+      if (!order || order.crewShortageFlaggedAt) {
+        if (!clearPendingCrewDisposal(entry.eventId)) allOk = false
+        continue
+      }
+      if (draft.updatedAt === entry.expectedDraftUpdatedAt) {
+        try {
+          mutateOperationsStore(
+            (state) => {
+              const latest = state.orderRequests.find((o) => o.eventId === entry.eventId)
+              if (latest && !latest.crewShortageFlaggedAt) {
+                latest.crewShortageFlaggedAt = entry.flaggedAt
+              }
+              return { ok: true }
+            },
+            {
+              policy: {
+                action: "system:internal",
+                allowedRoles: [],
+                unauthorizedMessage: "",
+              },
+              rollbackOnStorageFailure: true,
+            },
+          )
+          if (!clearPendingCrewDisposal(entry.eventId)) allOk = false
+        } catch {
+          allOk = false
+        }
+      } else {
+        if (!clearPendingCrewDisposal(entry.eventId)) allOk = false
+      }
+    }
+    return allOk
+  })
+}
+
+// Serialize both steps with operations writes. A failed discard must never queue
+// a standalone flag removal that might run after the user resumes editing.
+export async function discardCrewPlanDraft(
+  actor: OpsActor, eventId: string, expected: number | null, flaggedAt?: string,
+): Promise<DraftResult> {
+  try {
+    return await withStorageLock(LUMIERE_LOCK_OPS, async context => {
+      const policy = operationPolicy("deployment:manage", "management", "discard crew drafts", actor)
+      const auth = enforceOperationsAuthorization(policy, "submit")
+      if (!auth.ok) return auth
+      const draft = getCrewPlanDraft(eventId)
+      if (draft === undefined) return { ok: false, error: draftUnavailable } as const
+      if ((draft?.updatedAt ?? null) !== expected) return { ok: false, error: draftChanged } as const
+      const current = readAuthoritativeOperationsStore()
+      if (!current.ok) return current
+      const order = current.state.orderRequests.find(o => o.eventId === eventId)
+      if (!order || order.crewShortageFlaggedAt !== flaggedAt) return { ok: false, error: draftChanged } as const
+      if (flaggedAt) {
+        savePendingCrewDisposal({
+          eventId,
+          expectedDraftUpdatedAt: expected,
+          flaggedAt,
+          createdAt: new Date().toISOString(),
+        })
+        const cleared = await clearEventCrewShortageFlag(actor, eventId, {
+          expectedFlaggedAt: flaggedAt, discardContext: context,
+        })
+        if (!cleared.ok) {
+          clearPendingCrewDisposal(eventId)
+          return cleared
+        }
+      }
+      const removed = clearCrewPlanDraft(eventId, expected)
+      if (removed.ok) {
+        if (flaggedAt) clearPendingCrewDisposal(eventId)
+        return removed
+      }
+      if (!removed.ok && flaggedAt) {
+        // Restore the original timestamp only if the draft still exists and no newer flag was set.
+        const remaining = getCrewPlanDraft(eventId)
+        if (remaining !== null) {
+          try {
+            mutateOperationsStore(state => {
+              const latest = state.orderRequests.find(o => o.eventId === eventId)
+              if (latest && !latest.crewShortageFlaggedAt) latest.crewShortageFlaggedAt = flaggedAt
+              return { ok: true }
+            }, { policy, rollbackOnStorageFailure: true })
+            clearPendingCrewDisposal(eventId)
+          } catch {
+            // Retain PENDING_CREW_DISPOSAL_KEY so startup recovery restores flaggedAt!
+          }
+        }
+      }
+      return removed
+    })
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err, "Unable to discard the crew plan. Please try again.") }
+  }
 }
 
 export type RevalidatedCrewPlanDraft = {
@@ -222,57 +416,35 @@ export function revalidateRestoredCrewPlanDraft(params: {
   const checkEnd =
     eventJobs.length > 0 ? nextDeadline || eventDateKey : eventDateKey
 
-  const bookingsMap = getCrewBookingsForRange(
-    state,
-    checkStart,
-    checkEnd,
-    order.eventId,
+  const productionBookings = getCrewBookingsForRange(
+    state, checkStart, checkEnd, order.eventId, approvedLeaves,
   )
+  const onsiteBookings = getOnsiteBookings(state, order, approvedLeaves, eventDateKey)
 
-  const leaveOverlapByEmail = new Map<string, string>()
-  for (const leave of approvedLeaves) {
-    const key = leave.crewEmail.trim().toLowerCase()
-    if (!key) continue
-    if (leave.startDate <= checkEnd && leave.endDate >= checkStart) {
-      leaveOverlapByEmail.set(key, `${leave.startDate}–${leave.endDate}`)
+  const productionEmails = new Set<string>()
+  for (const job of Object.values(nextJobDrafts)) {
+    for (const email of [...job.participants, job.leadEmail]) {
+      if (email?.trim()) productionEmails.add(email.trim().toLowerCase())
     }
   }
+  const onsiteEmails = new Set([...(draft.onsiteDraftEmails ?? []), draft.onsiteLeadDraft]
+    .map(email => email?.trim().toLowerCase()).filter(Boolean))
 
-  const assignedEmails = new Set<string>()
-  for (const jobDraft of Object.values(nextJobDrafts)) {
-    for (const email of jobDraft.participants) {
-      if (email.trim()) assignedEmails.add(email.trim().toLowerCase())
-    }
-    if (jobDraft.leadEmail?.trim()) {
-      assignedEmails.add(jobDraft.leadEmail.trim().toLowerCase())
-    }
-  }
-  for (const email of draft.onsiteDraftEmails ?? []) {
-    if (email.trim()) assignedEmails.add(email.trim().toLowerCase())
-  }
-  if (draft.onsiteLeadDraft?.trim()) {
-    assignedEmails.add(draft.onsiteLeadDraft.trim().toLowerCase())
-  }
-
-  for (const email of assignedEmails) {
+  for (const email of new Set([...productionEmails, ...onsiteEmails])) {
     const account = activeCrewByEmail.get(email)
     if (!account) {
-      reviewIssues.push(
-        `${email} is no longer an active Ground Crew account.`,
-      )
+      reviewIssues.push(email + " is no longer an active Ground Crew account.")
       continue
     }
-    const leaveRange = leaveOverlapByEmail.get(email)
-    if (leaveRange) {
-      reviewIssues.push(
-        `${account.name} has approved leave (${leaveRange}) overlapping this schedule.`,
-      )
-    }
-    const bookings = bookingsMap.get(email) ?? []
-    if (bookings.length > 0) {
-      reviewIssues.push(
-        `${account.name} is booked on ${bookings[0].eventTitle} during this schedule.`,
-      )
+    const bookings = [
+      ...(productionEmails.has(email) ? productionBookings.get(email) ?? [] : []),
+      ...(onsiteEmails.has(email) ? onsiteBookings.get(email) ?? [] : []),
+    ]
+    const conflict = bookings[0]
+    if (conflict) {
+      reviewIssues.push(conflict.roleLabel === "Approved Leave"
+        ? `${account.name} has approved leave (${conflict.startDate}–${conflict.endDate}) overlapping this schedule.`
+        : account.name + " is booked on " + conflict.eventTitle + " during this schedule.")
     }
   }
 

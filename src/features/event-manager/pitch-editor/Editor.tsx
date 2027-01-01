@@ -31,7 +31,7 @@ import {
   getPendingApprovalHandoff,
   previewAudit,
   previewStudio,
-  retryApprovalHandoff,
+  resumePendingPublication,
   type PendingApprovalHandoff,
 } from "../preview-data"
 import {
@@ -427,24 +427,24 @@ export default function Editor({
     }
   }
 
-  const retryHandoff = async () => {
-    if (!saved || busy) return
-    setBusy("approve")
-    try {
-      const p = await retryApprovalHandoff(user, saved.id)
-      setPendingHandoff(null)
-      accept(p, "Client approval recorded and published to Warehouse.")
-      setNote("")
-      setAck(false)
-    } catch (err) {
-      if (err instanceof ApprovalHandoffError) {
-        setPendingHandoff(err.handoff)
-      }
-      fail(err)
-    } finally {
-      setBusy("")
+  // Resume only a previously saved approval when its editor reopens.
+  useEffect(() => {
+    if (project?.status !== "approved" || !project.id) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      resumePendingPublication(user, project.id, project.revision)
+        .then((published) => {
+          if (active && published) setPendingHandoff(null)
+        })
+        .catch((error) => {
+          if (active) fail(error)
+        })
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
     }
-  }
+  }, [project?.id, project?.revision, project?.status, user.accountId])
 
   const reload = async () => {
     if (!saved) return
@@ -563,19 +563,6 @@ export default function Editor({
         </ol>
       </div>
 
-      {pendingHandoff && (
-        <div className="-mt-2 mb-4 flex justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            icon={RefreshCw}
-            onClick={retryHandoff}
-            disabled={busy === "approve"}
-          >
-            Retry Approval Handoff
-          </Button>
-        </div>
-      )}
       {conflict && (
         <div className="-mt-2 mb-4 flex justify-end">
           <Button

@@ -1,0 +1,746 @@
+.crew-ui .gc-dispatch {
+  /* The standalone design uses the system face when Inter isn't installed. */
+  --dispatch-sans: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+  --dispatch-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bg-outer: #000000;
+  --bg-app: #0B0B0B;
+  --bg-panel: #141414;
+  --bg-elevated: #222222;
+  --bg-nav: rgba(11, 11, 11, 0.84);
+  --border-default: #262626;
+  --border-subtle: #1A1A1A;
+  --border-card: #1B1B1B;
+  --border-hover: #2F2F2F;
+  --text-primary: #F5F5F5;
+  --text-secondary: #A1A1A1;
+  --accent-blue: #6EA8FE;
+  --status-done: #5FC58B;
+  --status-done-bg: rgba(95, 197, 139, 0.14);
+  --status-done-border: rgba(95, 197, 139, 0.3);
+  --status-warn: #E0B252;
+  --radius-card: 16px;
+  --radius-sm: 10px;
+  --radius-sheet: 24px;
+  --radius-pill: 999px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 140ms;
+  --t-sheet: 260ms;
+
+  font: 16px/normal var(--dispatch-sans);
+  letter-spacing: normal;
+  -webkit-font-smoothing: antialiased;
+  color: var(--text-primary);
+  max-width: 393px;
+  margin-inline: auto;
+  width: 100%;
+}
+
+.crew-ui .gc-dispatch button {
+  line-height: normal;
+  letter-spacing: normal;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.crew-ui .gc-dispatch .app-screen {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .ios-navbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 6px 12px 6px 6px;
+  background: var(--bg-nav);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+
+.crew-ui .gc-dispatch .ios-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.crew-ui .gc-dispatch .ios-back-btn:active {
+  opacity: 0.55;
+}
+
+.crew-ui .gc-dispatch .nav-order-id {
+  font-family: var(--dispatch-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.crew-ui .gc-dispatch .app-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 8px 16px 24px;
+}
+
+.crew-ui .gc-dispatch .event-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crew-ui .gc-dispatch .event-meta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crew-ui .gc-dispatch .event-eyebrow {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-dispatch .status-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: #1C1C1E;
+  border: 1px solid var(--border-default);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #F5F5F5;
+}
+
+.crew-ui .gc-dispatch .event-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .event-info-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.crew-ui .gc-dispatch .event-info-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .event-info-row svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-dispatch .stepper-card {
+  background: #121212;
+  border: 1px solid var(--border-card);
+  border-radius: 14px;
+  padding: 14px 10px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  position: relative;
+}
+
+.crew-ui .gc-dispatch .stepper-line {
+  position: absolute;
+  top: 26px;
+  left: 20%;
+  right: 20%;
+  height: 1px;
+  background: var(--border-default);
+  z-index: 0;
+}
+
+.crew-ui .gc-dispatch .step-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+
+.crew-ui .gc-dispatch .step-circle {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: #181818;
+  border: 1px solid var(--border-hover);
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-dispatch .step-item.is-done .step-circle {
+  background: #F5F5F5;
+  border-color: #F5F5F5;
+  color: #111111;
+}
+
+.crew-ui .gc-dispatch .step-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+.crew-ui .gc-dispatch .step-item.is-done .step-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.crew-ui .gc-dispatch .workflow-card {
+  background-color: #0E0E0E;
+  background-image: radial-gradient(
+    ellipse 340px 240px at 0% 0%,
+    #202020 0%,
+    #191919 30%,
+    #121212 65%,
+    #0E0E0E 100%
+  );
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.crew-ui .gc-dispatch .workflow-head {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-dispatch .workflow-head-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.crew-ui .gc-dispatch .workflow-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.crew-ui .gc-dispatch .workflow-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .workflow-tally {
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .workflow-tally strong {
+  display: block;
+  font-size: 13px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.crew-ui .gc-dispatch .workflow-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-dispatch .truck-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.crew-ui .gc-dispatch .truck-row {
+  font-size: 13.3333px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-dispatch .truck-row + .truck-row {
+  border-top: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-dispatch .truck-row:active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.crew-ui .gc-dispatch .truck-row:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: -2px;
+}
+
+.crew-ui .gc-dispatch .truck-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crew-ui .gc-dispatch .truck-icon-box {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  background: #1B1B1B;
+  border: 1px solid var(--border-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .truck-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.crew-ui .gc-dispatch .truck-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.crew-ui .gc-dispatch .truck-id {
+  font-family: var(--dispatch-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .truck-num {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: #1E1E1E;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.crew-ui .gc-dispatch .truck-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .truck-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .dispatched-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--status-done-bg);
+  border: 1px solid var(--status-done-border);
+  color: var(--status-done);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-dispatch .pending-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-dispatch .loading-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(224, 178, 82, 0.14);
+  border: 1px solid rgba(224, 178, 82, 0.3);
+  color: var(--status-warn);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-dispatch .truck-chevron {
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+.crew-ui .gc-dispatch .saved-card {
+  background: #141414;
+  border: 1px solid var(--border-card);
+  border-radius: 14px;
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.crew-ui .gc-dispatch .saved-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .saved-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.crew-ui .gc-dispatch .saved-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .saved-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .sheet-panel {
+  width: 100%;
+  max-width: 393px;
+  max-height: 82dvh;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-bottom: 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  padding: 10px 16px max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+
+}
+
+.crew-ui .gc-dispatch .sheet-grabber {
+  width: 36px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: #3A3A3C;
+  margin: 0 auto;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .sheet-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.crew-ui .gc-dispatch .sheet-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.crew-ui .gc-dispatch .sheet-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crew-ui .gc-dispatch .sheet-title {
+  margin: 0;
+  font-family: var(--dispatch-mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .sheet-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .sheet-done-btn {
+  border: 0;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-dispatch .asset-group {
+  background: #1B1B1B;
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.crew-ui .gc-dispatch .asset-row {
+  font-size: 13.3333px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 14px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-dispatch .asset-row:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.crew-ui .gc-dispatch .asset-row:disabled {
+  cursor: default;
+}
+
+.crew-ui .gc-dispatch .asset-row + .asset-row {
+  border-top: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-dispatch .asset-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crew-ui .gc-dispatch .asset-check {
+  color: var(--status-done);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.crew-ui .gc-dispatch .asset-check-empty {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.8px solid #52525B;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-block;
+}
+
+.crew-ui .gc-dispatch .asset-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.crew-ui .gc-dispatch .asset-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-dispatch .asset-note {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--status-warn);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-dispatch .asset-status {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--status-done);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.crew-ui .gc-dispatch .asset-status.is-unmarked {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.crew-ui .gc-dispatch .sheet-action-btn {
+  width: 100%;
+  height: 46px;
+  border: 0;
+  border-radius: 12px;
+  background: #EDEDED;
+  color: #111111;
+  font-family: var(--dispatch-sans);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity var(--t-fast) var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.crew-ui .gc-dispatch .sheet-action-btn:active:not(:disabled) {
+  transform: scale(0.985);
+  opacity: 0.9;
+}
+
+.crew-ui .gc-dispatch .sheet-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-dispatch .sheet-demo-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.crew-ui .gc-dispatch .step-item {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  opacity: 1;
+}
+
+.crew-ui .gc-dispatch dialog {
+  margin: auto auto 0;
+  padding: 0;
+  width: min(393px, 100%);
+  max-width: 100%;
+  max-height: 100dvh;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  overflow: visible;
+}
+.crew-ui .gc-dispatch dialog::backdrop { background: rgba(0, 0, 0, 0.74); }
+.crew-ui .gc-dispatch .sheet-panel > * { flex-shrink: 0; }
+.crew-ui .gc-dispatch .asset-row:disabled { opacity: 1; }
+.crew-ui .gc-dispatch .sheet-action-btn { padding: 0; }
+.crew-ui .gc-dispatch .arrival-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 48px;
+  border-radius: 14px;
+}
+.crew-ui .gc-dispatch .step-item:enabled { cursor: pointer; }
+.crew-ui .gc-dispatch .sheet-demo-note[role="alert"] { color: var(--status-warn); }
+@media (prefers-reduced-motion: no-preference) {
+  .crew-ui .gc-dispatch dialog[open] .sheet-panel {
+    animation: dispatch-sheet-in var(--t-sheet) var(--ease-out);
+  }
+}
+@keyframes dispatch-sheet-in { from { transform: translateY(100%); } }
+
+/* Align the phone viewport with the shell's existing 14px/16px gutters. */
+@media (max-width: 1023px) {
+  .crew-content:has(.gc-dispatch) {
+    margin-inline: -14px -16px;
+    width: auto;
+    padding-inline: 0;
+  }
+}
+
+html:not(.dark) .crew-ui .gc-dispatch {
+  --bg-app: var(--bg);
+  --bg-panel: var(--card);
+  --bg-elevated: var(--elev);
+  --bg-nav: color-mix(in srgb, var(--bg) 84%, transparent);
+  --border-default: var(--line);
+  --border-card: var(--line);
+  --border-hover: var(--border);
+  --text-primary: var(--foreground);
+  --text-secondary: var(--muted-foreground);
+  --status-done: #14733e;
+  --status-warn: #87530a;
+}
+html:not(.dark) .crew-ui .gc-dispatch :is(.stepper-card,.workflow-card) { background: var(--card); }
+html:not(.dark) .crew-ui .gc-dispatch :is(.status-chip,.truck-icon-box,.truck-num,.asset-group,.step-item:not(.is-done) .step-circle) { background: var(--elev); }
+html:not(.dark) .crew-ui .gc-dispatch :is(.status-dot,.sheet-action-btn) { background: var(--foreground); color: var(--bg); }

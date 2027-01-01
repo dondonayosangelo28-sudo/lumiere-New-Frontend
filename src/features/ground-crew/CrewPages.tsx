@@ -17,6 +17,7 @@ import type { HomeAsset } from "./home-production"
 import VenueDetails from "./VenueDetails"
 import {
   TodaySection,
+  type PersonalAttendanceItem,
   type PersonalStatus,
   type TodayGroup,
   type TodayRow,
@@ -264,6 +265,7 @@ export function HomeView({
   groups,
   attendanceRows,
   personalStatuses,
+  personalAttendanceItems,
   updates,
   unreadCount,
   notificationsOn,
@@ -277,6 +279,7 @@ export function HomeView({
   groups: TodayGroup[]
   attendanceRows: TodayRow[]
   personalStatuses: PersonalStatus[]
+  personalAttendanceItems?: PersonalAttendanceItem[]
   updates: UpdateItem[]
   unreadCount: number
   notificationsOn: boolean
@@ -382,6 +385,7 @@ export function HomeView({
               <TodaySection
                 groups={groups}
                 personalStatuses={personalStatuses}
+                personalAttendanceItems={personalAttendanceItems}
                 attendanceRows={attendanceRows}
                 hasScheduledAssignments={updates.length > 0}
               />
@@ -419,6 +423,7 @@ export function HomeView({
         <TodaySection
           groups={groups}
           personalStatuses={personalStatuses}
+          personalAttendanceItems={personalAttendanceItems}
           attendanceRows={attendanceRows}
           hasScheduledAssignments={updates.length > 0}
         />
@@ -571,7 +576,6 @@ export function EventsView({
       <div className="lg:hidden">
         <PageTitle
           hideTitle
-          eyebrow="YOUR ASSIGNMENTS"
           title="Assigned events"
           description="Events assigned to you and your crew."
         />
@@ -860,7 +864,6 @@ export function MoreView({
       <div className="lg:hidden profile-mobile-page">
         <PageTitle
           hideTitle
-          eyebrow="YOUR ACCOUNT"
           title="Profile"
           description="Your contact details, preferences, and support."
         />

@@ -1,4 +1,5 @@
 import { qualityInspectionEnabled } from "./quality-inspection"
+import { matchesAccountRef } from "./identity-helpers"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
 import {
   parseManilaDateTimeMs,
@@ -22,8 +23,10 @@ import type {
 } from "./types"
 import { getState as getAuthState } from "../auth/store"
 import {
+  operationPolicy,
+  archiveAndInvalidateLoadingChecklist,
   hasUnresolvedMigrationFlag,
-  mutateOperationsStore,
+  mutateOperationsStoreCoordinated,
   type OpsActor,
 } from "./store-core"
 
@@ -33,12 +36,12 @@ import {
  * Starts in `Unassigned` status without automatic demo-account assignment,
  * inheriting the event's crew roster and Event Team Lead as defaults without reserving worker time.
  */
-export function createCustomFabricationJob(
+export async function createCustomFabricationJob(
   eventId: string,
   spec: Omit<CustomFabricationSpec, "id">,
   assignedCrewEmails: string[] = [],
-): { ok: true; job: FabricationJob } | { ok: false; error: string } {
-  return mutateOperationsStore((draft) => {
+): Promise<{ ok: true; job: FabricationJob } | { ok: false; error: string }> {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
     if (!spec.name.trim()) {
@@ -89,7 +92,7 @@ export function createCustomFabricationJob(
     }
     draft.fabricationJobs.unshift(job)
     return { ok: true, job }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "create custom fabrication job") })
 }
 
 /**
@@ -98,7 +101,7 @@ export function createCustomFabricationJob(
  * labor estimate (`estimatedHoursPerUnitOrSet`, `estimateBasis`), assignment mode,
  * and optional job-specific Production Lead override.
  */
-export function confirmProductionJobWindowAndEstimate(
+export async function confirmProductionJobWindowAndEstimate(
   actor: OpsActor,
   payload: {
     jobId: string
@@ -112,7 +115,7 @@ export function confirmProductionJobWindowAndEstimate(
     productionLeadEmail?: string
     productionLeadName?: string
   },
-): { ok: true; job: FabricationJob } | { ok: false; error: string } {
+): Promise<{ ok: true; job: FabricationJob } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -151,7 +154,7 @@ export function confirmProductionJobWindowAndEstimate(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === payload.jobId)
     if (!job) return { ok: false, error: "Production job not found." }
     const order = draft.orderRequests.find((o) => o.eventId === job.eventId)
@@ -276,7 +279,7 @@ export function confirmProductionJobWindowAndEstimate(
     job.needsWarehouseReview = hasUnresolvedMigrationFlag(job.migrationReviewFlags)
     job.updatedAt = now
     return { ok: true, job }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "confirm production job window and estimate", actor) })
 }
 
 /**
@@ -284,14 +287,14 @@ export function confirmProductionJobWindowAndEstimate(
  * Starts their scheduled production assignment (`Assigned -> In Progress`),
  * transitioning the production job from `Assigned` to `In Production`.
  */
-export function startProductionWorkerAssignment(
+export async function startProductionWorkerAssignment(
   actor: OpsActor,
   payload: {
     jobId: string
     assignmentId: string
   },
-): { ok: true } | { ok: false; error: string } {
-  return mutateOperationsStore((draft) => {
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === payload.jobId)
     if (!job) return { ok: false, error: "Production job not found." }
 
@@ -302,7 +305,7 @@ export function startProductionWorkerAssignment(
       return { ok: false, error: "Worker assignment not found on this job." }
     }
 
-    if (assignment.crewEmail.toLowerCase() !== actor.email.trim().toLowerCase()) {
+    if (!matchesAccountRef({ accountId: assignment.crewAccountId, email: assignment.crewEmail }, actor)) {
       return {
         ok: false,
         error: "Only the assigned worker can start their own assignment.",
@@ -338,7 +341,7 @@ export function startProductionWorkerAssignment(
     }
     job.updatedAt = now
     return { ok: true }
-  })
+  }, { policy: operationPolicy("fabrication:crew", "crew", "start production worker assignment", actor) })
 }
 
 /**
@@ -347,7 +350,7 @@ export function startProductionWorkerAssignment(
  * and optional in-progress photos for either a production job assignment OR an event-operation duty.
  * NEVER automatically marks a production asset finished or transitions a job to Awaiting Verification.
  */
-export function recordWorkerContributionAndHours(
+export async function recordWorkerContributionAndHours(
   actor: OpsActor,
   payload: {
     contributionId?: string
@@ -364,7 +367,7 @@ export function recordWorkerContributionAndHours(
     photoUrls?: string[]
     markContributionSubmitted?: boolean
   },
-): { ok: true; log: WorkerContributionLog } | { ok: false; error: string } {
+): Promise<{ ok: true; log: WorkerContributionLog } | { ok: false; error: string }> {
   if (
     !Number.isFinite(payload.actualProductiveHours) ||
     payload.actualProductiveHours < 0
@@ -378,7 +381,7 @@ export function recordWorkerContributionAndHours(
     return { ok: false, error: "Specify the Asia/Manila date for this log." }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
@@ -409,7 +412,7 @@ export function recordWorkerContributionAndHours(
     }
 
     const actorEmail = actor.email.trim().toLowerCase()
-    if (assignment.crewEmail.toLowerCase() !== actorEmail) {
+    if (!matchesAccountRef({ accountId: assignment.crewAccountId, email: assignment.crewEmail }, actor)) {
       return {
         ok: false,
         error: "Workers can only record attendance and hours for their own assignment.",
@@ -463,11 +466,11 @@ export function recordWorkerContributionAndHours(
 
     const existingLog = requestedContributionId
       ? targetContributions.find(
-          (c) =>
-            c.id === requestedContributionId &&
-            c.assignmentId === assignment.id &&
-            c.crewEmail.toLowerCase() === actorEmail,
-        )
+        (c) =>
+          c.id === requestedContributionId &&
+          c.assignmentId === assignment.id &&
+          c.crewEmail.toLowerCase() === actorEmail,
+      )
       : undefined
 
     if (existingLog?.status === "Submitted") {
@@ -479,7 +482,7 @@ export function recordWorkerContributionAndHours(
 
     const normalizedProgress =
       typeof payload.progressPercent === "number" &&
-      Number.isFinite(payload.progressPercent)
+        Number.isFinite(payload.progressPercent)
         ? Math.max(0, Math.min(100, Math.round(payload.progressPercent)))
         : undefined
 
@@ -494,25 +497,25 @@ export function recordWorkerContributionAndHours(
       const prevHistory = existingLog.decisionHistory ?? (
         existingLog.status === "Sent back"
           ? [
-              {
-                action: "Submitted" as const,
-                actorEmail: existingLog.submittedByEmail,
-                actorName: existingLog.submittedByName,
-                at: existingLog.submittedAt,
-                note: existingLog.contributionSummary || undefined,
-              },
-              ...(existingLog.sentBackAt
-                ? [
-                    {
-                      action: "Sent Back" as const,
-                      actorEmail: existingLog.sentBackByEmail || "",
-                      actorName: existingLog.sentBackByName || "Warehouse Manager",
-                      at: existingLog.sentBackAt,
-                      note: existingLog.sendBackReason,
-                    },
-                  ]
-                : []),
-            ]
+            {
+              action: "Submitted" as const,
+              actorEmail: existingLog.submittedByEmail,
+              actorName: existingLog.submittedByName,
+              at: existingLog.submittedAt,
+              note: existingLog.contributionSummary || undefined,
+            },
+            ...(existingLog.sentBackAt
+              ? [
+                {
+                  action: "Sent Back" as const,
+                  actorEmail: existingLog.sentBackByEmail || "",
+                  actorName: existingLog.sentBackByName || "Warehouse Manager",
+                  at: existingLog.sentBackAt,
+                  note: existingLog.sendBackReason,
+                },
+              ]
+              : []),
+          ]
           : undefined
       )
       existingLog.shiftId = payload.shiftId ?? existingLog.shiftId
@@ -567,13 +570,13 @@ export function recordWorkerContributionAndHours(
         contributionSummary: payload.contributionSummary.trim(),
         ...(hasBlockerUpdate
           ? {
-              blockerReason: cleanBlockerReason,
-              blockerUpdated: true,
-              blockerUpdatedAt: now,
-            }
+            blockerReason: cleanBlockerReason,
+            blockerUpdated: true,
+            blockerUpdatedAt: now,
+          }
           : {
-              blockerUpdated: false,
-            }),
+            blockerUpdated: false,
+          }),
         photoUrls: (payload.photoUrls ?? []).filter((u) => u.trim().length > 0),
         submittedByEmail: actorEmail,
         submittedByName: actor.name,
@@ -615,7 +618,7 @@ export function recordWorkerContributionAndHours(
     }
 
     return { ok: true, log }
-  })
+  }, { policy: operationPolicy("fabrication:crew", "crew", "record worker contribution and hours", actor) })
 }
 
 /**
@@ -623,35 +626,39 @@ export function recordWorkerContributionAndHours(
  * Submits one daily group progress report and photos.
  * Keeps the job in `In Production` — does NOT mark the asset finished.
  */
-export function submitDailyGroupProgressReport(
+export async function submitDailyGroupProgressReport(
   actor: OpsActor,
   payload: {
     eventId: string
     jobId: string
     manilaDate: string
-    cumulativeQty?:number
+    cumulativeQty?: number
     summary: string
     photoUrls: string[]
   },
-): { ok: true; report: DailyGroupProgressReport } | { ok: false; error: string } {
+): Promise<{ ok: true; report: DailyGroupProgressReport } | { ok: false; error: string }> {
   if (!payload.summary.trim()) {
     return { ok: false, error: "Enter a daily group progress summary." }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === payload.jobId)
     if (!job || job.eventId !== payload.eventId) {
       return { ok: false, error: "Production job not found for this event." }
     }
 
     const actorEmail = actor.email.trim().toLowerCase()
-    const leadEmail = (
-      job.productionLeadEmail ??
-      job.inheritedLeadEmail ??
-      ""
-    ).toLowerCase()
-    const workers=job.participantEmails?.length?job.participantEmails:job.assignedCrewEmails
-    const single=job.assignmentMode==="individual" && workers.length===1
-    if (single ? (payload.cumulativeQty===undefined || workers[0].toLowerCase()!==actorEmail) : actorEmail !== leadEmail) {
+    const isLead = matchesAccountRef(
+      {
+        accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+        email: job.productionLeadEmail ?? job.inheritedLeadEmail,
+      },
+      actor,
+    )
+    const workers = job.participantEmails?.length ? job.participantEmails : job.assignedCrewEmails
+    const workerIds = job.participantAccountIds?.length ? job.participantAccountIds : job.assignedCrewAccountIds
+    const single = job.assignmentMode === "individual" && workers.length === 1
+    const isSoleWorker = single && matchesAccountRef({ accountId: workerIds?.[0], email: workers[0] }, actor)
+    if (single ? (payload.cumulativeQty === undefined || !isSoleWorker) : !isLead) {
       return {
         ok: false,
         error:
@@ -660,19 +667,19 @@ export function submitDailyGroupProgressReport(
     }
 
     const now = new Date().toISOString()
-    const qty=payload.cumulativeQty
-    if(qty!==undefined){
-      const order=draft.orderRequests.find(o=>o.eventId===job.eventId)
-      const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila"}).format(new Date())
-      if(!order || order.warehouseClosed || !job.productionWindow?.confirmed || (!qualityInspectionEnabled && today < job.productionWindow.startDate) || ["Ready to Load","Awaiting Verification"].includes(job.status))
-        return {ok:false,error:"This production job is locked."}
-      if(!Number.isInteger(qty)||qty<job.completedQty||qty>job.spec.requestedQty)
-        return {ok:false,error:"Check the current asset count."}
-      job.completedQty=qty
-      job.progressPercent=Math.round(100*qty/job.spec.requestedQty)
+    const qty = payload.cumulativeQty
+    if (qty !== undefined) {
+      const order = draft.orderRequests.find(o => o.eventId === job.eventId)
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date())
+      if (!order || order.warehouseClosed || !job.productionWindow?.confirmed || (!qualityInspectionEnabled && today < job.productionWindow.startDate) || ["Ready to Load", "Awaiting Verification"].includes(job.status))
+        return { ok: false, error: "This production job is locked." }
+      if (!Number.isInteger(qty) || qty < job.completedQty || qty > job.spec.requestedQty)
+        return { ok: false, error: "Check the current asset count." }
+      job.completedQty = qty
+      job.progressPercent = Math.round(100 * qty / job.spec.requestedQty)
     }
     const report: DailyGroupProgressReport = {
-      cumulativeQty:qty,
+      cumulativeQty: qty,
       id: `gpr-${Date.now().toString().slice(-6)}-${(job.groupProgressReports?.length ?? 0) + 1}`,
       jobId: job.id,
       eventId: job.eventId,
@@ -691,7 +698,7 @@ export function submitDailyGroupProgressReport(
     job.updatedAt = now
 
     return { ok: true, report }
-  })
+  }, { policy: operationPolicy("fabrication:crew", "crew", "submit daily group progress report", actor) })
 }
 
 /**
@@ -699,7 +706,7 @@ export function submitDailyGroupProgressReport(
  * Confirms a worker's assignment completion (`Submitted -> Completed`) independently of full asset approval
  * and independently of sibling duties for the same worker.
  */
-export function confirmWorkerAssignmentCompletion(
+export async function confirmWorkerAssignmentCompletion(
   actor: OpsActor,
   payload: {
     eventId?: string
@@ -707,7 +714,7 @@ export function confirmWorkerAssignmentCompletion(
     assignmentId: string
     notes?: string
   },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -715,7 +722,7 @@ export function confirmWorkerAssignmentCompletion(
         "Only the Warehouse Operations Manager can confirm worker assignment completion.",
     }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = payload.jobId
       ? draft.fabricationJobs.find((j) => j.id === payload.jobId)
       : undefined
@@ -728,8 +735,8 @@ export function confirmWorkerAssignmentCompletion(
       : payload.eventId
         ? draft.orderRequests.find((o) => o.eventId === payload.eventId)
         : draft.orderRequests.find((o) =>
-            (o.eventAssignments ?? []).some((a) => a.id === payload.assignmentId),
-          )
+          (o.eventAssignments ?? []).some((a) => a.id === payload.assignmentId),
+        )
 
     if (!job && !order) {
       return { ok: false, error: "Event or production job not found for this assignment." }
@@ -762,7 +769,7 @@ export function confirmWorkerAssignmentCompletion(
     }
 
     return { ok: true }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "confirm worker assignment completion", actor) })
 }
 
 /**
@@ -771,7 +778,7 @@ export function confirmWorkerAssignmentCompletion(
  * Uploading a daily shift photo NEVER automatically marks the production job finished
  * or submits it for verification.
  */
-export function submitAfterShiftWorkPhoto(
+export async function submitAfterShiftWorkPhoto(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -781,7 +788,7 @@ export function submitAfterShiftWorkPhoto(
     isFabricationWork: boolean
     fabricationJobId?: string
   },
-): { ok: true; photo: AfterShiftPhoto } | { ok: false; error: string } {
+): Promise<{ ok: true; photo: AfterShiftPhoto } | { ok: false; error: string }> {
   if (!payload.photoUrl.trim()) {
     return {
       ok: false,
@@ -791,7 +798,7 @@ export function submitAfterShiftWorkPhoto(
   if (!payload.shiftLabel.trim()) {
     return { ok: false, error: "Enter the shift label." }
   }
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event not found." }
 
@@ -842,7 +849,7 @@ export function submitAfterShiftWorkPhoto(
 
     void v51ContractApis.submitAfterShiftPhoto(photo)
     return { ok: true, photo }
-  })
+  }, { policy: operationPolicy("fabrication:crew", "crew", "submit after shift work photo", actor) })
 }
 
 /**
@@ -854,7 +861,7 @@ export function submitAfterShiftWorkPhoto(
  * - Requires finished-work photos, brief summary, and full required quantity (`completedQty === spec.requestedQty`).
  * - Transitions the job to `Awaiting Verification` (never `Ready to Load`).
  */
-export function submitProductionJobForVerification(
+export async function submitProductionJobForVerification(
   actor: OpsActor,
   payload: {
     jobId: string
@@ -862,7 +869,7 @@ export function submitProductionJobForVerification(
     photoUrls: string[]
     summary: string
   },
-): { ok: true; submission: VerificationSubmission } | { ok: false; error: string } {
+): Promise<{ ok: true; submission: VerificationSubmission } | { ok: false; error: string }> {
   if (actor.role === "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -886,7 +893,7 @@ export function submitProductionJobForVerification(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === payload.jobId)
     if (!job) return { ok: false, error: "Production job not found." }
     const order = draft.orderRequests.find((o) => o.eventId === job.eventId)
@@ -930,19 +937,24 @@ export function submitProductionJobForVerification(
 
     const actorEmail = actor.email.trim().toLowerCase()
     const mode = job.assignmentMode ?? "group"
-    const leadEmail = (
-      job.productionLeadEmail ??
-      job.inheritedLeadEmail ??
-      ""
-    ).toLowerCase()
+    const isLead = matchesAccountRef(
+      {
+        accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+        email: job.productionLeadEmail ?? job.inheritedLeadEmail,
+      },
+      actor,
+    )
     const participants = (
       job.participantEmails?.length
         ? job.participantEmails
         : job.assignedCrewEmails
     ).map((e) => e.toLowerCase())
+    const participantIds = job.participantAccountIds?.length
+      ? job.participantAccountIds
+      : job.assignedCrewAccountIds
 
     if (mode === "group") {
-      if (!leadEmail || actorEmail !== leadEmail) {
+      if (!isLead) {
         return {
           ok: false,
           error:
@@ -952,7 +964,7 @@ export function submitProductionJobForVerification(
     } else {
       // Individual mode
       if (participants.length > 1) {
-        if (!leadEmail || actorEmail !== leadEmail) {
+        if (!isLead) {
           return {
             ok: false,
             error:
@@ -960,7 +972,10 @@ export function submitProductionJobForVerification(
           }
         }
       } else if (participants.length === 1) {
-        const isSoleWorker = participants[0] === actorEmail
+        const isSoleWorker = matchesAccountRef(
+          { accountId: participantIds?.[0], email: participants[0] },
+          actor,
+        )
         if (!isSoleWorker) {
           return {
             ok: false,
@@ -1022,7 +1037,7 @@ export function submitProductionJobForVerification(
     job.updatedAt = now
 
     return { ok: true, submission }
-  })
+  }, { policy: operationPolicy("fabrication:crew", "crew", "submit production job for verification", actor) })
 }
 
 /**
@@ -1034,7 +1049,7 @@ export function submitProductionJobForVerification(
  *   until those workers actually start.
  * - Preserves unaffected workers' completed contributions and all earlier history.
  */
-export function requestProductionJobCorrections(
+export async function requestProductionJobCorrections(
   actor: OpsActor,
   payload: {
     jobId: string
@@ -1054,9 +1069,10 @@ export function requestProductionJobCorrections(
       activityType?: ShiftActivityType
     }[]
   },
-):
+): Promise<
   | { ok: true; correction: CorrectionRequestRecord }
-  | { ok: false; error: string } {
+  | { ok: false; error: string }
+> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -1108,7 +1124,7 @@ export function requestProductionJobCorrections(
     computedAdditionalShifts.push({ input: s, calc })
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === payload.jobId)
     if (!job) return { ok: false, error: "Production job not found." }
     const order = draft.orderRequests.find((o) => o.eventId === job.eventId)
@@ -1321,7 +1337,7 @@ export function requestProductionJobCorrections(
 
     void oldSystemApis.production.rejectTask(job.id, payload.explanation.trim())
     return { ok: true, correction }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "request production job corrections", actor) })
 }
 
 /**
@@ -1335,7 +1351,7 @@ export function requestProductionJobCorrections(
  *   idempotently without duplicate lines or stale quantities.
  * - Does NOT automatically mark unreviewed worker attendance or actual hours `Completed`.
  */
-export function approveProductionJobFinishedWork(
+export async function approveProductionJobFinishedWork(
   actor: OpsActor,
   jobId: string,
   payload: {
@@ -1346,7 +1362,7 @@ export function approveProductionJobFinishedWork(
     }
     notes?: string
   },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -1365,7 +1381,7 @@ export function approveProductionJobFinishedWork(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const job = draft.fabricationJobs.find((j) => j.id === jobId)
     if (!job) return { ok: false, error: "Production job not found." }
 
@@ -1477,12 +1493,19 @@ export function approveProductionJobFinishedWork(
         (s) => s.assetId === job.customItemId,
       )
       if (existingCustomStockLine) {
+        const prevReleased = existingCustomStockLine.releasedForLoadQty
         existingCustomStockLine.name = `${job.spec.name} (Custom Fabrication)`
         existingCustomStockLine.approvedRequestedQty = job.spec.requestedQty
         existingCustomStockLine.allocatedQty = job.spec.requestedQty
         existingCustomStockLine.deficitQty = 0
         existingCustomStockLine.releasedForLoadQty = job.spec.requestedQty
         existingCustomStockLine.notes = notes
+        if (prevReleased !== job.spec.requestedQty && order.loadingChecklist) {
+          archiveAndInvalidateLoadingChecklist(
+            order,
+            "Loading checklist invalidated by custom fabrication quantity update.",
+          )
+        }
       } else {
         order.stockLines.push({
           assetId: job.customItemId,
@@ -1500,7 +1523,12 @@ export function approveProductionJobFinishedWork(
           returnedQty: 0,
           notes,
         })
-        order.loadingChecklist = undefined
+        if (order.loadingChecklist) {
+          archiveAndInvalidateLoadingChecklist(
+            order,
+            "Loading checklist invalidated by custom fabrication release.",
+          )
+        }
       }
     }
 
@@ -1513,14 +1541,14 @@ export function approveProductionJobFinishedWork(
     })
 
     return { ok: true }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "approve production job finished work", actor) })
 }
 
 /**
  * Backwards-compatible wrapper for existing callers (`CustomFabricationModule.tsx` & legacy tests):
  * Routes `passed: true` / `passed: false` through the Phase 1 verification and correction logic.
  */
-export function verifyCustomFabricationJob(
+export async function verifyCustomFabricationJob(
   actor: OpsActor,
   jobId: string,
   decision: {
@@ -1534,9 +1562,9 @@ export function verifyCustomFabricationJob(
     }
     responsibleCrewEmails?: string[]
   },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!decision.passed) {
-    return mutateOperationsStore((draft) => {
+    return mutateOperationsStoreCoordinated((draft) => {
       const job = draft.fabricationJobs.find((j) => j.id === jobId)
       if (!job) return { ok: false, error: "Fabrication job not found." }
       if (!decision.notes.trim()) {
@@ -1548,7 +1576,7 @@ export function verifyCustomFabricationJob(
       }
       const fallbackCrew =
         decision.responsibleCrewEmails &&
-        decision.responsibleCrewEmails.length > 0
+          decision.responsibleCrewEmails.length > 0
           ? decision.responsibleCrewEmails
           : job.participantEmails && job.participantEmails.length > 0
             ? job.participantEmails
@@ -1607,7 +1635,7 @@ export function verifyCustomFabricationJob(
       job.updatedAt = now
       void oldSystemApis.production.rejectTask(jobId, decision.notes.trim())
       return { ok: true }
-    })
+    }, { policy: operationPolicy("fabrication:manage", "warehouse", "verify custom fabrication job", actor) })
   }
 
   return approveProductionJobFinishedWork(actor, jobId, {
@@ -1626,7 +1654,7 @@ export function verifyCustomFabricationJob(
  * Never clears a flag solely because an audit reason was entered, and never lets status
  * correction silently bypass full-quantity verification, approval, or manifest safeguards.
  */
-export function resolveMigrationReviewFlag(
+export async function resolveMigrationReviewFlag(
   actor: OpsActor,
   payload: {
     eventId: string
@@ -1634,10 +1662,10 @@ export function resolveMigrationReviewFlag(
     flagId?: string
     flagCode: MigrationReviewFlagCode
     action:
-      | "confirmed-data"
-      | "corrected-status"
-      | "replaced-demo-or-lead"
-      | "recorded-historical-exception"
+    | "confirmed-data"
+    | "corrected-status"
+    | "replaced-demo-or-lead"
+    | "recorded-historical-exception"
     reason: string
     newStatus?: CustomFabricationStatus
     confirmedParticipantEmails?: string[]
@@ -1645,7 +1673,7 @@ export function resolveMigrationReviewFlag(
     replacementCrewEmail?: string
     explicitDemoConfirmation?: boolean
   },
-): { ok: true } | { ok: false; error: string } {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (actor.role !== "Warehouse Operations Manager") {
     return {
       ok: false,
@@ -1660,7 +1688,7 @@ export function resolveMigrationReviewFlag(
     }
   }
 
-  return mutateOperationsStore((draft) => {
+  return mutateOperationsStoreCoordinated((draft) => {
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
@@ -1731,12 +1759,12 @@ export function resolveMigrationReviewFlag(
       if (payload.newStatus === "Ready to Load") {
         const hasFullApprovedEvidence = Boolean(
           job.verifiedByEmail &&
-            job.verifiedPhotoUrl &&
-            job.completedQty === job.spec.requestedQty &&
-            job.approval?.checklist.fullQuantityFinished &&
-            job.approval?.checklist.matchesClientApprovedSpec &&
-            job.approval?.checklist.correctionsResolved &&
-            ((job.submissions?.length ?? 0) > 0 || job.approval?.isHistoricalException),
+          job.verifiedPhotoUrl &&
+          job.completedQty === job.spec.requestedQty &&
+          job.approval?.checklist.fullQuantityFinished &&
+          job.approval?.checklist.matchesClientApprovedSpec &&
+          job.approval?.checklist.correctionsResolved &&
+          ((job.submissions?.length ?? 0) > 0 || job.approval?.isHistoricalException),
         )
         if (!hasFullApprovedEvidence) {
           return {
@@ -2063,7 +2091,7 @@ export function resolveMigrationReviewFlag(
               const wasUsingInherited =
                 !eventJob.productionLeadEmail ||
                 eventJob.productionLeadEmail.toLowerCase() ===
-                  (prevEmail?.toLowerCase() ?? "")
+                (prevEmail?.toLowerCase() ?? "")
               eventJob.inheritedLeadEmail = chosenLeadEmail
               eventJob.inheritedLeadName = newName
               if (wasUsingInherited) {
@@ -2156,9 +2184,9 @@ export function resolveMigrationReviewFlag(
         } else {
           const hasCompleteVerificationEvidence = Boolean(
             job.verifiedByEmail &&
-              job.verifiedPhotoUrl &&
-              job.completedQty === job.spec.requestedQty &&
-              ((job.submissions?.length ?? 0) > 0 || job.approval?.isHistoricalException),
+            job.verifiedPhotoUrl &&
+            job.completedQty === job.spec.requestedQty &&
+            ((job.submissions?.length ?? 0) > 0 || job.approval?.isHistoricalException),
           )
           if (!hasCompleteVerificationEvidence) {
             return {
@@ -2273,5 +2301,5 @@ export function resolveMigrationReviewFlag(
     }
 
     return { ok: true }
-  })
+  }, { policy: operationPolicy("fabrication:manage", "warehouse", "resolve migration review flag", actor) })
 }

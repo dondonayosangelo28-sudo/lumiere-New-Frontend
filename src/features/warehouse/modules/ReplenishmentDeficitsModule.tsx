@@ -1326,7 +1326,7 @@ export default function ReplenishmentDeficitsModule({
     setActiveLineId(null)
   }
 
-  function handlePlaceOrder(e: FormEvent) {
+  async function handlePlaceOrder(e: FormEvent) {
     e.preventDefault()
     if (!liveDrawerLine || orderBusy) return
     setOrderError("")
@@ -1348,7 +1348,7 @@ export default function ReplenishmentDeficitsModule({
 
     setOrderBusy(true)
     try {
-      const res = createAcquisitionOrder({
+      const res = await createAcquisitionOrder({
         operationId: orderOpId || undefined,
         deficitIds: liveDrawerLine.deficit ? [liveDrawerLine.deficit.id] : [],
         reportId: liveDrawerLine.report?.id,
@@ -1362,9 +1362,13 @@ export default function ReplenishmentDeficitsModule({
         receiveImmediately: false,
         notes: orderNote,
       })
-      if (!res.ok) {
-        setOrderError(res.error)
-        notifyMutationResult(notify, res)
+      if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+        const errText = !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again."
+        setOrderError(errText)
+        notifyMutationResult(notify, { ok: false, error: errText })
         return
       }
       notifyMutationResult(
@@ -1445,7 +1449,7 @@ export default function ReplenishmentDeficitsModule({
     setConfirmReceiveOpen(true)
   }
 
-  function handleConfirmReceipt() {
+  async function handleConfirmReceipt() {
     if (!selectedReceiveOrder || receiveBusy || selectedReceiveRemaining < 1) {
       return
     }
@@ -1462,15 +1466,19 @@ export default function ReplenishmentDeficitsModule({
     try {
       const beforeStock =
         invById.get(selectedReceiveOrder.assetId)?.availableStock ?? 0
-      const res = receiveAcquisitionOrder(selectedReceiveOrder.id, {
+      const res = await receiveAcquisitionOrder(selectedReceiveOrder.id, {
         receiveQty: qty,
         receiptId: receiptId || undefined,
         actorName: actor.name,
       })
-      if (!res.ok) {
-        setReceiveError(res.error)
+      if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+        const errText = !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again."
+        setReceiveError(errText)
         setConfirmReceiveOpen(false)
-        notifyMutationResult(notify, res)
+        notifyMutationResult(notify, { ok: false, error: errText })
         return
       }
       notifyMutationResult(

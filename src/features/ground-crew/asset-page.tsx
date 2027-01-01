@@ -77,10 +77,10 @@ export function AssetPage({
     setCountInput(String(next))
   }
 
-  function submit(formEvent: React.FormEvent<HTMLFormElement>) {
+  async function submit(formEvent: React.FormEvent<HTMLFormElement>) {
     formEvent.preventDefault()
     if (!showUpdate || countError) return
-    if (!production.saveAsset(asset.id, count)) return
+    if (!(await production.saveAsset(asset.id, count))) return
     setSaved(true)
     window.clearTimeout(savedTimer.current)
     savedTimer.current = window.setTimeout(() => setSaved(false), 2600)

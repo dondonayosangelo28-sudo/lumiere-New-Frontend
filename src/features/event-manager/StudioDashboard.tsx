@@ -70,7 +70,7 @@ export function StudioDashboard({
       setThemesFailed(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.email])
+  }, [user.accountId, user.email])
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let live = true
@@ -81,9 +81,9 @@ export function StudioDashboard({
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.email])
+  }, [user.accountId, user.email])
   const toPitches = (intent?: PitchIntent) => {
-    if (intent) requestPitch(user.email, intent)
+    if (intent) requestPitch(user, intent)
     go("module-client-pitching")
   }
   const newPitch = () => toPitches({ kind: "new" })

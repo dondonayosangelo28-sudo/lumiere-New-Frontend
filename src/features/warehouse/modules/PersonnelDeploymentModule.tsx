@@ -46,7 +46,6 @@ import {
 import {
   DEFAULT_PRODUCTIVE_HOURS_PER_DAY,
   assessEventOperationalReadiness,
-  clearEventCrewShortageFlag,
   computeProductionDeadlineDateKey,
   confirmEventCrewPlan,
   flagEventCrewShortage,
@@ -64,6 +63,7 @@ import CrewScheduleTab from "./CrewScheduleTab"
 import LeaveLettersTab from "./LeaveLettersTab"
 import {
   clearCrewPlanDraft,
+  discardCrewPlanDraft,
   getCrewPlanDraft,
   revalidateRestoredCrewPlanDraft,
   saveCrewPlanDraft,
@@ -82,7 +82,7 @@ import {
   getJobHoursAndCrew,
   getManilaTodayKey,
   getOnsiteGuestRange,
-  getOnsitePhaseDateRange,
+  getOnsiteBookings,
   getPhaseFreeCrew,
   getProductionPhaseDateRange,
   getValidApprovedLeaves,
@@ -320,6 +320,10 @@ export default function PersonnelDeploymentModule({
   const [draftReviewIssues, setDraftReviewIssues] = useState<string[]>([])
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false)
 
+  const draftVersion = useRef<number | null | undefined>(null)
+  const draftWarning = useRef("")
+  const discarding = useRef(false)
+
   // Synchronize drafts in the same render pass whenever the selected event changes
   // so no frame ever pairs the new event header with the previous event's schedule or crew.
   if (order && syncedEventId !== order.eventId) {
@@ -343,6 +347,8 @@ export default function PersonnelDeploymentModule({
     const isConfirmedInStore = jobs.length > 0 ? isConfirmed : confirmedNoFab
 
     const savedDraft = getCrewPlanDraft(order.eventId)
+    draftVersion.current = savedDraft === undefined ? undefined : savedDraft?.updatedAt ?? null
+    draftWarning.current = ""
     if (savedDraft && (!isConfirmedInStore || savedDraft.isEditingConfirmed)) {
       const { draft: restored, reviewIssues } = revalidateRestoredCrewPlanDraft({
         draft: savedDraft,
@@ -373,7 +379,8 @@ export default function PersonnelDeploymentModule({
       setHasUnsavedDraft(true)
     } else {
       if (savedDraft && isConfirmedInStore && !savedDraft.isEditingConfirmed) {
-        clearCrewPlanDraft(order.eventId)
+        const removed = clearCrewPlanDraft(order.eventId, draftVersion.current)
+        draftVersion.current = removed.ok ? null : undefined
       }
       const savedStart = jobs.find((j) => j.productionWindow?.startDate)
         ?.productionWindow?.startDate
@@ -610,14 +617,7 @@ export default function PersonnelDeploymentModule({
 
   const onsitePhaseBookings = useMemo(() => {
     if (!order) return new Map()
-    const range = getOnsitePhaseDateRange(order, startDate || eventDateKey || todayKey)
-    return getCrewBookingsForRange(
-      state,
-      range.startDate,
-      range.endDate,
-      order.eventId,
-      approvedLeaves,
-    )
+    return getOnsiteBookings(state, order, approvedLeaves, startDate || eventDateKey || todayKey)
   }, [approvedLeaves, eventDateKey, order, startDate, state, todayKey])
 
   const guestStaffing = useMemo(
@@ -665,21 +665,10 @@ export default function PersonnelDeploymentModule({
   const assignmentReadOnly =
     effectiveConfirmedLock || effectiveProductionStarted || deadlinePassed
 
-  const onsiteFreePool = useMemo(() => {
-    if (!order) return []
-    const range = getOnsitePhaseDateRange(
-      order,
-      startDate || eventDateKey || todayKey,
-    )
-    return getPhaseFreeCrew({
-      state,
-      order,
-      rangeStart: range.startDate,
-      rangeEnd: range.endDate,
-      availableCrew,
-      approvedLeaves,
-    })
-  }, [approvedLeaves, availableCrew, eventDateKey, order, startDate, state, todayKey])
+  const onsiteFreePool = useMemo(
+    () => order ? availableCrew.filter(c => !onsitePhaseBookings.has(c.email.trim().toLowerCase())) : [],
+    [availableCrew, onsitePhaseBookings, order],
+  )
 
   const productionFreePool = useMemo(() => {
     if (!order || eventJobs.length === 0) return []
@@ -708,15 +697,6 @@ export default function PersonnelDeploymentModule({
     todayKey,
   ])
 
-  const distinctPhasePoolCount = useMemo(
-    () =>
-      new Set([
-        ...onsiteFreePool.map((c) => c.email.trim().toLowerCase()),
-        ...productionFreePool.map((c) => c.email.trim().toLowerCase()),
-      ]).size,
-    [onsiteFreePool, productionFreePool],
-  )
-
   const onsiteShortage = effectiveConfirmedLock
     ? 0
     : Math.max(0, desiredOnsiteCount - onsiteFreePool.length)
@@ -729,7 +709,29 @@ export default function PersonnelDeploymentModule({
         laborSummary.recommendedProductionCrew - productionFreePool.length,
       )
 
-  const shortageCount = onsiteShortage + productionShortage
+  const hasShortage = onsiteShortage > 0 || productionShortage > 0
+  const shortageDetails = hasShortage && (
+    <div className="min-w-0 flex-[1_1_26rem] space-y-1.5 text-[13px] leading-5">
+      <p className="mb-2 text-sm font-semibold text-red-700 dark:text-red-400">Crew shortage</p>
+      {[
+        { phase: "Production", required: laborSummary.recommendedProductionCrew, available: productionFreePool.length, missing: productionShortage },
+        { phase: "Dispatch & onsite", required: desiredOnsiteCount, available: onsiteFreePool.length, missing: onsiteShortage },
+      ].map(({ phase, required, available, missing }) => required > 0 && (
+        <p key={phase} className="grid grid-cols-[1fr_auto] items-center gap-x-3 @md:grid-cols-[8.625rem_1fr_auto]">
+          <span className="font-semibold text-foreground">{phase}</span>
+          <span className="col-span-2 row-start-2 text-muted-foreground tabular-nums @md:col-span-1 @md:row-start-auto">
+            {required} required · {available} available
+          </span>
+          <span className={cx("col-start-2 row-start-1 text-right font-semibold @md:col-start-3", missing ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-success")}>
+            {missing ? `Need ${missing} more` : "Covered"}
+          </span>
+        </p>
+      ))}
+      {qualityInspectionEnabled && (
+        <p className="text-xs text-muted-foreground">QA mode allows confirmation with fewer crew.</p>
+      )}
+    </div>
+  )
 
   const hasMatchingGeneratedSignature =
     generatedSignature !== null &&
@@ -804,7 +806,15 @@ export default function PersonnelDeploymentModule({
       )
     })
 
-    const hasExistingSaved = getCrewPlanDraft(order.eventId) !== null
+    if (discarding.current) return
+    if (draftVersion.current === undefined) {
+      if (!draftWarning.current) {
+        draftWarning.current = "Unable to read the saved crew draft. Reopen this event to try again."
+        notify(draftWarning.current)
+      }
+      return
+    }
+    const hasExistingSaved = draftVersion.current !== null
     const hasChanges =
       hasExistingSaved ||
       isEditingConfirmed ||
@@ -818,7 +828,8 @@ export default function PersonnelDeploymentModule({
 
     if (!hasChanges) return
 
-    saveCrewPlanDraft({
+    const updatedAt = Math.max(Date.now(), (draftVersion.current ?? 0) + 1)
+    const saved = saveCrewPlanDraft({
       eventId: order.eventId,
       step,
       maxReachedStep,
@@ -831,8 +842,15 @@ export default function PersonnelDeploymentModule({
       planGenerated,
       generatedSignature,
       isEditingConfirmed,
-      updatedAt: Date.now(),
-    })
+      updatedAt,
+    }, draftVersion.current)
+    if (saved.ok) {
+      draftVersion.current = updatedAt
+      draftWarning.current = ""
+    } else if (draftWarning.current !== saved.error) {
+      draftWarning.current = saved.error
+      notify(saved.error)
+    }
     setHasUnsavedDraft(true)
   }, [
     assignmentReadOnly,
@@ -854,16 +872,27 @@ export default function PersonnelDeploymentModule({
     earliestStartKey,
   ])
 
-  const handleDiscardDraft = () => {
-    if (!order) return
-    clearCrewPlanDraft(order.eventId)
-    if (order.crewShortageFlaggedAt) {
-      clearEventCrewShortageFlag(actor, order.eventId)
+  const handleDiscardDraft = async () => {
+    if (!order || discarding.current || savingPlan) return
+    if (draftVersion.current === undefined) {
+      notify("Unable to read the saved crew draft. Reopen this event to try again.")
+      return
     }
-    setDraftReviewIssues([])
-    setHasUnsavedDraft(false)
-    setSyncedEventId(null)
-    notify("Discarded unconfirmed crew plan draft.")
+    discarding.current = true
+    try {
+      const result = await discardCrewPlanDraft(actor, order.eventId, draftVersion.current, order.crewShortageFlaggedAt)
+      if (!result.ok) {
+        notify(result.error)
+        return
+      }
+      draftVersion.current = null
+      setDraftReviewIssues([])
+      setHasUnsavedDraft(false)
+      setSyncedEventId(null)
+      notify("Discarded unconfirmed crew plan draft.")
+    } finally {
+      discarding.current = false
+    }
   }
 
   const updateJobDraft = (jobId: string, patch: Partial<JobDraftState>) => {
@@ -1038,7 +1067,7 @@ export default function PersonnelDeploymentModule({
     setMaxReachedStep(startStep)
   }
 
-  const handleConfirmPlan = () => {
+  const handleConfirmPlan = async () => {
     if (!order || !canConfirmNow) {
       const msg =
         "Complete a valid production window, labor hours, and crew assignment before confirming."
@@ -1049,7 +1078,7 @@ export default function PersonnelDeploymentModule({
     setConfirmError(null)
     setSavingPlan(true)
     try {
-      const res = confirmEventCrewPlan(actor, {
+      const res = await confirmEventCrewPlan(actor, {
         eventId: order.eventId,
         rosterEmails: uniqueEventTeamEmails,
         onsiteEmails: onsiteDraftEmails,
@@ -1082,19 +1111,24 @@ export default function PersonnelDeploymentModule({
           }
         }),
       })
-      if (!res.ok) {
-        setConfirmError(res.error)
-        notify(res.error)
+      if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
+        const msg = !res.ok
+          ? res.error
+          : (res as { persistenceWarning?: string }).persistenceWarning ||
+              "Unable to save your changes. Please try again."
+        setConfirmError(msg)
+        notify(msg)
         return
       }
 
-      clearCrewPlanDraft(order.eventId)
+      const cleared = draftVersion.current !== undefined && clearCrewPlanDraft(order.eventId, draftVersion.current).ok
+      if (cleared) draftVersion.current = null
       setDraftReviewIssues([])
       setHasUnsavedDraft(false)
       setConfirmModalOpen(false)
       setConfirmError(null)
       setIsEditingConfirmed(false)
-      notify(`Saved crew & production plan for ${order.eventTitle}.`)
+      notify(cleared ? `Saved crew & production plan for ${order.eventTitle}.` : "Plan saved. The local draft could not be cleared.")
     } finally {
       setSavingPlan(false)
     }
@@ -1127,6 +1161,10 @@ export default function PersonnelDeploymentModule({
     setMaxReachedStep((prev) => (target > prev ? target : prev))
   }
 
+  const productionAssigned =
+    (qualityInspectionEnabled && productionShortage > 0 && productionFreePool.length === 0) ||
+    eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0)
+
   const isStepCompleted = (target: StepKey): boolean => {
     if (eventJobs.length === 0) return target >= 2 && target < step
     if (target === 0) return isWindowValid
@@ -1135,7 +1173,7 @@ export default function PersonnelDeploymentModule({
       return (
         isWindowValid &&
         laborSummary.allValid &&
-        eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0)
+        productionAssigned
       )
     }
     return allConfirmedInStore
@@ -1148,10 +1186,10 @@ export default function PersonnelDeploymentModule({
     laborSummary.allValid &&
     planGenerated &&
     hasMatchingGeneratedSignature &&
-    shortageCount === 0 &&
-    onsiteDraftEmails.length > 0 &&
-    (eventJobs.length === 0 ||
-      eventJobs.every((j) => (jobDrafts[j.id]?.participants.length ?? 0) > 0))
+    (!hasShortage || qualityInspectionEnabled) &&
+    (onsiteDraftEmails.length > 0 ||
+      (qualityInspectionEnabled && onsiteShortage > 0 && onsiteFreePool.length === 0)) &&
+    productionAssigned
 
   const canOpenConfirmStep =
     canConfirmNow || (allConfirmedInStore && !isEditingConfirmed)
@@ -1796,7 +1834,7 @@ export default function PersonnelDeploymentModule({
                                   {statusLabel}
                                 </Badge>
                               )}
-                              {ev.crewShortageFlaggedAt && <Badge tone="danger">Crew shortage</Badge>}
+                              {ev.crewShortageFlaggedAt && (ev.eventId !== order?.eventId || !planGenerated || hasShortage) && <Badge tone="danger">Shortage flagged</Badge>}
                               <span className="text-[11px] text-muted-foreground">
                                 {evJobs.length} custom{" "}
                                 {evJobs.length === 1 ? "asset" : "assets"}
@@ -1855,7 +1893,7 @@ export default function PersonnelDeploymentModule({
                             : planningStatus}
                         </Badge>
                       )}
-                      {shortageFlagged && <Badge tone="danger">Crew shortage</Badge>}
+                      {shortageFlagged && (!planGenerated || hasShortage) && <Badge tone="danger">Shortage flagged</Badge>}
                     </div>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                       {order.venue}
@@ -2048,11 +2086,11 @@ export default function PersonnelDeploymentModule({
                               <h3 className="text-base font-semibold text-foreground">
                                 Set the production window
                               </h3>
-                              <p className="mt-0.5 text-sm text-muted-foreground">
-                                {qualityInspectionEnabled
-                                  ? "QA mode allows a shorter production window for testing."
-                                  : "Production must finish two days before the event for quality assurance."}
-                              </p>
+                              {!qualityInspectionEnabled && (
+                                <p className="mt-0.5 text-sm text-muted-foreground">
+                                  Production must finish two days before the event for quality assurance.
+                                </p>
+                              )}
                             </div>
                           </div>
 
@@ -2699,7 +2737,7 @@ export default function PersonnelDeploymentModule({
                                 availability. Adjust assignments below or
                                 regenerate.
                               </p>
-                              {hasUnsavedDraft ? (
+                              {hasUnsavedDraft && (
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -2708,7 +2746,8 @@ export default function PersonnelDeploymentModule({
                                 >
                                   Discard draft
                                 </Button>
-                              ) : (
+                              )}
+                              {(!hasUnsavedDraft || onsiteDraftEmails.length < Math.min(desiredOnsiteCount, onsiteFreePool.length)) && (
                                 <Button
                                   variant="outline"
                                   className="h-8 px-3 text-xs"
@@ -2891,31 +2930,23 @@ export default function PersonnelDeploymentModule({
                         </>
                       )}
 
-                      {(planGenerated || shortageFlagged) && shortageCount > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs">
-                          <div className="flex items-start gap-2.5">
-                            <AlertTriangle
-                              size={16}
-                              className="mt-0.5 shrink-0 text-rose-400"
-                            />
-                            <div>
-                              <p className="font-semibold text-rose-300">
-                                Crew shortage: need {shortageCount} more,{" "}
-                                {distinctPhasePoolCount} available
-                              </p>
-                              <p className="mt-0.5 text-muted-foreground">
-                                Not enough crew are available for the required
-                                production or onsite shifts.
-                              </p>
-                            </div>
-                          </div>
+                      {(planGenerated || shortageFlagged) && hasShortage && (
+                        <div className="@container flex flex-wrap items-center gap-x-5 gap-y-3 rounded-xl border border-danger/15 bg-danger/5 p-4">
+                          {shortageDetails}
                           <Button
                             variant="danger"
-                            className="h-8 px-3 text-xs"
+                            className="ml-auto shrink-0 @2xl:mt-7"
                             disabled={shortageFlagged || assignmentReadOnly}
-                            onClick={() => {
-                              const result = flagEventCrewShortage(actor, order.eventId)
-                              notify(result.ok ? "Crew shortage flagged." : result.error)
+                            onClick={async () => {
+                              const result = await flagEventCrewShortage(actor, order.eventId)
+                              notify(
+                                result.ok && (result as { savedToStorage?: boolean }).savedToStorage !== false
+                                  ? "Crew shortage flagged."
+                                  : !result.ok
+                                    ? result.error
+                                    : (result as { persistenceWarning?: string }).persistenceWarning ||
+                                      "Unable to save your changes. Please try again.",
+                              )
                             }}
                           >
                             {shortageFlagged
@@ -2941,7 +2972,7 @@ export default function PersonnelDeploymentModule({
                         <div className="flex flex-wrap items-center gap-3">
                           {!canOpenConfirmStep && (
                             <span className="text-xs text-muted-foreground">
-                              {shortageCount > 0
+                              {hasShortage && !qualityInspectionEnabled
                                 ? "Resolve the crew shortage before continuing."
                                 : !planGenerated
                                   ? "Generate a valid crew assignment before continuing."
@@ -3318,22 +3349,9 @@ export default function PersonnelDeploymentModule({
                         )
                       })()}
 
-                      {shortageCount > 0 && (
-                        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs">
-                          <AlertTriangle
-                            size={16}
-                            className="mt-0.5 shrink-0 text-rose-400"
-                          />
-                          <div>
-                            <p className="font-semibold text-rose-300">
-                              Crew shortage: need {shortageCount} more,{" "}
-                              {distinctPhasePoolCount} available
-                            </p>
-                            <p className="mt-0.5 text-muted-foreground">
-                              Resolve coverage before confirming this
-                              assignment.
-                            </p>
-                          </div>
+                      {hasShortage && (
+                        <div className="@container flex rounded-xl border border-danger/15 bg-danger/5 p-4">
+                          {shortageDetails}
                         </div>
                       )}
 
@@ -3402,6 +3420,7 @@ export default function PersonnelDeploymentModule({
       {crewAvailabilityOpen && !embedded && (
         <CrewAvailabilityModal
           open={crewAvailabilityOpen}
+          initialDate={eventDateKey}
           onClose={() => setCrewAvailabilityOpen(false)}
           state={state}
           availableCrew={availableCrew}

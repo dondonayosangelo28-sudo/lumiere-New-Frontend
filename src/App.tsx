@@ -90,8 +90,8 @@ export default function App() {
   }, [resetRoute])
   const account = useSession(onForcedSignOut)
 
-  const logout = () => {
-    signOut()
+  const logout = async () => {
+    await signOut()
     resetRoute()
     window.scrollTo({ top: 0 })
   }
@@ -102,8 +102,8 @@ export default function App() {
     <Suspense fallback={null}>
       <PrototypeTools
         // Opening an invite simulates the invited person, so the admin preview signs out.
-        openInvitation={(token) => (signOut(), navigate('/set-password', token))}
-        openRecovery={() => (signOut(), navigate('/forgot-password'))}
+        openInvitation={async (token) => { await signOut(); navigate('/set-password', token) }}
+        openRecovery={async () => { await signOut(); navigate('/forgot-password') }}
         onReset={() => (setNotice(signOutForDemoReset()), setProjects(seedProjects), setDeletedProjects(seedDeletedProjects), resetRoute())}
         inSettings={crewSettingsTools}
       />
@@ -129,7 +129,7 @@ export default function App() {
       {route === 'security' && <SecurityPage key={securityIntent ? intent!.id : 'security'} account={account} go={go} onLogout={logout} initialTab={securityIntent?.tab} initialFailedLast24h={securityIntent?.failedLast24h} />}
       {route === 'audit-logs' && <AuditLogsPage account={account} go={go} />}
       {route.startsWith('module-') && !isEventManagerRoute(route) && <RoleModulePage account={account} route={route} go={go} onLogout={logout} />}
-      {isEventManagerRoute(route) && <EventManager key={`${account.id}:${account.email}:${route}`} route={route} user={{ name: accountName(account), email: account.email }} />}
+      {isEventManagerRoute(route) && <EventManager key={`${account.id}:${route}`} route={route} user={{ accountId: account.id, name: accountName(account), email: account.email }} />}
       {route === 'accounts' && <AccountsPage key={accountsIntent ? intent!.id : 'accounts'} actor={account} onHome={home} openAccountId={openAccountId} onOpened={() => setOpenAccountId(null)} initialRole={accountsIntent?.role} initialStatus={accountsIntent?.status} />}
       {route === 'accounts-deleted' && <AccountsPage key="deleted" deleted actor={account} onHome={home} />}
       {route === 'projects' && <ProjectsPage {...projectProps} />}

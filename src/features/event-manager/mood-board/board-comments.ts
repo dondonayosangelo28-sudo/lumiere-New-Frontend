@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { currentAccount } from "../../../auth/session"
+import { sameAccountId } from "../../../auth/identity"
+import { verifiedStorageSetItem } from "../../../operations/storage-errors"
 import { accountName, type Account } from "../../../auth/store"
 import type { Pin } from "../model"
 import { PAGE_H, pinHeight, pinWidthPct } from "./Board"
@@ -24,6 +26,7 @@ export interface BoardNote {
   pinId?: string
   offsetX?: number
   offsetY?: number
+  authorAccountId?: number
   authorName: string
   authorEmail: string
   body: string
@@ -33,47 +36,54 @@ export interface BoardNote {
 const STORAGE_KEY = "lumiere-mood-board-comments-v1"
 const listeners = new Set<() => void>()
 let cachedRaw: string | null = null
-let cachedNotes: BoardNote[] = []
+let cachedEntries: unknown[] = []
 let revision = 0
 
+function readEntries(): unknown[] {
+  if (typeof window === "undefined") return []
+  const raw = window.localStorage.getItem(STORAGE_KEY)
+  if (raw === cachedRaw) return cachedEntries
+  const parsed: unknown = raw === null ? [] : JSON.parse(raw)
+  if (!Array.isArray(parsed)) throw new Error("Could not read mood board comments.")
+  cachedRaw = raw
+  cachedEntries = parsed
+  return parsed
+}
+
+function isBoardNote(entry: unknown): entry is BoardNote {
+  const n = entry as Partial<BoardNote> | null
+  return typeof n?.id === "string" && typeof n.boardId === "string" &&
+    typeof n.page === "number" && typeof n.x === "number" &&
+    typeof n.y === "number" && typeof n.body === "string"
+}
+
+// Standalone themes are private. Starter IDs repeat across accounts. Startup
+// migration supplies authorAccountId only for unambiguously identified authors.
+function accessibleTo(note: BoardNote, accountId?: number): boolean {
+  return !(note.boardId.startsWith("theme:") || note.boardId.startsWith("theme-draft:")) ||
+    sameAccountId(note.authorAccountId, accountId)
+}
+
 function readNotes(): BoardNote[] {
-  if (typeof window === "undefined") return cachedNotes
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (raw === cachedRaw) return cachedNotes
-    cachedRaw = raw
-    if (!raw) {
-      cachedNotes = []
-      return cachedNotes
-    }
-    const parsed = JSON.parse(raw)
-    cachedNotes = Array.isArray(parsed)
-      ? parsed.filter(
-          (entry): entry is BoardNote =>
-            Boolean(entry) &&
-            typeof entry.id === "string" &&
-            typeof entry.boardId === "string" &&
-            typeof entry.page === "number" &&
-            typeof entry.x === "number" &&
-            typeof entry.y === "number" &&
-            typeof entry.body === "string",
-        )
-      : []
-    return cachedNotes
-  } catch {
-    return cachedNotes
-  }
+  const accountId = currentAccount()?.id
+  return readEntries().filter(isBoardNote).filter(n => accessibleTo(n, accountId))
+}
+
+function writeEntries(next: unknown[]): void {
+  const serialized = JSON.stringify(next)
+  verifiedStorageSetItem(window.localStorage, STORAGE_KEY, serialized)
+  cachedRaw = serialized
+  cachedEntries = next
+  revision += 1
+  for (const listener of listeners) listener()
 }
 
 function writeNotes(next: BoardNote[]): void {
-  cachedNotes = next
-  const serialized = JSON.stringify(next)
-  cachedRaw = serialized
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(STORAGE_KEY, serialized)
-  }
-  revision += 1
-  for (const listener of listeners) listener()
+  const accountId = currentAccount()?.id
+  // Keep other owners' notes and unrecognized legacy records through undo,
+  // page deletion, and draft saves as well as ordinary comment edits.
+  const preserved = readEntries().filter(n => !isBoardNote(n) || !accessibleTo(n, accountId))
+  writeEntries([...preserved, ...next.filter(n => accessibleTo(n, accountId))])
 }
 
 function subscribe(listener: () => void): () => void {
@@ -115,9 +125,12 @@ export { getDraftBoardId, getPitchBoardId, resolveOrderMoodBoardId }
 
 export function useBoardNotes(boardId?: string): BoardNote[] {
   useSyncExternalStore(subscribe, getRevision)
-  const all = readNotes()
   if (!boardId) return []
-  return all.filter((n) => n.boardId === boardId)
+  try {
+    return readNotes().filter((n) => n.boardId === boardId)
+  } catch {
+    return []
+  }
 }
 
 export function resolveNoteCoords(
@@ -172,6 +185,7 @@ export function createBoardNote(input: {
           offsetY: input.offsetY ?? 0.5,
         }
       : {}),
+    authorAccountId: account.id,
     authorName: accountName(account),
     authorEmail: account.email,
     body,
@@ -213,6 +227,22 @@ export function getBoardNotesSnapshot(boardId: string): BoardNote[] {
 export function replaceBoardNotes(boardId: string, boardNotes: BoardNote[]): void {
   const others = readNotes().filter((n) => n.boardId !== boardId)
   writeNotes([...others, ...boardNotes.map((n) => ({ ...n }))])
+}
+
+export function removeDeletedPitchNotes(boardId: string): void {
+  if (!boardId.startsWith("pitch:") && !boardId.startsWith("pitch-draft:")) return
+  const notes = readEntries()
+  const remaining = notes.filter(note => (note as Partial<BoardNote> | null)?.boardId !== boardId)
+  if (remaining.length !== notes.length) writeEntries(remaining)
+}
+
+export function removeDeletedThemeNotes(themeId: string, accountId: number): void {
+  const notes = readEntries()
+  const remaining = notes.filter(entry => {
+    const note = entry as Partial<BoardNote> | null
+    return note?.boardId !== "theme:" + themeId || !sameAccountId(note.authorAccountId, accountId)
+  })
+  if (remaining.length !== notes.length) writeEntries(remaining)
 }
 
 export function removePageNotes(boardId: string, pageIndex: number): void {

@@ -8,7 +8,9 @@ import {
   type OperationsStoreState,
   type WorkerContributionLog,
 } from "../../operations/store"
+import type { AccountIdentityRef } from "../../auth/identity"
 import { crewWorkDays } from "../../operations/crew-plan"
+import { matchesAccountRef, toActorIdentityRef } from "../../operations/identity-helpers"
 import {
   dispatchDay,
   getGroundCrewWorkspaceData,
@@ -16,7 +18,6 @@ import {
   getOnsiteRosterForEvent,
   formatManilaTime,
   formatManilaTimeRange,
-  normalizeEmail,
   type EventScopeInfo,
   type JobScopeInfo,
 } from "./ground-crew-model"
@@ -81,12 +82,15 @@ export function attendanceFor(
     ? getProductionRosterForJob(job, order)
     : getOnsiteRosterForEvent(order)
   const members = roster
-    .filter((m) => crewWorkDays(order, m.crewEmail, job).includes(day))
+    .filter((m) => crewWorkDays(order, { accountId: m.crewAccountId, email: m.crewEmail }, job).includes(day))
     .map((m) => ({
       ...m,
       log: logs.find(
         (l) =>
-          l.manilaDate === day && normalizeEmail(l.crewEmail) === m.crewEmail,
+          l.manilaDate === day && matchesAccountRef(
+            { accountId: l.crewAccountId, email: l.crewEmail },
+            { accountId: m.crewAccountId, email: m.crewEmail },
+          ),
       ),
     }))
   const pending = members.find((m) => m.log?.status === "Sent back")
@@ -215,8 +219,13 @@ function checkpoints(state: OperationsStoreState, scope: EventScopeInfo) {
   return { items, names, stages, locks }
 }
 
-export function buildWorkspace(state: OperationsStoreState, email: string, now = Date.now()) {
-  const data = getGroundCrewWorkspaceData(state, email)
+export function buildWorkspace(
+  state: OperationsStoreState,
+  workerOrEmail: string | AccountIdentityRef,
+  now = Date.now(),
+) {
+  const actorRef = toActorIdentityRef(workerOrEmail)
+  const data = getGroundCrewWorkspaceData(state, actorRef)
   const { todayKey } = data
   const marks: Record<string, ("Present" | "Absent" | "No report")[]> = {}
   const entries = data.eventScopes.map((scope, index) => {
@@ -259,17 +268,17 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
         }
       },
     )
-    const onsiteDays = crewWorkDays(order, email).sort()
+    const onsiteDays = crewWorkDays(order, actorRef).sort()
     const days = [
       ...new Set([
         ...onsiteDays,
-        ...assignedJobs.flatMap((j) => crewWorkDays(order, email, j.job)),
+        ...assignedJobs.flatMap((j) => crewWorkDays(order, actorRef, j.job)),
       ]),
     ]
     const eventMarks: typeof marks = {}
     function addMarks(logs?: WorkerContributionLog[]) {
       for (const l of logs ?? []) {
-        if (normalizeEmail(l.crewEmail) !== normalizeEmail(email)) continue
+        if (!matchesAccountRef({ accountId: l.crewAccountId, email: l.crewEmail }, actorRef)) continue
         const list = (marks[l.manilaDate] ??= [])
         const mark =
           l.status === "Sent back"
@@ -357,7 +366,7 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
     function addAttendance(js?: JobScopeInfo) {
       const logs = js ? js.job.contributions : order.eventContributions
       const scheduledDays = qualityInspectionEnabled
-        ? crewWorkDays(order, email, js?.job).sort()
+        ? crewWorkDays(order, actorRef, js?.job).sort()
         : []
       const inspectionDay = scheduledDays.find((day) => day >= todayKey) ?? scheduledDays.at(-1)
       const dates = new Set([
@@ -382,7 +391,7 @@ export function buildWorkspace(state: OperationsStoreState, email: string, now =
           row.done,
         )
         if (!window.open && !row.reason && !row.done) continue
-        if (row.members.some((m) => m.crewEmail === normalizeEmail(email)))
+        if (row.members.some((m) => matchesAccountRef({ accountId: m.crewAccountId, email: m.crewEmail }, actorRef)))
           attendance.push(row)
       }
     }

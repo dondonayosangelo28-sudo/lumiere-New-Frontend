@@ -31,7 +31,7 @@ export default function PrototypeTools({
   const now = useNow()
   const otp = prototypeAuth.currentOtp()
   const invite = prototypeAuth.latestInvitationToken()
-  const act = (fn: () => boolean, done: string, missing: string) => setNote(fn() ? done : missing)
+  const act = async (fn: () => Promise<boolean>, done: string, missing: string) => setNote((await fn()) ? done : missing)
 
   const demoActions = [
     { icon: Link2, label: 'Open latest invitation', disabled: !invite, run: () => invite && (openInvitation(invite), setOpen(false)) },
@@ -125,9 +125,9 @@ export default function PrototypeTools({
                     <button
                       type="button"
                       autoFocus
-                      onClick={() => {
+                      onClick={async () => {
                         setConfirmReset(false)
-                        if (!prototypeAuth.reset()) {
+                        if (!(await prototypeAuth.reset())) {
                           setNote('Demo state could not be restored.')
                           return
                         }

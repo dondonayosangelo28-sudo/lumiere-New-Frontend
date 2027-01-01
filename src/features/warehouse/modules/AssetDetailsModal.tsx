@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Calendar, Loader2, MapPin, PackageOpen, Pencil, X } from "lucide-react"
+import { fmtDateTime } from "../../../auth/manilaTime"
+import { resolveAccountDisplay } from "../../../auth/identity"
+import { getState as getAuthState } from "../../../auth/store"
 import OverlayLayer from "../../../components/overlay/OverlayLayer"
 import { Badge, Button, IconButton, cx } from "../../../components/ui/ui"
 import { rentalCatalogOptions } from "../../event-manager/rentals/rental-catalog"
@@ -7,11 +10,26 @@ import { isCutoutImage } from "../background-removal/studio-image"
 import { Visual } from "../../event-manager/shared"
 import type {
   OperationsStoreState,
+  StockAdjustmentRecord,
   WarehouseInventoryItem,
 } from "../../../operations/types"
 import { type AssetUsageRecord, loadAssetUsageHistory } from "./asset-history"
 
 type DetailTab = "overview" | "details" | "history"
+
+function resolveAdjustmentTypeLabel(adj: StockAdjustmentRecord): string {
+  if (adj.adjustmentType) return adj.adjustmentType
+  const totalChanged = adj.previousTotalStock !== adj.newTotalStock
+  const availChanged = adj.previousAvailableStock !== adj.newAvailableStock
+  if (totalChanged && availChanged) return "Total & available stock"
+  if (totalChanged) return "Total stock"
+  return "Available stock"
+}
+
+function formatSignedDelta(delta: number): string {
+  if (delta > 0) return `+${delta}`
+  return String(delta)
+}
 
 function formatEventDate(value: string): string {
   if (!value) return "Date TBD"
@@ -86,15 +104,24 @@ export default function AssetDetailsModal({
     }
   }, [activeTab, item, storeState])
 
+  const assetAdjustments = useMemo(
+    () =>
+      (storeState.stockAdjustments ?? [])
+        .filter((a) => a.assetId === item.assetId)
+        .sort((a, b) => (b.adjustedAt || "").localeCompare(a.adjustedAt || "")),
+    [item.assetId, storeState.stockAdjustments],
+  )
+  const authAccounts = getAuthState().accounts
+
   const isOut = item.availableStock <= 0
   const isLow = !isOut && item.availableStock <= item.reorderThreshold
   const isCutout = isCutoutImage(item.image)
   const stockPercent =
     item.totalStock > 0
       ? Math.min(
-          100,
-          Math.max(0, (item.availableStock / item.totalStock) * 100),
-        )
+        100,
+        Math.max(0, (item.availableStock / item.totalStock) * 100),
+      )
       : 0
 
   const dimensionsLabel =
@@ -380,113 +407,219 @@ export default function AssetDetailsModal({
           )}
 
           {activeTab === "history" && (
-            <div role="tabpanel" aria-label="History" className="space-y-3">
-              {historyError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-300"
-                >
-                  {historyError}
+            <div role="tabpanel" aria-label="History" className="space-y-4">
+              <section aria-label="Stock Adjustment History" className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Stock Adjustment History
+                  </h4>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {assetAdjustments.length}{" "}
+                    {assetAdjustments.length === 1 ? "record" : "records"}
+                  </span>
                 </div>
-              )}
 
-              {historyLoading ? (
-                <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line bg-card/50 py-12 text-xs text-muted-foreground">
-                  <Loader2 className="size-5 animate-spin text-foreground/80" />
-                  <span>Loading event usage &amp; dispatch records...</span>
-                </div>
-              ) : historyRecords.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line py-12 text-center text-sm text-muted-foreground">
-                  No event usage or reservation records for this asset yet.
-                </div>
-              ) : (
-                <ul className="space-y-3" aria-label="Asset event history">
-                  {historyRecords.map((record) => (
-                    <li
-                      key={`${record.eventId}-${record.usageKind}`}
-                      className="rounded-xl border border-line bg-card/65 p-4"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-foreground">
-                            {record.eventTitle}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                            <span className="inline-flex items-center gap-1">
-                              <Calendar className="size-3.5" aria-hidden />
-                              {formatEventDate(record.date)}
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <MapPin className="size-3.5" aria-hidden />
-                              {record.venue}
-                            </span>
-                          </div>
-                        </div>
+                {assetAdjustments.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line py-6 text-center text-xs text-muted-foreground">
+                    No manual stock adjustments recorded for this asset yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-line bg-card/65">
+                    <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-line text-[11px] font-semibold text-muted-foreground">
+                          <th className="px-3 py-2">Date and time</th>
+                          <th className="px-3 py-2">Adjustment</th>
+                          <th className="px-3 py-2">Previous</th>
+                          <th className="px-3 py-2">Updated</th>
+                          <th className="px-3 py-2">Difference</th>
+                          <th className="px-3 py-2">Adjusted by</th>
+                          <th className="px-3 py-2">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {assetAdjustments.map((adj) => {
+                          const totalDiff =
+                            adj.totalDelta ??
+                            adj.newTotalStock - adj.previousTotalStock
+                          const availDiff =
+                            adj.availableDelta ??
+                            adj.newAvailableStock - adj.previousAvailableStock
+                          const primaryDiff =
+                            availDiff !== 0 ? availDiff : totalDiff
+                          const diffClass =
+                            primaryDiff > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : primaryDiff < 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-muted-foreground"
+                          const actorDisplay = resolveAccountDisplay(
+                            {
+                              accountId: adj.adjustedByAccountId,
+                              name: adj.adjustedByName,
+                              email: adj.adjustedByEmail,
+                            },
+                            authAccounts,
+                          )
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge
-                            tone={
-                              record.usageKind === "confirmed"
-                                ? "success"
-                                : "neutral"
-                            }
-                          >
-                            {record.usageKind === "confirmed"
-                              ? "Confirmed Usage"
-                              : "Reservation"}
-                          </Badge>
-                          <Badge tone={record.statusTone}>
-                            {record.statusLabel}
-                          </Badge>
-                        </div>
-                      </div>
+                          return (
+                            <tr key={adj.id} className="align-top">
+                              <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-muted-foreground">
+                                {adj.adjustedAt && Number.isFinite(Date.parse(adj.adjustedAt))
+                                  ? fmtDateTime(Date.parse(adj.adjustedAt))
+                                  : adj.adjustedAt || "Unknown"}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 font-medium text-foreground">
+                                {resolveAdjustmentTypeLabel(adj)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-muted-foreground">
+                                {Number.isFinite(adj.previousTotalStock) &&
+                                  Number.isFinite(adj.previousAvailableStock)
+                                  ? `T: ${adj.previousTotalStock} · A: ${adj.previousAvailableStock}`
+                                  : "Unknown"}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 tabular-nums font-medium text-foreground">
+                                {Number.isFinite(adj.newTotalStock) &&
+                                  Number.isFinite(adj.newAvailableStock)
+                                  ? `T: ${adj.newTotalStock} · A: ${adj.newAvailableStock}`
+                                  : "Unknown"}
+                              </td>
+                              <td
+                                className={cx(
+                                  "whitespace-nowrap px-3 py-2.5 tabular-nums font-semibold",
+                                  diffClass,
+                                )}
+                              >
+                                {totalDiff !== 0 && availDiff !== 0
+                                  ? `T: ${formatSignedDelta(totalDiff)} · A: ${formatSignedDelta(availDiff)}`
+                                  : formatSignedDelta(primaryDiff)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-foreground">
+                                {actorDisplay.name}
+                              </td>
+                              <td className="max-w-[200px] px-3 py-2.5 text-muted-foreground">
+                                {adj.reason?.trim() || "—"}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-xs">
-                        <span className="text-muted-foreground">
-                          {record.usageKind === "confirmed"
-                            ? "Quantity dispatched"
-                            : "Quantity reserved"}
-                          :{" "}
-                          <strong className="font-semibold tabular-nums text-foreground">
-                            {record.quantity !== null
-                              ? `${record.quantity} ${record.unit}`
-                              : "Unknown"}
-                          </strong>
-                        </span>
-                        <span className="text-muted-foreground tabular-nums">
-                          Requested: <strong className="text-foreground">{record.requestedQty}</strong> · Allocated:{" "}
-                          <strong className="text-foreground">{record.allocatedQty}</strong> · Loaded:{" "}
-                          <strong className="text-foreground">
-                            {record.loadedQty !== null ? record.loadedQty : "Unknown"}
-                          </strong>{" "}
-                          · Returned:{" "}
-                          <strong className="text-foreground">
-                            {record.returnedQty !== null ? record.returnedQty : "Unknown"}
-                          </strong>
-                        </span>
-                      </div>
+              <div className="space-y-2.5">
+                <h4 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Event Usage &amp; Reservations
+                </h4>
+                {historyError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-300"
+                  >
+                    {historyError}
+                  </div>
+                )}
 
-                      {record.incidents && record.incidents.length > 0 && (
-                        <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 p-2.5 text-xs space-y-1">
-                          <div className="font-semibold text-danger">
-                            Linked Field Incidents ({record.incidents.length})
-                          </div>
-                          {record.incidents.map((inc) => (
-                            <div key={inc.id} className="text-muted-foreground">
-                              • <strong className="text-foreground">{inc.reportType}</strong> ({inc.quantity} {record.unit}) at{" "}
-                              {inc.checkpoint}: “{inc.description}” ·{" "}
-                              <span className="font-medium text-foreground">
-                                {inc.resolutionStatus}
-                                {inc.resolutionType ? ` (${inc.resolutionType})` : ""}
+                {historyLoading ? (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line bg-card/50 py-12 text-xs text-muted-foreground">
+                    <Loader2 className="size-5 animate-spin text-foreground/80" />
+                    <span>Loading event usage &amp; dispatch records...</span>
+                  </div>
+                ) : historyRecords.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line py-12 text-center text-sm text-muted-foreground">
+                    No event usage or reservation records for this asset yet.
+                  </div>
+                ) : (
+                  <ul className="space-y-3" aria-label="Asset event history">
+                    {historyRecords.map((record) => (
+                      <li
+                        key={`${record.eventId}-${record.usageKind}`}
+                        className="rounded-xl border border-line bg-card/65 p-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-foreground">
+                              {record.eventTitle}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="size-3.5" aria-hidden />
+                                {formatEventDate(record.date)}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="size-3.5" aria-hidden />
+                                {record.venue}
                               </span>
                             </div>
-                          ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              tone={
+                                record.usageKind === "confirmed"
+                                  ? "success"
+                                  : "neutral"
+                              }
+                            >
+                              {record.usageKind === "confirmed"
+                                ? "Confirmed Usage"
+                                : "Reservation"}
+                            </Badge>
+                            <Badge tone={record.statusTone}>
+                              {record.statusLabel}
+                            </Badge>
+                          </div>
                         </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
+
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-xs">
+                          <span className="text-muted-foreground">
+                            {record.usageKind === "confirmed"
+                              ? "Quantity dispatched"
+                              : "Quantity reserved"}
+                            :{" "}
+                            <strong className="font-semibold tabular-nums text-foreground">
+                              {record.quantity !== null
+                                ? `${record.quantity} ${record.unit}`
+                                : "Unknown"}
+                            </strong>
+                          </span>
+                          <span className="text-muted-foreground tabular-nums">
+                            Requested: <strong className="text-foreground">{record.requestedQty}</strong> · Allocated:{" "}
+                            <strong className="text-foreground">{record.allocatedQty}</strong> · Loaded:{" "}
+                            <strong className="text-foreground">
+                              {record.loadedQty !== null ? record.loadedQty : "Unknown"}
+                            </strong>{" "}
+                            · Returned:{" "}
+                            <strong className="text-foreground">
+                              {record.returnedQty !== null ? record.returnedQty : "Unknown"}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {record.incidents && record.incidents.length > 0 && (
+                          <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 p-2.5 text-xs space-y-1">
+                            <div className="font-semibold text-danger">
+                              Linked Field Incidents ({record.incidents.length})
+                            </div>
+                            {record.incidents.map((inc) => (
+                              <div key={inc.id} className="text-muted-foreground">
+                                • <strong className="text-foreground">{inc.reportType}</strong> ({inc.quantity} {record.unit}) at{" "}
+                                {inc.checkpoint}: “{inc.description}” ·{" "}
+                                <span className="font-medium text-foreground">
+                                  {inc.resolutionStatus}
+                                  {inc.resolutionType ? ` (${inc.resolutionType})` : ""}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           )}
         </div>

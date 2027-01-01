@@ -9,8 +9,10 @@ import { passwordError } from '../../auth/passwordPolicy'
 import { authMessage } from '../../auth/messages'
 import { isAuthError } from '../../auth/types'
 import { accountName, type Account } from '../../auth/store'
+import { normalizeAccountId } from '../../auth/identity'
 import { canAccess } from '../../auth/roleConfig'
 import { AccessDenied } from '../dashboard/RoleViews'
+import { getStorageErrorMessage, STORAGE_MESSAGES, verifiedStorageSetItem } from '../../operations/storage-errors'
 
 type Tab = 'settings-profile' | 'settings-security' | 'settings-app'
 
@@ -119,15 +121,19 @@ function Security({ fullWidthMobileSubmit = false }: { fullWidthMobileSubmit?: b
           <p className="text-xs text-muted-foreground">Update your password to keep your account secure</p>
         </div>
       </div>
-      <div className="mt-7 flex max-w-md flex-col gap-4">
-        <PasswordInput label="Current Password" autoComplete="current-password" value={cur} onChange={setCur} error={errors.cur} disabled={busy} />
-        <PasswordInput label="New Password" value={next} onChange={setNext} error={errors.next} describedBy="change-requirements" disabled={busy} />
-        <PasswordInput label="Confirm New Password" value={conf} onChange={setConf} error={errors.conf} disabled={busy} />
-        <PasswordRequirements id="change-requirements" password={next} confirm={conf} />
-        {errors.form && <Notice tone="error">{errors.form}</Notice>}
-      </div>
-      <div className="mt-5 flex items-center justify-end">
-        <Button type="submit" disabled={busy} aria-busy={busy} className={fullWidthMobileSubmit ? 'w-full lg:w-auto' : undefined}>{busy ? 'Updating password…' : 'Change Password'}</Button>
+      <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-x-8 lg:gap-y-5">
+        <div className="flex flex-col gap-4 lg:col-start-1 lg:row-start-1 lg:gap-5">
+          <PasswordInput label="Current Password" autoComplete="current-password" value={cur} onChange={setCur} error={errors.cur} disabled={busy} />
+          <PasswordInput label="New Password" value={next} onChange={setNext} error={errors.next} describedBy="change-requirements" disabled={busy} />
+          <PasswordInput label="Confirm New Password" value={conf} onChange={setConf} error={errors.conf} disabled={busy} />
+          {errors.form && <Notice tone="error">{errors.form}</Notice>}
+        </div>
+        <div className="lg:col-start-2 lg:row-start-1 lg:row-span-2">
+          <PasswordRequirements id="change-requirements" password={next} confirm={conf} />
+        </div>
+        <div className="flex items-center justify-end lg:col-start-1 lg:row-start-2">
+          <Button type="submit" disabled={busy} aria-busy={busy} className={fullWidthMobileSubmit ? 'w-full lg:w-auto' : undefined}>{busy ? 'Updating password…' : 'Change Password'}</Button>
+        </div>
       </div>
     </form>
   )
@@ -151,51 +157,121 @@ const DEFAULT_APP_PREFERENCES: AppPreferencesState = {
 
 const PREF_EVENT = 'lumiere:app-preferences'
 
-function prefsStorageKey(email?: string) {
-  const normalized = email?.trim().toLowerCase()
-  return normalized ? `lumiere.app.preferences.${normalized}` : 'lumiere.app.preferences'
+function prefsStorageKey(accountId: number) {
+  return 'lumiere.app.preferences.v2:' + accountId
 }
 
-export function readAppPreferences(email?: string): AppPreferencesState {
-  if (typeof window === 'undefined') return DEFAULT_APP_PREFERENCES
+type PrefsReadStatus = 'valid' | 'missing' | 'corrupted' | 'inaccessible'
+
+function readAppPreferencesWithStatus(accountId: number | null): {
+  status: PrefsReadStatus
+  prefs: AppPreferencesState
+} {
+  if (typeof window === 'undefined' || accountId === null) {
+    return { status: 'inaccessible', prefs: DEFAULT_APP_PREFERENCES }
+  }
+  let raw: string | null = null
   try {
-    const raw = window.localStorage.getItem(prefsStorageKey(email))
-    if (!raw) return DEFAULT_APP_PREFERENCES
+    raw = window.localStorage.getItem(prefsStorageKey(accountId))
+  } catch {
+    return { status: 'inaccessible', prefs: DEFAULT_APP_PREFERENCES }
+  }
+  if (raw === null) {
+    return { status: 'missing', prefs: DEFAULT_APP_PREFERENCES }
+  }
+  try {
     const parsed = JSON.parse(raw) as Partial<AppPreferencesState>
-    return { ...DEFAULT_APP_PREFERENCES, ...parsed }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { status: 'corrupted', prefs: DEFAULT_APP_PREFERENCES }
+    }
+    return { status: 'valid', prefs: { ...DEFAULT_APP_PREFERENCES, ...parsed } }
   } catch {
-    return DEFAULT_APP_PREFERENCES
+    return { status: 'corrupted', prefs: DEFAULT_APP_PREFERENCES }
   }
 }
 
-export function writeAppPreferences(next: AppPreferencesState, email?: string) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(prefsStorageKey(email), JSON.stringify(next))
-    window.dispatchEvent(new CustomEvent(PREF_EVENT, { detail: { email: email?.trim().toLowerCase() } }))
-  } catch {
-    // ignore storage quota errors
+export function readAppPreferences(emailOrAccountId?: string | number | null, email?: string): AppPreferencesState {
+  if (typeof window === 'undefined') return DEFAULT_APP_PREFERENCES
+  const accountId = normalizeAccountId(emailOrAccountId)
+  return readAppPreferencesWithStatus(accountId).prefs
+}
+
+export function writeAppPreferences(
+  next: AppPreferencesState,
+  emailOrAccountId?: string | number | null,
+  email?: string,
+): { ok: true } | { ok: false; error: string } {
+  if (typeof window === 'undefined') return { ok: true }
+  const accountId = normalizeAccountId(emailOrAccountId)
+  if (accountId === null) {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
   }
+  const current = readAppPreferencesWithStatus(accountId)
+  if (current.status === 'corrupted') {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
+  }
+  if (current.status === 'inaccessible') {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
+  }
+  try {
+    verifiedStorageSetItem(window.localStorage, prefsStorageKey(accountId), JSON.stringify(next))
+    window.dispatchEvent(
+      new CustomEvent(PREF_EVENT, {
+        detail: { accountId, email: email?.trim().toLowerCase() },
+      }),
+    )
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: getStorageErrorMessage(err) }
+  }
+}
+
+export function updateAppPreferences(
+  patch: Partial<AppPreferencesState>,
+  emailOrAccountId?: string | number | null,
+  email?: string,
+): { ok: true; prefs: AppPreferencesState } | { ok: false; error: string } {
+  if (typeof window === 'undefined') {
+    return { ok: true, prefs: { ...DEFAULT_APP_PREFERENCES, ...patch } }
+  }
+  const accountId = normalizeAccountId(emailOrAccountId)
+  if (accountId === null) {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
+  }
+  const current = readAppPreferencesWithStatus(accountId)
+  if (current.status === 'corrupted') {
+    return { ok: false, error: STORAGE_MESSAGES.saveFailed }
+  }
+  if (current.status === 'inaccessible') {
+    return { ok: false, error: STORAGE_MESSAGES.unavailable }
+  }
+  const merged = { ...current.prefs, ...patch }
+  const res = writeAppPreferences(merged, accountId, email)
+  if (!res.ok) return res
+  return { ok: true, prefs: merged }
 }
 
 export function AppPreferencesList({
+  accountId,
   email,
   compact = false,
   dark,
   setDark,
 }: {
+  accountId?: number | string | null
   email?: string
   compact?: boolean
   dark?: boolean
   setDark?: (v: boolean) => void
 }) {
-  const [s, setS] = useState<AppPreferencesState>(() => readAppPreferences(email))
+  const notify = useNotify()
+  const [s, setS] = useState<AppPreferencesState>(() => readAppPreferences(accountId, email))
   useEffect(() => {
-    setS(readAppPreferences(email))
-    const onSync = () => setS(readAppPreferences(email))
+    setS(readAppPreferences(accountId, email))
+    const onSync = () => setS(readAppPreferences(accountId, email))
     window.addEventListener(PREF_EVENT, onSync)
     return () => window.removeEventListener(PREF_EVENT, onSync)
-  }, [email])
+  }, [accountId, email])
 
   const rows: [keyof AppPreferencesState, string, string][] = [
     ['email', 'Email notifications', 'Receive account and activity updates by email'],
@@ -235,9 +311,12 @@ export function AppPreferencesList({
             label={title}
             checked={s[k]}
             onChange={(v) => {
-              const next = { ...s, [k]: v }
-              setS(next)
-              writeAppPreferences(next, email)
+              const res = updateAppPreferences({ [k]: v }, accountId, email)
+              if (!res.ok) {
+                notify({ tone: 'error', text: res.error })
+                return
+              }
+              setS(res.prefs)
             }}
           />
         </li>
@@ -247,11 +326,13 @@ export function AppPreferencesList({
 }
 
 function AppSettings({
+  accountId,
   email,
   dark,
   setDark,
   showHeader = true,
 }: {
+  accountId?: number | string | null
   email?: string
   dark?: boolean
   setDark?: (v: boolean) => void
@@ -268,7 +349,7 @@ function AppSettings({
           </div>
         </div>
       )}
-      <AppPreferencesList email={email} compact={!showHeader} dark={dark} setDark={setDark} />
+      <AppPreferencesList accountId={accountId} email={email} compact={!showHeader} dark={dark} setDark={setDark} />
     </>
   )
 }
@@ -457,7 +538,7 @@ export default function SettingsPage({
               <Card className="p-5 sm:p-6">
                 {detailTab === 'settings-profile' && <Profile key={account.id} account={account} mobileCrew />}
                 {detailTab === 'settings-security' && <Security fullWidthMobileSubmit />}
-                {detailTab === 'settings-app' && <AppSettings email={account.email} dark={dark} setDark={setDark} showHeader={false} />}
+                {detailTab === 'settings-app' && <AppSettings accountId={account.id} email={account.email} dark={dark} setDark={setDark} showHeader={false} />}
               </Card>
             </>
           )}
@@ -495,7 +576,7 @@ export default function SettingsPage({
           <Card className="p-5 sm:p-6">
             {tab === 'settings-profile' && <Profile key={account.id} account={account} />}
             {tab === 'settings-security' && <Security />}
-            {tab === 'settings-app' && <AppSettings email={account.email} />}
+            {tab === 'settings-app' && <AppSettings accountId={account.id} email={account.email} />}
           </Card>
         </div>
       </div>

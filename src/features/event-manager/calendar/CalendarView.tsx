@@ -1,3 +1,4 @@
+import { accountMatches } from "../../../auth/identity"
 import {
   useCallback,
   useEffect,
@@ -75,6 +76,7 @@ export interface CalendarViewProps {
   selectedBlock: SelectedBlockInfo | null
   setSelectedBlock: (block: SelectedBlockInfo | null) => void
   activities: CalendarActivity[]
+  currentAccountId?: number | string | null
   currentUserEmail: string
   onCreateActivity: (data: {
     title: string
@@ -114,6 +116,7 @@ export default function CalendarView({
   selectedBlock,
   setSelectedBlock,
   activities,
+  currentAccountId,
   currentUserEmail,
   onCreateActivity,
   onUpdateActivity,
@@ -669,9 +672,11 @@ export default function CalendarView({
                   const targetDate = act.date
                   const startMin = parseClockMinutes(act.startTime, 9 * 60)
                   const isOwnActivity =
-                    !act.createdByEmail ||
-                    act.createdByEmail.trim().toLowerCase() ===
-                    currentUserEmail.trim().toLowerCase()
+                    (!act.createdByAccountId && !act.createdByEmail) ||
+                    accountMatches(
+                      { accountId: act.createdByAccountId, email: act.createdByEmail },
+                      { accountId: currentAccountId, email: currentUserEmail },
+                    )
                   const isCompleted = Boolean(act.completed)
 
                   return (

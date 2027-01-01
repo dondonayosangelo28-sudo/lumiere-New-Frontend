@@ -23,6 +23,7 @@ import {
   evaluateApprovedEventCancellation,
   useOperationsStore,
 } from "../../operations/store"
+import { normalizeAccountId, requireAccountId } from "../../auth/identity"
 import { NavigationContext } from "../../components/layout/NavigationContext"
 import { parseDate } from "../../components/ui/calendarDates"
 import CalendarView from "./calendar/CalendarView"
@@ -104,7 +105,7 @@ const pageCopy: Record<EventManagerView, { title: string; copy: string }> = {
 }
 
 const workingKey = (user: StudioUser) =>
-  `lumiere-event-manager-working:${user.email.trim().toLowerCase()}`
+  'lumiere-event-manager-working-v2:' + requireAccountId(user.accountId)
 const copyBrief = (b: Brief): Brief => ({
   ...b,
   pins: b.pins.map((p) => ({ ...p, id: crypto.randomUUID() })),
@@ -131,7 +132,7 @@ export default function EventManager({
   const setFlash = useNotify()
   // A Dashboard shortcut may ask Event Pitches to open a pitch, a theme or a blank brief.
   const [intent] = useState(() =>
-    route === "module-client-pitching" ? peekPitchIntent(user.email) : null,
+    route === "module-client-pitching" ? peekPitchIntent(user) : null,
   )
   const intentHandled = useRef(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
@@ -184,6 +185,9 @@ export default function EventManager({
         id: `act-${crypto.randomUUID()}`,
         ...data,
         completed: false,
+        ...(normalizeAccountId(user.accountId) !== null
+          ? { createdByAccountId: normalizeAccountId(user.accountId)! }
+          : {}),
         createdByEmail: user.email.trim().toLowerCase(),
         createdAt: now,
         updatedAt: now,
@@ -191,7 +195,11 @@ export default function EventManager({
       const next = [...activities, created].sort((a, b) =>
         `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`),
       )
-      writeCalendarActivities(user, next)
+      const res = writeCalendarActivities(user, next)
+      if (!res.ok) {
+        setFlash({ tone: "error", text: res.error })
+        return
+      }
       setActivities(next)
       setCalDay(data.date)
       setCalMonth(parseDate(data.date))
@@ -219,7 +227,11 @@ export default function EventManager({
         .sort((a, b) =>
           `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`),
         )
-      writeCalendarActivities(user, next)
+      const res = writeCalendarActivities(user, next)
+      if (!res.ok) {
+        setFlash({ tone: "error", text: res.error })
+        return
+      }
       setActivities(next)
       setFlash({ tone: "success", text: `Updated “${patch.title}”.` })
     },
@@ -234,10 +246,14 @@ export default function EventManager({
           ? { ...item, completed: !item.completed, updatedAt: now }
           : item,
       )
-      writeCalendarActivities(user, next)
+      const res = writeCalendarActivities(user, next)
+      if (!res.ok) {
+        setFlash({ tone: "error", text: res.error })
+        return
+      }
       setActivities(next)
     },
-    [user, activities],
+    [user, setFlash, activities],
   )
 
   const updateActivityNote = useCallback(
@@ -248,7 +264,11 @@ export default function EventManager({
       const next = activities.map((item) =>
         item.id === id ? { ...item, note, updatedAt: now } : item,
       )
-      writeCalendarActivities(user, next)
+      const res = writeCalendarActivities(user, next)
+      if (!res.ok) {
+        setFlash({ tone: "error", text: res.error })
+        return
+      }
       setActivities(next)
       setFlash({
         tone: "success",
@@ -265,7 +285,11 @@ export default function EventManager({
       const target = activities.find((item) => item.id === id)
       if (!target) return
       const next = activities.filter((item) => item.id !== id)
-      writeCalendarActivities(user, next)
+      const res = writeCalendarActivities(user, next)
+      if (!res.ok) {
+        setFlash({ tone: "error", text: res.error })
+        return
+      }
       setActivities(next)
       setCalSelectedBlock((prev) => (prev?.id === id ? null : prev))
       setFlash({ tone: "success", text: `Removed “${target.title}”.` })
@@ -294,25 +318,29 @@ export default function EventManager({
   // Recover an unsaved working copy left by host navigation or a reload.
   useEffect(() => {
     try {
-      const raw = sessionStorage.getItem(workingKey(user))
+      const primaryKey = workingKey(user)
+      const raw = sessionStorage.getItem(primaryKey)
       if (raw) setRecovered(JSON.parse(raw) as Working)
     } catch {
       /* ignore unreadable working copy */
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.email])
+  }, [user.accountId, user.email])
 
   const onWorking = useCallback(
     (w: Working | null) => {
       try {
-        if (w) sessionStorage.setItem(workingKey(user), JSON.stringify(w))
-        else sessionStorage.removeItem(workingKey(user))
+        const primaryKey = workingKey(user)
+        if (w) sessionStorage.setItem(primaryKey, JSON.stringify(w))
+        else {
+          sessionStorage.removeItem(primaryKey)
+        }
       } catch {
         /* storage unavailable */
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
-    [user.email],
+    [user.accountId, user.email],
   )
 
   useEffect(() => {
@@ -362,7 +390,7 @@ export default function EventManager({
       setDirty(false)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [user.email],
+    [user.accountId, user.email],
   )
   const close = () =>
     guard(() => {
@@ -523,7 +551,7 @@ export default function EventManager({
     guard(() => navigation?.go("module-client-pitching"))
 
   useEffect(() => {
-    if (intent) clearPitchIntent(user.email)
+    if (intent) clearPitchIntent(user)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
@@ -730,6 +758,7 @@ export default function EventManager({
                 selectedBlock={calSelectedBlock}
                 setSelectedBlock={setCalSelectedBlock}
                 activities={activities}
+                currentAccountId={user.accountId}
                 currentUserEmail={user.email}
                 onCreateActivity={createActivity}
                 onUpdateActivity={updateActivity}
@@ -790,10 +819,10 @@ export default function EventManager({
         </p>
         <div className="em-modal-actions">
           <button type="button" className="em-btn em-btn--outline" onClick={() => setDeleteTheme(null)}>Keep mood board</button>
-          <button type="button" className="em-btn em-btn--danger" onClick={() => {
+          <button type="button" className="em-btn em-btn--danger" onClick={async () => {
             if (!deleteTheme) return
             try {
-              deleteThemeBoard(user, deleteTheme.id)
+              await deleteThemeBoard(user, deleteTheme.id)
               setThemeBoards(listThemeBoards(user))
               setFlash({ tone: "success", text: "Mood board deleted." })
               setDeleteTheme(null)

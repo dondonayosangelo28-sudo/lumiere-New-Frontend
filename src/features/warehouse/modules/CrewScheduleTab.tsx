@@ -575,11 +575,11 @@ export default function CrewScheduleTab({
       ? "Enter a short reason (at least 3 characters)."
       : ""
 
-  const handleSendBackSubmit = (reportId: string) => {
+  const handleSendBackSubmit = async (reportId: string) => {
     if (!actor) return
     setSendBackAttempted(true)
     if (sendBackReasonError) return
-    const res = sendBackAttendanceReport(actor, {
+    const res = await sendBackAttendanceReport(actor, {
       reportId,
       reason: sendBackReason,
     })
@@ -595,14 +595,14 @@ export default function CrewScheduleTab({
     }
   }
 
-  const handleManagerEntrySubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleManagerEntrySubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (!actor || !selectedCell || !activeCellData) return
     setManagerAttempted(true)
     if (!managerAttendance || managerReasonError) return
     const primaryTask = activeCellData.tasks[0]
     if (!primaryTask) return
-    const res = enterAttendanceAsManager(actor, {
+    const res = await enterAttendanceAsManager(actor, {
       eventId: primaryTask.eventId,
       jobId: primaryTask.kind === "production" ? primaryTask.jobId : undefined,
       crewEmail: selectedCell.crewEmail,

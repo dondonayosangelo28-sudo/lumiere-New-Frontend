@@ -34,7 +34,7 @@ import {
   type ThemePage,
 } from "./theme-boards"
 
-type StudioUser = { name: string; email: string }
+import type { StudioUser } from '../preview-data'
 type Content = { details: ThemeDetails; pins: Pin[]; boardPages: ThemePage[] }
 
 const blankDetails = (): ThemeDetails => ({
@@ -132,7 +132,7 @@ export default function ThemeBoardEditor({
     setSelected(pin.id)
   }
 
-  const save = () => {
+  const save = async () => {
     if (!getBoardPermissions(false).canEdit) {
       setStatus({ tone: "error", text: "You do not have permission to edit this mood board." })
       return
@@ -148,7 +148,7 @@ export default function ThemeBoardEditor({
     setSaving(true)
     try {
       const c = latest.current
-      const next = saveThemeBoard(user, {
+      const next = await saveThemeBoard(user, {
         id: saved?.id,
         details: { ...c.details, name, category: c.details.category.trim(), description: c.details.description.trim() },
         pins: c.pins,

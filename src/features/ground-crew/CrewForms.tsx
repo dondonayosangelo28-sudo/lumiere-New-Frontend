@@ -33,13 +33,13 @@ export function AttendancePage({
   const members = row.members.map((m) => ({
     ...m,
     present:
-      draft[m.crewEmail] ?? (m.log ? m.log.attendance !== "Absent" : undefined),
+      draft[m.crewAccountId ?? m.crewEmail] ?? (m.log ? m.log.attendance !== "Absent" : undefined),
   }))
   const marked = members.filter((m) => m.present !== undefined)
   const present = marked.filter((m) => m.present).length
-  function submit() {
+  async function submit() {
     if (!row.lead || row.done || marked.length !== members.length) return
-    const result = saveLeadAttendanceRoster(actor, {
+    const result = await saveLeadAttendanceRoster(actor, {
       eventId: row.eventId,
       workGroup: row.group,
       jobId: row.jobId,
@@ -47,6 +47,7 @@ export function AttendancePage({
       entries: members
         .filter((m) => !m.log || m.log.status === "Sent back")
         .map((m) => ({
+          crewAccountId: m.crewAccountId,
           crewEmail: m.crewEmail,
           crewName: m.crewName,
           present: !!m.present,
@@ -73,7 +74,7 @@ export function AttendancePage({
       )}
       <section className="attendance-roster flat-card">
         {members.map((m) => (
-          <div className="attendance-row" key={m.crewEmail}>
+          <div className="attendance-row" key={m.crewAccountId ?? m.crewEmail}>
             <span className="attendance-avatar">
               {m.crewName
                 .split(" ")
@@ -102,7 +103,7 @@ export function AttendancePage({
                     key={String(v)}
                     aria-pressed={m.present === v}
                     className={m.present === v ? "selected" : ""}
-                    onClick={() => setDraft(prev => ({ ...prev, [m.crewEmail]: v }))}
+                    onClick={() => setDraft(prev => ({ ...prev, [m.crewAccountId ?? m.crewEmail]: v }))}
                   >
                     {v ? "Present" : "Absent"}
                   </button>
@@ -152,8 +153,8 @@ export function ProductionPage({
   const job = entry.scope.assignedJobs.find((j) => j.job.id === asset.id)!.job
   const startsLabel =
     !qualityInspectionEnabled && today < asset.starts ? formatShortDateKey(asset.starts) : undefined
-  function saveAsset(jobId: string, count: number) {
-    const result = submitDailyGroupProgressReport(actor, {
+  async function saveAsset(jobId: string, count: number) {
+    const result = await submitDailyGroupProgressReport(actor, {
       jobId,
       eventId: entry.event.id,
       manilaDate: today,
@@ -172,7 +173,7 @@ export function ProductionPage({
       )
       notifyGroundCrewResult(
         notify,
-        submitProductionJobForVerification(actor, {
+        await submitProductionJobForVerification(actor, {
           jobId: asset.id,
           completedQty: asset.count,
           photoUrls,
@@ -227,7 +228,7 @@ export function ProductionPage({
               <textarea
                 id="finished-work-description"
                 placeholder="Describe the completed work"
-                className="w-full min-h-[96px]! rounded-md border border-border bg-field p-3 text-sm text-foreground placeholder:text-[13px] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="w-full min-h-[96px]! rounded-md border border-border bg-field p-3 text-[13px]! text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
               />

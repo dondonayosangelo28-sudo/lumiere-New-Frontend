@@ -75,44 +75,69 @@ type Props = {
   onMarkLoaded: (
     batch: DispatchBatchRecord,
     counts?: Record<string, number>,
-  ) => { ok: boolean; error?: string; alreadyRecorded?: boolean } | void
-  onMarkInTransit: (batch: DispatchBatchRecord) => void
-  onMarkDelivered: (batch: DispatchBatchRecord, evidence?: { photoUrl?: string; notes?: string }) => void
+  ) =>
+    | Promise<{ ok: boolean; error?: string; alreadyRecorded?: boolean } | void>
+    | { ok: boolean; error?: string; alreadyRecorded?: boolean }
+    | void
+  onMarkInTransit: (batch: DispatchBatchRecord) => void | Promise<void>
+  onMarkDelivered: (batch: DispatchBatchRecord, evidence?: { photoUrl?: string; notes?: string }) => void | Promise<void>
   onRecordArrival?: (
     batch: DispatchBatchRecord,
     checkpoint: "Venue Arrival" | "Warehouse Arrival",
     evidence: { photoUrl: string; notes: string },
-  ) => {
-    ok: boolean
-    error?: string
-    savedToStorage?: boolean
-    persistenceWarning?: string
-  } | void
+  ) =>
+    | Promise<{
+        ok: boolean
+        error?: string
+        savedToStorage?: boolean
+        persistenceWarning?: string
+      } | void>
+    | {
+        ok: boolean
+        error?: string
+        savedToStorage?: boolean
+        persistenceWarning?: string
+      }
+    | void
   onRetryPersistArrival?: (
     batch: DispatchBatchRecord,
     checkpoint: "Venue Arrival" | "Warehouse Arrival",
-  ) => { status: "saved" | "pending" | "error"; error?: string }
+  ) =>
+    | { status: "saved" | "pending" | "error"; error?: string }
+    | Promise<{ status: "saved" | "pending" | "error"; error?: string }>
   onStartReturn: (
     batch: DispatchBatchRecord,
     evidence: { photoUrls: string[]; notes: string },
-  ) => {
-    ok: boolean
-    error?: string
-    alreadyRecorded?: boolean
-    alreadyConfirmed?: boolean
-    savedToStorage?: boolean
-    persistenceWarning?: string
-  } | void
+  ) =>
+    | Promise<{
+        ok: boolean
+        error?: string
+        alreadyRecorded?: boolean
+        alreadyConfirmed?: boolean
+        savedToStorage?: boolean
+        persistenceWarning?: string
+      } | void>
+    | {
+        ok: boolean
+        error?: string
+        alreadyRecorded?: boolean
+        alreadyConfirmed?: boolean
+        savedToStorage?: boolean
+        persistenceWarning?: string
+      }
+    | void
   onRetryPersistPullOut?: (
     batch: DispatchBatchRecord,
-  ) => { status: "saved" | "pending" | "error"; error?: string }
-  onMarkReturnInTransit: (batch: DispatchBatchRecord) => void
-  onMarkReturned: (batch: DispatchBatchRecord) => void
+  ) =>
+    | { status: "saved" | "pending" | "error"; error?: string }
+    | Promise<{ status: "saved" | "pending" | "error"; error?: string }>
+  onMarkReturnInTransit: (batch: DispatchBatchRecord) => void | Promise<void>
+  onMarkReturned: (batch: DispatchBatchRecord) => void | Promise<void>
   onUpdateBatch: (
     batch: DispatchBatchRecord,
     patch: { vehicleType: string; plateNumber: string; driverName: string; handoffNotes?: string },
-  ) => BatchUpdateResult
-  onRetryPersistBatch: (batch: DispatchBatchRecord) => BatchUpdateResult
+  ) => BatchUpdateResult | Promise<BatchUpdateResult>
+  onRetryPersistBatch: (batch: DispatchBatchRecord) => BatchUpdateResult | Promise<BatchUpdateResult>
   onDeleteBatch: (batch: DispatchBatchRecord) => void
   onExportPdf: () => void
   onExportCsv: () => void
@@ -999,7 +1024,7 @@ export default function DispatchWorkspace({
     setEditError(null)
   }
 
-  const submitBatchEdit = () => {
+  const submitBatchEdit = async () => {
     if (!editingBatch) return
     const latestBatch = batches.find((item) => item.id === editingBatch.id) ?? editingBatch
     const inReturn = isBatchReturnPhase(latestBatch) && latestBatch.direction === "outbound"
@@ -1012,8 +1037,8 @@ export default function DispatchWorkspace({
       currentPlate === editPlate.trim() &&
       currentDriver === (editDriver.trim() || "Unassigned")
     const outcome = isUnchangedInMemory
-      ? onRetryPersistBatch(latestBatch)
-      : onUpdateBatch(latestBatch, {
+      ? await onRetryPersistBatch(latestBatch)
+      : await onUpdateBatch(latestBatch, {
         vehicleType: editVehicle,
         plateNumber: editPlate,
         driverName: editDriver,
@@ -1325,7 +1350,7 @@ export default function DispatchWorkspace({
         {loadingPromptBatch && (
           <form
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
               const parsedCounts: Record<string, number> = {}
               for (const item of loadingPromptBatch.items) {
@@ -1340,7 +1365,7 @@ export default function DispatchWorkspace({
                 parsedCounts[item.manifestLineId] = num
               }
               setLoadingError(null)
-              const res = onMarkLoaded(loadingPromptBatch, parsedCounts)
+              const res = await onMarkLoaded(loadingPromptBatch, parsedCounts)
               if (res && !res.ok) {
                 setLoadingError(res.error || "Could not mark truck as loaded.")
                 return
@@ -1475,12 +1500,12 @@ export default function DispatchWorkspace({
         {pullOutPromptBatch && (
           <form
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
               if (pullOutCompressing || pullOutPhotos.length === 0) return
               if (pullOutPendingSave) {
                 if (onRetryPersistPullOut) {
-                  const retryRes = onRetryPersistPullOut(pullOutPromptBatch)
+                  const retryRes = await onRetryPersistPullOut(pullOutPromptBatch)
                   if (retryRes.status !== "saved") {
                     setPullOutError(
                       retryRes.error ||
@@ -1495,7 +1520,7 @@ export default function DispatchWorkspace({
                 return
               }
               setPullOutError(null)
-              const res = onStartReturn(pullOutPromptBatch, {
+              const res = await onStartReturn(pullOutPromptBatch, {
                 photoUrls: pullOutPhotos.map((photo) => photo.src),
                 notes: pullOutNotes,
               })
@@ -1690,12 +1715,12 @@ export default function DispatchWorkspace({
         {deliveryPrompt && (
           <form
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
               if (deliveryCompressing || !deliveryPhotoUrl.trim()) return
               if (deliveryPendingSave) {
                 if (onRetryPersistArrival) {
-                  const retryRes = onRetryPersistArrival(
+                  const retryRes = await onRetryPersistArrival(
                     deliveryPrompt.batch,
                     deliveryPrompt.checkpoint,
                   )
@@ -1715,7 +1740,7 @@ export default function DispatchWorkspace({
               }
               setDeliveryError(null)
               if (onRecordArrival) {
-                const res = onRecordArrival(
+                const res = await onRecordArrival(
                   deliveryPrompt.batch,
                   deliveryPrompt.checkpoint,
                   {
