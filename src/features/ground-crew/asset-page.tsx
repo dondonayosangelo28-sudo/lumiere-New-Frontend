@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, Camera, Check, History, Minus, Plus } from "lucide-react"
+import { ArrowLeft, Camera, Check, History, Minus, Plus, ShieldCheck } from "lucide-react"
 import {
   ProductionDisclosure,
   productionStatus,
@@ -16,6 +16,7 @@ type AssetPageProps = {
   production: ProductionStore
   canUpdate: boolean
   startsLabel?: string
+  statusText?: string
   backLabel: string
   onBack: () => void
 }
@@ -26,6 +27,7 @@ export function AssetPage({
   production,
   canUpdate,
   startsLabel,
+  statusText,
   backLabel,
   onBack,
 }: AssetPageProps) {
@@ -107,6 +109,9 @@ export function AssetPage({
             className="event-approval"
             data-approved={event.productionApproved}
           >
+            {event.productionApproved && (
+              <ShieldCheck size={15} className="hidden-desktop-icon shrink-0 lg:hidden" aria-hidden="true" />
+            )}
             {event.productionApproved
               ? "Approved by the Warehouse Operations Manager"
               : "Waiting for warehouse approval"}
@@ -125,6 +130,12 @@ export function AssetPage({
         <div className="progress-line" aria-hidden="true">
           <span style={{ width: `${percentage}%` }} />
         </div>
+        {statusText === "Ready to Load" && (
+          <div className="gc-ready-row lg:hidden">
+            <span className="gc-ready-dot" aria-hidden="true" />
+            <span>{statusText}</span>
+          </div>
+        )}
       </div>
       {startsLabel && (
         <p className="asset-page-note">Starts {startsLabel} · view only</p>

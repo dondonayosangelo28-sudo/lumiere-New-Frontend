@@ -6184,3 +6184,1749 @@
 .crew-ui .page-heading h1.sr-only+p {
   margin-top: 4px;
 }
+
+/* ==========================================================================
+   Events Listing Screen (Scoped Apple iOS Redesign)
+   ========================================================================== */
+.crew-ui .gc-events-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, "Segoe UI", sans-serif;
+}
+
+.crew-ui .gc-events-screen .page-heading {
+  margin: 0;
+}
+
+.crew-ui .gc-events-screen .page-heading h1.sr-only+p {
+  font-size: 14px;
+  line-height: 1.35;
+  color: #a1a1a1;
+}
+
+@media (max-width: 1023px) {
+  .crew-content:has(.page-heading h1.sr-only + p) {
+    margin-top: -16px;
+  }
+
+  .crew-content:has(.gc-warehouse-arrival) {
+    margin-top: -19px;
+  }
+
+  .crew-ui .gc-warehouse-arrival>.back-link {
+    margin-bottom: 0;
+  }
+
+  .crew-ui .gc-warehouse-arrival>.back-link+.page-heading {
+    margin-top: -3px;
+  }
+}
+
+.crew-ui .gc-events-screen .search-wrap {
+  margin: 0;
+}
+
+.crew-ui .gc-events-screen .search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  height: 42px;
+  padding: 0;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  background: #171717;
+  color: #a1a1a1;
+  transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.crew-ui .gc-events-screen .search-field:focus-within {
+  border-color: #404040;
+}
+
+.crew-ui .gc-events-screen .search-field .search-icon {
+  position: absolute;
+  left: 13px;
+  color: #a1a1a1;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-events-screen .search-field input {
+  width: 100%;
+  height: 100%;
+  padding: 0 38px 0 38px;
+  font-family: inherit;
+  font-size: 14.5px;
+  color: #f5f5f5;
+}
+
+.crew-ui .gc-events-screen .search-field input::placeholder {
+  color: #a1a1a1;
+  opacity: 1;
+}
+
+.crew-ui .gc-events-screen .search-field button {
+  position: absolute;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #a1a1a1;
+}
+
+.crew-ui .gc-events-screen .gc-segmented-filter {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 100%;
+  background: #171717;
+  border: 1px solid #262626;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.crew-ui .gc-events-screen .gc-seg-btn {
+  border: 0;
+  background: transparent;
+  color: #a1a1a1;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 6px;
+  min-height: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.crew-ui .gc-events-screen .gc-seg-btn[aria-pressed="true"] {
+  background: #2c2c2e;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.crew-ui .gc-events-screen .gc-seg-count {
+  font-size: 11.5px;
+  opacity: 0.78;
+}
+
+.crew-ui .gc-events-screen .event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+
+.crew-ui .gc-events-screen .gc-event-card {
+  width: 100%;
+  border: 1px solid #1b1b1b;
+  background-color: #0e0e0e;
+  background-image: radial-gradient(ellipse 340px 240px at 0% 0%,
+      #202020 0%,
+      #191919 30%,
+      #121212 65%,
+      #0e0e0e 100%);
+  border-radius: 16px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  text-align: left;
+  color: #f5f5f5;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.crew-ui .gc-events-screen .gc-event-card:hover {
+  border-color: #2f2f2f;
+}
+
+.crew-ui .gc-events-screen .gc-event-card:active {
+  transform: scale(0.988);
+}
+
+.crew-ui .gc-events-screen .gc-event-card:focus-visible {
+  outline: 2px solid #f5f5f5;
+  outline-offset: 2px;
+}
+
+.crew-ui .gc-events-screen .gc-event-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.crew-ui .gc-events-screen .gc-event-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: #1c1c1e;
+  border: 1px solid #262626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #f5f5f5;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-events-screen .gc-event-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crew-ui .gc-events-screen .gc-event-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #a1a1a1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crew-ui .gc-events-screen .gc-event-order-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-events-screen .gc-event-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #f5f5f5;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .gc-events-screen .gc-event-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: #a1a1a1;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-events-screen .gc-event-chevron {
+  color: #6b6b6b;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-events-screen .gc-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+}
+
+.crew-ui .gc-events-screen .gc-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.crew-ui .gc-events-screen .gc-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #f5f5f5;
+}
+
+.crew-ui .gc-events-screen .gc-progress-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-events-screen .gc-status-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #a1a1a1;
+  font-weight: 500;
+}
+
+.crew-ui .gc-events-screen .gc-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #6b6b6b;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-events-screen .gc-status-dot.is-progress {
+  background: #facc15;
+}
+
+.crew-ui .gc-events-screen .gc-status-dot.is-complete {
+  background: #f5f5f5;
+}
+
+.crew-ui .gc-events-screen .gc-progress-pct {
+  font-weight: 600;
+  color: #f5f5f5;
+}
+
+.crew-ui .gc-events-screen .gc-progress-pct.is-zero {
+  color: #a1a1a1;
+  font-weight: 500;
+}
+
+.crew-ui .gc-events-screen .gc-events-empty {
+  grid-column: 1 / -1;
+  padding: 36px 20px;
+  text-align: center;
+  background: #141414;
+  border: 1px solid #1b1b1b;
+  border-radius: 16px;
+  color: #a1a1a1;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+@media (min-width: 1024px) {
+  .crew-ui .gc-events-screen .event-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    max-width: none;
+    gap: 12px;
+  }
+}
+
+/* Light mode overrides for Events Listing Screen */
+:root:not(.dark) .crew-ui .gc-events-screen .page-heading h1.sr-only+p {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .search-field {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .search-field:focus-within {
+  border-color: var(--ring);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .search-field .search-icon,
+:root:not(.dark) .crew-ui .gc-events-screen .search-field input::placeholder,
+:root:not(.dark) .crew-ui .gc-events-screen .search-field button {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .search-field input {
+  color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-segmented-filter {
+  background: var(--elev);
+  border-color: var(--line);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-seg-btn {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-seg-btn[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-card {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-card:hover {
+  border-color: var(--ring);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-card:focus-visible {
+  outline-color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-avatar {
+  background: var(--elev);
+  border-color: var(--line);
+  color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-eyebrow,
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-schedule,
+:root:not(.dark) .crew-ui .gc-events-screen .gc-status-label,
+:root:not(.dark) .crew-ui .gc-events-screen .gc-progress-pct.is-zero {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-title,
+:root:not(.dark) .crew-ui .gc-events-screen .gc-progress-pct {
+  color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-event-chevron {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-progress-track {
+  background: var(--elev);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-progress-fill,
+:root:not(.dark) .crew-ui .gc-events-screen .gc-status-dot.is-complete {
+  background: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .gc-events-screen .gc-events-empty {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--muted-foreground);
+}
+
+/* ==========================================================================
+   Assigned Event Detail Screen (Scoped Apple iOS Redesign)
+   ========================================================================== */
+.crew-ui .event-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 720px;
+  padding-bottom: 108px;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, "Segoe UI", sans-serif;
+}
+
+.crew-ui .event-page .gc-detail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 8px 0 2px;
+  margin-left: -6px;
+  border: 0;
+  background: transparent;
+  color: #f5f5f5;
+  font-family: inherit;
+  font-size: 15.5px;
+  font-weight: 500;
+  align-self: flex-start;
+}
+
+.crew-ui .event-page .gc-detail-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+}
+
+.crew-ui .event-page .gc-detail-eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #a1a1a1;
+}
+
+.crew-ui .event-page .gc-detail-order-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .event-page .gc-detail-header h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: #f5f5f5;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .event-page .gc-detail-header p {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: #a1a1a1;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .event-page .gc-detail-card {
+  background-color: #0e0e0e;
+  background-image: radial-gradient(ellipse 340px 240px at 0% 0%,
+      #202020 0%,
+      #191919 30%,
+      #121212 65%,
+      #0e0e0e 100%);
+  border: 1px solid #1b1b1b;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.crew-ui .event-page .gc-summary-card {
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.crew-ui .event-page .gc-summary-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crew-ui .event-page .gc-summary-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crew-ui .event-page .gc-summary-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f5f5f5;
+}
+
+.crew-ui .event-page .gc-detail-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6b6b6b;
+  flex-shrink: 0;
+}
+
+.crew-ui .event-page .gc-detail-status-dot.is-progress {
+  background: #facc15;
+}
+
+.crew-ui .event-page .gc-detail-status-dot.is-done {
+  background: #5fc58b;
+}
+
+.crew-ui .event-page .gc-summary-pct {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f5f5f5;
+}
+
+.crew-ui .event-page .gc-summary-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.crew-ui .event-page .gc-summary-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #f5f5f5;
+}
+
+.crew-ui .event-page .gc-summary-divider {
+  height: 1px;
+  background: #262626;
+}
+
+.crew-ui .event-page .gc-summary-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+  margin: 0;
+}
+
+.crew-ui .event-page .gc-summary-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.crew-ui .event-page .gc-summary-meta-item dt {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #a1a1a1;
+}
+
+.crew-ui .event-page .gc-summary-meta-item dd {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.32;
+  color: #f5f5f5;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .event-page .gc-detail-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.crew-ui .event-page .gc-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crew-ui .event-page .gc-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.crew-ui .event-page .gc-section-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.crew-ui .event-page .gc-section-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a1a1a1;
+}
+
+.crew-ui .event-page .gc-section-sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: #6b6b6b;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .event-page .gc-role-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #1c1c1e;
+  border: 1px solid #262626;
+  color: #f5f5f5;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.crew-ui .event-page .gc-approval-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(95, 197, 139, 0.14);
+  border: 1px solid rgba(95, 197, 139, 0.3);
+  color: #5fc58b;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.crew-ui .event-page .gc-approval-banner.is-waiting {
+  background: rgba(224, 178, 82, 0.1);
+  border-color: rgba(224, 178, 82, 0.25);
+  color: #e0b252;
+}
+
+.crew-ui .event-page .gc-detail-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #f5f5f5;
+  font-family: inherit;
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.crew-ui .event-page .gc-detail-row+.gc-detail-row {
+  border-top: 1px solid #262626;
+}
+
+.crew-ui .event-page .gc-detail-row:active:not(.is-locked):not(.is-readonly) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.crew-ui .event-page .gc-detail-row:focus-visible {
+  outline: 2px solid #6ea8fe;
+  outline-offset: -2px;
+}
+
+.crew-ui .event-page .gc-detail-row.is-locked {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.crew-ui .event-page .gc-detail-row.is-readonly {
+  cursor: default;
+}
+
+.crew-ui .event-page .gc-row-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crew-ui .event-page .gc-row-icon {
+  flex-shrink: 0;
+  color: #a1a1a1;
+  display: inline-flex;
+}
+
+.crew-ui .event-page .gc-row-icon.is-done {
+  color: #5fc58b;
+}
+
+.crew-ui .event-page .gc-row-icon.is-open {
+  color: #6ea8fe;
+}
+
+.crew-ui .event-page .gc-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.crew-ui .event-page .gc-row-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #f5f5f5;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .event-page .gc-row-sub {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: #a1a1a1;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .event-page .gc-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.crew-ui .event-page .gc-status-done-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5fc58b;
+}
+
+.crew-ui .event-page .gc-status-open-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(110, 168, 254, 0.14);
+  border: 1px solid rgba(110, 168, 254, 0.34);
+  color: #6ea8fe;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.crew-ui .event-page .gc-status-urgent-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(224, 178, 82, 0.14);
+  border: 1px solid rgba(224, 178, 82, 0.32);
+  color: #e0b252;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.crew-ui .event-page .gc-status-locked-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #6b6b6b;
+}
+
+.crew-ui .event-page .gc-row-chevron {
+  color: #a1a1a1;
+  opacity: 0.65;
+}
+
+/* Light mode overrides for Assigned Event Detail */
+:root:not(.dark) .crew-ui .event-page .gc-detail-back,
+:root:not(.dark) .crew-ui .event-page .gc-detail-header h1,
+:root:not(.dark) .crew-ui .event-page .gc-summary-status,
+:root:not(.dark) .crew-ui .event-page .gc-summary-pct,
+:root:not(.dark) .crew-ui .event-page .gc-summary-meta-item dd,
+:root:not(.dark) .crew-ui .event-page .gc-row-title {
+  color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-detail-eyebrow,
+:root:not(.dark) .crew-ui .event-page .gc-detail-header p,
+:root:not(.dark) .crew-ui .event-page .gc-summary-meta-item dt,
+:root:not(.dark) .crew-ui .event-page .gc-section-eyebrow,
+:root:not(.dark) .crew-ui .event-page .gc-section-sub,
+:root:not(.dark) .crew-ui .event-page .gc-row-icon,
+:root:not(.dark) .crew-ui .event-page .gc-row-sub,
+:root:not(.dark) .crew-ui .event-page .gc-row-chevron,
+:root:not(.dark) .crew-ui .event-page .gc-status-locked-text {
+  color: var(--muted-foreground);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-detail-card {
+  background: var(--card);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-summary-track {
+  background: var(--elev);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-summary-fill {
+  background: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-summary-divider {
+  background: var(--line);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-detail-row+.gc-detail-row {
+  border-top-color: var(--line);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-detail-row:active:not(.is-locked):not(.is-readonly) {
+  background: var(--elev);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-role-chip {
+  background: var(--elev);
+  border-color: var(--line);
+  color: var(--foreground);
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-status-done-text,
+:root:not(.dark) .crew-ui .event-page .gc-row-icon.is-done {
+  color: #14733e;
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-approval-banner {
+  background: rgba(20, 115, 62, 0.1);
+  border-color: rgba(20, 115, 62, 0.28);
+  color: #14733e;
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-approval-banner.is-waiting {
+  background: rgba(135, 83, 10, 0.1);
+  border-color: rgba(135, 83, 10, 0.26);
+  color: #87530a;
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-row-icon.is-open,
+:root:not(.dark) .crew-ui .event-page .gc-status-open-pill {
+  color: #1d4ed8;
+}
+
+:root:not(.dark) .crew-ui .event-page .gc-status-open-pill {
+  background: rgba(29, 78, 216, 0.1);
+  border-color: rgba(29, 78, 216, 0.26);
+}
+
+/* Shared mobile Back navigation typography & chevron standardization */
+@media (max-width: 1023px) {
+  .crew-ui button:is(.back-link, .event-page .gc-detail-back, .gc-dispatch .ios-back-btn, .gc-onsite .ios-back-btn) {
+    gap: 4px;
+    font-family: 'Inter Variable', sans-serif;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.5;
+    color: light-dark(var(--muted-foreground), #a1a1a1);
+  }
+
+  :root:not(.dark) .crew-ui button:is(.back-link, .event-page .gc-detail-back, .gc-dispatch .ios-back-btn, .gc-onsite .ios-back-btn) {
+    color: var(--muted-foreground);
+  }
+
+  .crew-ui button:is(.back-link, .event-page .gc-detail-back, .gc-dispatch .ios-back-btn, .gc-onsite .ios-back-btn)>svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: currentColor;
+  }
+
+  /* Mobile Calendar redesign (Apple iOS style) */
+  .crew-ui .calendar-heading {
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+
+  .crew-ui .calendar-heading .page-heading p {
+    font-size: 14px;
+    line-height: 1.35;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .calendar-month-control {
+    gap: 12px;
+    padding: 2px 0;
+  }
+
+  .crew-ui .calendar-month-control .icon-button {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    border-radius: 12px;
+    border-color: #262626;
+    background: #141414;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .calendar-month-control b {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #f5f5f5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .crew-ui .calendar-layout {
+    gap: 16px;
+  }
+
+  .crew-ui .calendar-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 12px 14px;
+    border-radius: 16px;
+  }
+
+  .crew-ui .calendar-weekdays {
+    margin-bottom: 0;
+    padding-bottom: 2px;
+    gap: 2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .calendar-grid {
+    gap: 6px 2px;
+  }
+
+  .crew-ui .calendar-day {
+    height: auto;
+    min-height: 42px;
+    min-width: 0;
+    padding: 0;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .crew-ui .calendar-day-number {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .calendar-day-selected .calendar-day-number {
+    background: #f5f5f5;
+    color: #111111;
+    font-weight: 700;
+    box-shadow: none;
+  }
+
+  .crew-ui .calendar-day-today:not(.calendar-day-selected) .calendar-day-number {
+    background: transparent;
+    color: #f5f5f5;
+    box-shadow: inset 0 0 0 1.5px #6b6b6b;
+  }
+
+  .crew-ui .calendar-legend {
+    margin-top: 0;
+    padding: 12px 4px 0;
+    gap: 8px 12px;
+    border-top: 1px solid #262626;
+  }
+
+  .crew-ui .calendar-legend span {
+    gap: 5px;
+    font-size: 11.5px;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .calendar-legend .calendar-mark {
+    width: 7px;
+    height: 7px;
+  }
+
+  .crew-ui .calendar-selected {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .crew-ui .calendar-selected h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: #f5f5f5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .crew-ui .calendar-day-status .task-state {
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: #1e1e20;
+    border: 1px solid #262626;
+    color: #a1a1a1;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .crew-ui .calendar-selected .form-intro {
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    line-height: 1.4;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .calendar-selected .calendar-note {
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px solid #262626;
+    font-size: 12px;
+    color: #6b6b6b;
+  }
+
+  .crew-ui .leave-panel {
+    margin-top: 16px;
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .crew-ui .leave-panel .panel-head {
+    gap: 12px;
+  }
+
+  .crew-ui .leave-panel .panel-head .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .leave-panel .panel-head h2 {
+    margin: 4px 0 0;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .leave-panel .panel-head p {
+    margin: 4px 0 0;
+    font-size: 13.5px;
+    line-height: 1.4;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .leave-panel .leave-request-button {
+    min-height: 46px;
+    padding: 0 16px;
+    border-radius: 12px;
+    background: #ededed;
+    color: #111111;
+    font-size: 15px;
+    font-weight: 600;
+    gap: 7px;
+  }
+
+  .crew-ui .leave-panel .leave-empty {
+    font-size: 13.5px;
+    color: #a1a1a1;
+  }
+
+  :root:not(.dark) .crew-ui .calendar-heading .page-heading p,
+  :root:not(.dark) .crew-ui .calendar-weekdays,
+  :root:not(.dark) .crew-ui .calendar-legend span,
+  :root:not(.dark) .crew-ui .calendar-selected .form-intro,
+  :root:not(.dark) .crew-ui .leave-panel .panel-head .eyebrow,
+  :root:not(.dark) .crew-ui .leave-panel .panel-head p,
+  :root:not(.dark) .crew-ui .leave-panel .leave-empty {
+    color: var(--muted-foreground);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-month-control .icon-button {
+    background: var(--card);
+    border-color: var(--line);
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-month-control b,
+  :root:not(.dark) .crew-ui .calendar-day-number,
+  :root:not(.dark) .crew-ui .calendar-selected h2,
+  :root:not(.dark) .crew-ui .leave-panel .panel-head h2 {
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-day-selected .calendar-day-number {
+    background: var(--foreground);
+    color: var(--bg);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-day-today:not(.calendar-day-selected) .calendar-day-number {
+    color: var(--foreground);
+    box-shadow: inset 0 0 0 1.5px var(--muted-foreground);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-legend,
+  :root:not(.dark) .crew-ui .calendar-selected .calendar-note {
+    border-top-color: var(--line);
+  }
+
+  :root:not(.dark) .crew-ui .calendar-day-status .task-state {
+    background: var(--elev);
+    border-color: var(--line);
+    color: var(--muted-foreground);
+  }
+
+  :root:not(.dark) .crew-ui .leave-panel .leave-request-button {
+    background: var(--foreground);
+    color: var(--bg);
+  }
+
+  /* Mobile Request Leave Sheet (Apple iOS Redesign) */
+  .crew-ui .leave-sheet-backdrop:has(.gc-leave-sheet) {
+    padding: 0;
+  }
+
+  .crew-ui .leave-sheet.gc-leave-sheet {
+    max-width: 393px;
+    max-height: 90dvh;
+    padding: 10px 16px max(24px, env(safe-area-inset-bottom));
+    gap: 14px;
+    border-radius: 24px 24px 0 0;
+    border: 1px solid #262626;
+    border-bottom: 0;
+    background: #141414;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-handle {
+    width: 36px;
+    height: 5px;
+    margin: 0 auto;
+    border-radius: 999px;
+    background: #3a3a3c;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-head {
+    align-items: center;
+    gap: 12px;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-head h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-body {
+    margin: 0;
+    padding: 0;
+    gap: 14px;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-form {
+    margin-top: 0;
+  }
+
+  .crew-ui .gc-leave-sheet .field-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-message-count {
+    font-size: 12px;
+    font-weight: 400;
+    color: #6b6b6b;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-form textarea {
+    min-height: 88px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid #262626;
+    background: #1a1a1c;
+    color: #f5f5f5;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.4;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-date-fields {
+    gap: 10px;
+  }
+
+  .crew-ui .gc-leave-sheet .date-field-hint,
+  .crew-ui .gc-leave-sheet .proof-hint {
+    font-size: 12px;
+    color: #6b6b6b;
+    line-height: 1.35;
+  }
+
+  .crew-ui .gc-leave-sheet .proof-drop {
+    min-height: 42px;
+    border: 1px dashed #3a3a3c;
+    border-radius: 10px;
+    background: transparent;
+    color: #f5f5f5;
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-footer {
+    display: block;
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-footer .leave-close-button {
+    display: none;
+  }
+
+  .crew-ui .gc-leave-sheet .leave-sheet-footer .primary-button {
+    width: 100%;
+    min-height: 46px;
+    border-radius: 12px;
+    background: #ededed;
+    color: #111111;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  :root:not(.dark) .crew-ui .leave-sheet.gc-leave-sheet {
+    background: var(--card);
+    border-color: var(--line);
+  }
+
+  :root:not(.dark) .crew-ui .gc-leave-sheet .leave-sheet-head h2,
+  :root:not(.dark) .crew-ui .gc-leave-sheet .field-label,
+  :root:not(.dark) .crew-ui .gc-leave-sheet .proof-drop {
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .gc-leave-sheet .leave-form textarea {
+    background: var(--bg);
+    border-color: var(--line);
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .gc-leave-sheet .leave-sheet-footer .primary-button {
+    background: var(--foreground);
+    color: var(--bg);
+  }
+
+  /* Mobile Profile redesign (Apple iOS style) */
+  .crew-ui .profile-mobile-page .profile-view {
+    gap: 22px;
+  }
+
+  .crew-ui .profile-mobile-page .profile-header {
+    gap: 6px;
+    padding: 4px 0 6px;
+  }
+
+  .crew-ui .profile-mobile-page .profile-header .large-avatar {
+    width: 78px;
+    height: 78px;
+    margin-bottom: 8px;
+    background: radial-gradient(circle at 30% 25%, #2c2c2e 0%, #1c1c1e 55%, #121212 100%);
+    border: 1px solid #303033;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-indent: 0.04em;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .profile-mobile-page .profile-header h2 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .profile-mobile-page .profile-header p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.3;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account {
+    gap: 8px;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account .eyebrow {
+    padding: 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account-card,
+  .crew-ui .profile-mobile-page .more-links.panel-card {
+    border-radius: 16px;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account-row {
+    min-height: 52px;
+    height: auto;
+    padding: 12px 16px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account-card>.profile-account-row:not(:last-child),
+  .crew-ui .profile-mobile-page .more-links button:not(:last-child) {
+    border-bottom: 1px solid #262626;
+  }
+
+  .crew-ui .profile-mobile-page .profile-account-value {
+    font-weight: 400;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .profile-mobile-page .profile-password-value {
+    gap: 8px;
+  }
+
+  .crew-ui .profile-mobile-page .profile-password-value .profile-account-value {
+    font-size: 12px;
+    letter-spacing: 0.14em;
+    color: #6b6b6b;
+  }
+
+  .crew-ui .profile-mobile-page .profile-password-change {
+    min-height: 0;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .profile-mobile-page .profile-password-change svg {
+    width: 16px;
+    height: 16px;
+    color: #6b6b6b;
+  }
+
+  .crew-ui .profile-mobile-page .more-links {
+    margin: 0;
+  }
+
+  .crew-ui .profile-mobile-page .more-links button {
+    min-height: 52px;
+    padding: 12px 16px;
+    gap: 12px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .profile-mobile-page .more-links button>svg:first-child {
+    width: 19px;
+    height: 19px;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .profile-mobile-page .more-links button>svg:last-child {
+    width: 16px;
+    height: 16px;
+    color: #6b6b6b;
+  }
+
+  .crew-ui .profile-mobile-page .gc-logout-card {
+    width: 100%;
+    min-height: 52px;
+    padding: 12px 16px;
+    border: 1px solid #1b1b1b;
+    border-radius: 16px;
+    background-color: #0e0e0e;
+    background-image: radial-gradient(
+      ellipse 340px 200px at 0% 0%,
+      #1f1919 0%,
+      #151212 45%,
+      #0e0e0e 100%
+    );
+    color: #e5736f;
+    font-size: 15px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+
+  .crew-ui .profile-mobile-page .gc-logout-card:active {
+    background: rgba(229, 115, 111, 0.12);
+    border-color: rgba(229, 115, 111, 0.28);
+  }
+
+  :root:not(.dark) .crew-ui .profile-mobile-page .profile-header h2,
+  :root:not(.dark) .crew-ui .profile-mobile-page .profile-account-row,
+  :root:not(.dark) .crew-ui .profile-mobile-page .profile-password-change,
+  :root:not(.dark) .crew-ui .profile-mobile-page .more-links button {
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .profile-mobile-page .profile-account-value {
+    color: var(--muted-foreground);
+  }
+
+  :root:not(.dark) .crew-ui .profile-mobile-page .gc-logout-card {
+    background: var(--card);
+    border-color: rgba(220, 38, 38, 0.25);
+    color: #dc2626;
+  }
+
+  /* Tighten bottom spacing above floating nav on Assigned Event Detail */
+  #app-page-content:has(.event-page) {
+    padding-bottom: 96px !important;
+  }
+
+  .crew-ui .event-page {
+    padding-bottom: 0;
+  }
+
+  /* Mobile Production Asset Details redesign (Apple iOS style) */
+  .crew-ui .asset-page {
+    gap: 16px;
+    padding-bottom: 24px;
+  }
+
+  .crew-ui .asset-page-back {
+    min-height: 40px;
+    margin-block: -20px -16px;
+  }
+
+  .crew-ui .asset-page-header {
+    gap: 5px;
+  }
+
+  .crew-ui .asset-page-header .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .asset-page-header h1 {
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .asset-page-header p:not(.event-approval) {
+    margin-top: 2px;
+    font-size: 13.5px;
+    line-height: 1.38;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .asset-page-header .event-approval {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .crew-ui .asset-page-header .event-approval[data-approved="true"] {
+    background: rgba(95, 197, 139, 0.14);
+    border: 1px solid rgba(95, 197, 139, 0.3);
+    color: #5fc58b;
+  }
+
+  .crew-ui .asset-page-header .event-approval[data-approved="false"] {
+    background: rgba(224, 178, 82, 0.12);
+    border: 1px solid rgba(224, 178, 82, 0.28);
+    color: #e0b252;
+  }
+
+  .crew-ui .asset-page-progress,
+  .crew-ui .asset-page .production-disclosures {
+    background-color: #0e0e0e;
+    background-image: radial-gradient(
+      ellipse 340px 240px at 0% 0%,
+      #202020 0%,
+      #191919 30%,
+      #121212 65%,
+      #0e0e0e 100%
+    );
+    border: 1px solid #1b1b1b;
+    border-radius: 16px;
+    overflow: hidden;
+  }
+
+  .crew-ui .asset-page-progress {
+    padding: 15px 16px;
+    gap: 10px;
+  }
+
+  .crew-ui .asset-page .production-asset-progress {
+    font-size: 13.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .asset-page-status {
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .crew-ui .asset-page-progress .progress-line {
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .crew-ui .asset-page-progress .progress-line > span {
+    background: #f5f5f5;
+  }
+
+  .crew-ui .asset-page .gc-ready-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-top: 2px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #a1a1a1;
+  }
+
+  .crew-ui .asset-page .gc-ready-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #5fc58b;
+  }
+
+  .crew-ui .asset-page .production-disclosures {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+  }
+
+  .crew-ui .asset-page .production-disclosure {
+    border: 0;
+    background: transparent;
+  }
+
+  .crew-ui .asset-page .production-disclosure + .production-disclosure {
+    border-top: 1px solid #262626;
+  }
+
+  .crew-ui .asset-page .production-disclosure-trigger {
+    padding: 14px 16px;
+    gap: 12px;
+  }
+
+  .crew-ui .asset-page .production-disclosure-label {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #f5f5f5;
+    gap: 10px;
+  }
+
+  .crew-ui .asset-page .production-disclosure-reveal[data-open="true"] > .production-disclosure-body {
+    padding: 0 16px 16px;
+  }
+
+  .crew-ui .asset-page .production-history-row {
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .crew-ui .asset-page .production-history-count {
+    font-weight: 600;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .asset-page .production-history-change {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #5fc58b;
+  }
+
+  .crew-ui .asset-page .production-history-time {
+    font-size: 12.5px;
+    color: #a1a1a1;
+  }
+
+  :root:not(.dark) .crew-ui .asset-page-progress,
+  :root:not(.dark) .crew-ui .asset-page .production-disclosures {
+    background: var(--card);
+    border-color: var(--line);
+  }
+
+  :root:not(.dark) .crew-ui .asset-page-header h1,
+  :root:not(.dark) .crew-ui .asset-page .production-asset-progress,
+  :root:not(.dark) .crew-ui .asset-page .production-disclosure-label,
+  :root:not(.dark) .crew-ui .asset-page .production-history-count {
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .asset-page-header .eyebrow,
+  :root:not(.dark) .crew-ui .asset-page-header p:not(.event-approval),
+  :root:not(.dark) .crew-ui .asset-page .production-history-time {
+    color: var(--muted-foreground);
+  }
+
+  :root:not(.dark) .crew-ui .asset-page-progress .progress-line {
+    background: var(--elev);
+  }
+
+  :root:not(.dark) .crew-ui .asset-page-progress .progress-line > span {
+    background: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .asset-page .production-disclosure + .production-disclosure {
+    border-top-color: var(--line);
+  }
+
+  /* Mobile Warehouse Arrival redesign (Apple iOS style) */
+  .crew-ui .gc-warehouse-arrival .flat-card {
+    background-color: #0e0e0e;
+    background-image: radial-gradient(
+      ellipse 340px 240px at 0% 0%,
+      #202020 0%,
+      #191919 30%,
+      #121212 65%,
+      #0e0e0e 100%
+    );
+    border: 1px solid #1b1b1b;
+    border-radius: 16px;
+    overflow: hidden;
+  }
+
+  .crew-ui .gc-warehouse-arrival .flat-row {
+    padding: 12px 16px;
+    border-color: #262626;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #f5f5f5;
+  }
+
+  .crew-ui .gc-warehouse-arrival select,
+  .crew-ui .gc-warehouse-arrival .return-audit-input,
+  .crew-ui .gc-warehouse-arrival input {
+    border-radius: 10px;
+    border-color: #262626;
+    background: #1a1a1c;
+    color: #f5f5f5;
+    font-size: 14.5px;
+  }
+
+  .crew-ui .gc-warehouse-arrival button[type="submit"],
+  .crew-ui .gc-warehouse-arrival fieldset > button {
+    width: 100%;
+    min-height: 46px;
+    border-radius: 12px;
+    background: #ededed;
+    color: #111111;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival .flat-card {
+    background: var(--card);
+    border-color: var(--line);
+  }
+
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival .flat-row {
+    border-color: var(--line);
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival select,
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival .return-audit-input,
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival input {
+    background: var(--bg);
+    border-color: var(--line);
+    color: var(--foreground);
+  }
+
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival button[type="submit"],
+  :root:not(.dark) .crew-ui .gc-warehouse-arrival fieldset > button {
+    background: var(--foreground);
+    color: var(--bg);
+  }
+}

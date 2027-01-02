@@ -4,7 +4,7 @@ import { notifyGroundCrewResult, useGroundCrewNotify } from "./feedback"
 import "./ground-crew.css"
 import { useEffect, useState } from "react"
 import { createPortal } from "react-dom"
-import { Check, ClipboardCheck, Package, Users } from "lucide-react"
+import { Check, ChevronRight, Package, Users } from "lucide-react"
 import type { Account } from "../../auth/store"
 import {
   submitLeaveLetter,
@@ -476,23 +476,118 @@ export default function GroundCrewModulePage({
       return (
         <WarehouseArrival key={event.id} actor={actor} entry={entry} onBack={back} />
       )
+    const attendanceEntries = attendance.map((a) => {
+      const myLog = a.members.find((m) =>
+        matchesAccountRef({ accountId: m.crewAccountId, email: m.crewEmail }, actor),
+      )?.log
+      const canOpen = !scope.order.warehouseClosed && a.lead
+      const submitted = a.lead
+        ? a.done
+        : Boolean(myLog && myLog.status !== "Sent back")
+      const statusLabel = a.lead
+        ? a.done
+          ? "Done"
+          : scope.order.warehouseClosed
+            ? "Closed"
+            : a.reason
+              ? "Sent back"
+              : "Open"
+        : !myLog
+          ? "Pending"
+          : myLog.status === "Sent back"
+            ? "Sent back"
+            : myLog.attendance
+      return {
+        a,
+        canOpen,
+        submitted,
+        statusLabel,
+      }
+    })
+    const submittedAttendanceCount = attendanceEntries.filter(
+      (item) => item.submitted,
+    ).length
     return (
       <div className="event-page-transition" key={event.id}>
         <EventPage event={event} onBack={list}>
-          {!scope.order.warehouseClosed &&
-            attendance
-              .filter((a) => a.lead)
-              .map((a) => (
-                <WorkRow
-                  key={[a.group, a.jobId, a.day].join("-")}
-                  icon={<Users size={18} />}
-                  title={a.group + " attendance"}
-                  detail={a.title + " · " + shortDate(a.day)}
-                  status={a.done ? "Done" : "Open"}
-                  tone={a.done ? "done" : "open"}
-                  onOpen={() => openAttendance(a, "Events")}
-                />
-              ))}
+          {attendanceEntries.length > 0 && (
+            <section className="gc-section-block" aria-labelledby="gcAttendanceHeading">
+              <div className="gc-section-head">
+                <span className="gc-section-eyebrow" id="gcAttendanceHeading">
+                  Attendance
+                </span>
+                <span className="gc-section-sub">
+                  {submittedAttendanceCount} of {attendanceEntries.length} submitted
+                </span>
+              </div>
+              <div className="gc-detail-card">
+                {attendanceEntries.map(({ a, canOpen, submitted, statusLabel }) => {
+                  const rowBody = (
+                    <>
+                      <span className="gc-row-left">
+                        <span className="gc-row-icon" aria-hidden="true">
+                          <Users size={18} strokeWidth={1.8} />
+                        </span>
+                        <span className="gc-row-copy">
+                          <span className="gc-row-title">
+                            {a.group} attendance
+                          </span>
+                          <span className="gc-row-sub">
+                            {a.title} · {shortDate(a.day)}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="gc-row-right">
+                        {submitted ? (
+                          <span className="gc-status-done-text">
+                            {statusLabel}
+                          </span>
+                        ) : statusLabel === "Sent back" ? (
+                          <span className="gc-status-urgent-pill">
+                            {statusLabel}
+                          </span>
+                        ) : canOpen ? (
+                          <span className="gc-status-open-pill">
+                            {statusLabel}
+                          </span>
+                        ) : (
+                          <span className="gc-status-locked-text">
+                            {statusLabel}
+                          </span>
+                        )}
+                        {canOpen && (
+                          <ChevronRight
+                            className="gc-row-chevron"
+                            size={15}
+                            strokeWidth={2.2}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                    </>
+                  )
+                  const key = [a.group, a.jobId, a.day].join("-")
+                  if (canOpen) {
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className="gc-detail-row"
+                        onClick={() => openAttendance(a, "Events")}
+                      >
+                        {rowBody}
+                      </button>
+                    )
+                  }
+                  return (
+                    <div key={key} className="gc-detail-row is-readonly">
+                      {rowBody}
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )}
           <EventDetail
             productionAttendanceStatus={attendanceLabel("Production")}
             onsiteAttendanceStatus={attendanceLabel("Onsite")}
@@ -506,22 +601,19 @@ export default function GroundCrewModulePage({
             needsUpdate={needsUpdate}
             onOpenAsset={(id) => openAsset(id, index, "Events")}
             onOpenStage={(s) => openStage(index, s, "Events")}
+            warehouseArrival={
+              audit
+                ? {
+                    done: Boolean(scope.order.warehouseClosed),
+                    onOpen: () =>
+                      onNavigate("module-events", {
+                        eventId: event.id,
+                        groundCrewOperation: "return-audit",
+                      }),
+                  }
+                : undefined
+            }
           />
-          {audit && (
-            <WorkRow
-              icon={<ClipboardCheck size={18} />}
-              title="Warehouse Arrival"
-              detail="Verify returned assets and arrival photos"
-              status={scope.order.warehouseClosed ? "Done" : "Open"}
-              tone={scope.order.warehouseClosed ? "done" : "open"}
-              onOpen={() =>
-                onNavigate("module-events", {
-                  eventId: event.id,
-                  groundCrewOperation: "return-audit",
-                })
-              }
-            />
-          )}
         </EventPage>
       </div>
     )

@@ -1111,11 +1111,6 @@ export default function TruckChecklist({
                   </>
                 )}
 
-                {pullout && canEdit && !active.completed && (
-                  <p className="proof-caption">
-                    Time and location are recorded if available.
-                  </p>
-                )}
                 {photoError && (
                   <p className="sheet-demo-note" role="alert">
                     {photoError}

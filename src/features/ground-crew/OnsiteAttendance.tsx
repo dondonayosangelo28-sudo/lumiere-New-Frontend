@@ -101,7 +101,7 @@ export default function OnsiteAttendance({
             <span className="helper-note">Attendance is managed by you.</span>
           )}
         </div>
-        <h1 className="screen-title">Onsite attendance</h1>
+        <h1 className="screen-title">{row.group} attendance</h1>
         <div className="screen-subtitle">
           <CalendarDays
             size={14}
@@ -136,7 +136,7 @@ export default function OnsiteAttendance({
         </p>
       )}
       <div className="roster-toolbar">
-        <span className="roster-label">Onsite roster · {total} crew</span>
+        <span className="roster-label">{row.group} roster · {total} crew</span>
         {!locked && members.some((m) => editable(m) && !m.present) && (
           <button
             type="button"
@@ -155,7 +155,7 @@ export default function OnsiteAttendance({
           </button>
         )}
       </div>
-      <section className="roster-card" aria-label="Onsite crew roster">
+      <section className="roster-card" aria-label={`${row.group} crew roster`}>
         {members.map((m) => {
           const id = m.crewAccountId ?? m.crewEmail
           return (

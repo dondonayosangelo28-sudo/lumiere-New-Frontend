@@ -159,7 +159,7 @@ export default function WarehouseArrival({
     }
   }
   return (
-    <section className="max-w-[720px] lg:max-w-none space-y-4">
+    <section className="gc-warehouse-arrival max-w-[720px] lg:max-w-none space-y-4">
       <button className="back-link" onClick={onBack}>
         <ArrowLeft size={16} /> Back
       </button>

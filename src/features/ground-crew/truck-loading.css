@@ -722,9 +722,17 @@
 /* Align the phone viewport with the shell's existing 14px/16px gutters. */
 @media (max-width: 1023px) {
   .crew-content:has(.gc-dispatch) {
+    margin-top: -20px;
     margin-inline: -14px -16px;
     width: auto;
     padding-inline: 0;
+  }
+  .crew-ui .gc-dispatch .ios-navbar {
+    min-height: 36px;
+    padding: 0 12px 0 6px;
+  }
+  .crew-ui .gc-dispatch .app-content {
+    padding-top: 0;
   }
 }
 

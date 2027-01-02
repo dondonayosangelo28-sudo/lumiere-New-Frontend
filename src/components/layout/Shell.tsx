@@ -720,7 +720,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
               <span
                 aria-hidden={!gcCollapsed}
                 className={cx(
-                  'pointer-events-none absolute inset-x-14 truncate text-center text-[16px] font-semibold tracking-[-0.015em] text-foreground transition-[opacity,transform] duration-200 ease-out motion-reduce:translate-y-0 motion-reduce:transition-none',
+                  'pointer-events-none absolute inset-x-14 truncate text-center text-[20px] font-semibold leading-9 tracking-[-0.015em] text-foreground transition-[opacity,transform] duration-200 ease-out motion-reduce:translate-y-0 motion-reduce:transition-none',
                   gcCollapsed ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0',
                 )}
               >

@@ -59,93 +59,14 @@ export function AttendancePage({
     })
     return notifyGroundCrewResult(notify, result, "Attendance submitted.")
   }
-  if (row.group === "Onsite") {
-    return (
-      <OnsiteAttendance
-        row={row}
-        members={members}
-        onBack={onBack}
-        onMark={changes => setDraft(prev => ({ ...prev, ...changes }))}
-        onSubmit={submit}
-      />
-    )
-  }
   return (
-    <section className="attendance-page">
-      <button className="back-link attendance-page-back" onClick={onBack}>
-        <ArrowLeft size={16} /> Back
-      </button>
-      <header className="attendance-page-header">
-        <div className="eyebrow">ATTENDANCE</div>
-        <h1>{row.group} attendance</h1>
-        <p>
-          {formatShortDateKey(row.day)} · {row.title}
-        </p>
-      </header>
-      {row.reason && (
-        <p className="attendance-return attendance-page-return" role="status">
-          <b>Sent back by Warehouse Operations</b> {row.reason}
-        </p>
-      )}
-      <section className="attendance-roster flat-card">
-        {members.map((m) => (
-          <div className="attendance-row" key={m.crewAccountId ?? m.crewEmail}>
-            <span className="attendance-avatar">
-              {m.crewName
-                .split(" ")
-                .map((p) => p[0])
-                .join("")
-                .slice(0, 2)}
-            </span>
-            <span className="attendance-name">{m.crewName}</span>
-            {m.log && m.log.status !== "Sent back" ? (
-              <span
-                className={
-                  "attendance-status " +
-                  (m.present ? "is-present" : "is-absent")
-                }
-              >
-                {m.log.attendance}
-              </span>
-            ) : (
-              <div
-                className="attendance-options"
-                role="group"
-                aria-label={m.crewName + " attendance"}
-              >
-                {[true, false].map((v) => (
-                  <button
-                    key={String(v)}
-                    aria-pressed={m.present === v}
-                    className={m.present === v ? "selected" : ""}
-                    onClick={() => setDraft(prev => ({ ...prev, [m.crewAccountId ?? m.crewEmail]: v }))}
-                  >
-                    {v ? "Present" : "Absent"}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </section>
-      <p className="attendance-page-count">
-        <span>
-          {marked.length} of {members.length} marked
-        </span>
-        <span>
-          {present} Present · {marked.length - present} Absent
-        </span>
-      </p>
-      {!row.done && (
-        <button
-          className="attendance-submit"
-          disabled={!members.length || marked.length !== members.length}
-          onClick={submit}
-        >
-          Submit attendance
-        </button>
-      )}
-    </section>
+    <OnsiteAttendance
+      row={row}
+      members={members}
+      onBack={onBack}
+      onMark={changes => setDraft(prev => ({ ...prev, ...changes }))}
+      onSubmit={submit}
+    />
   )
 }
 
@@ -213,6 +134,7 @@ export function ProductionPage({
         production={{ saveAsset, needsUpdate }}
         canUpdate={asset.canUpdate}
         startsLabel={startsLabel}
+        statusText={job.status}
         backLabel="Back"
         onBack={onBack}
       />
@@ -258,7 +180,7 @@ export function ProductionPage({
             </Button>
           </section>
         ) : (
-          <p className="flex items-center gap-2 text-muted-foreground">
+          <p className={`items-center gap-2 text-muted-foreground ${job.status === "Ready to Load" ? "hidden lg:flex" : "flex"}`}>
             {job.status === "Awaiting Verification" && (
               <ShieldCheck size={16} className="shrink-0" aria-hidden />
             )}

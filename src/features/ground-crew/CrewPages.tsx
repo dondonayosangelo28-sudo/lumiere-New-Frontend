@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   CalendarDays,
+  ChevronLeft,
   ChevronRight,
   CircleHelp,
   ListChecks,
@@ -189,8 +190,7 @@ function SearchField({
   return (
     <div className="search-wrap" ref={wrapperRef}>
       <label className="search-field">
-        <Search size={16} aria-hidden="true" />
-        <span className="sr-only">Search events, assets, stages</span>
+        <Search size={16} className="search-icon" aria-hidden="true" />
         <input
           value={searchQuery}
           onFocus={() => setListOpen(true)}
@@ -477,15 +477,155 @@ function SummaryCard({
     <div className="summary-card">{content}</div>
   )
 }
+const EVENT_PREFIX_STOPWORDS = new Set([
+  "birthday",
+  "bday",
+  "wedding",
+  "debut",
+  "anniversary",
+  "party",
+  "celebration",
+  "event",
+  "gala",
+  "reception",
+  "shower",
+  "baptism",
+  "christening",
+  "corporate",
+  "launch",
+  "dinner",
+  "of",
+  "for",
+  "the",
+  "and",
+  "&",
+])
+
+function eventInitials(name: string): string {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
+    .filter(Boolean)
+  const meaningful = words.filter(
+    (w) =>
+      !/^\d+(st|nd|rd|th)?$/i.test(w) &&
+      !EVENT_PREFIX_STOPWORDS.has(w.toLowerCase()),
+  )
+  if (meaningful.length >= 2) {
+    return `${meaningful[0][0]}${meaningful[1][0]}`.toUpperCase()
+  }
+  if (meaningful.length === 1) {
+    return meaningful[0].slice(0, 2).toUpperCase()
+  }
+  const letters = name.replace(/[^a-zA-Z]/g, "")
+  if (letters.length >= 2) return letters.slice(0, 2).toUpperCase()
+  return (words[0]?.slice(0, 2) || "EV").toUpperCase()
+}
+
+function formatTimeNoWrap(time: string): string {
+  return time.replace(/\s+(AM|PM)\b/gi, (_, meridiem) => `\u00A0${meridiem}`)
+}
+
 function EventCard({
   event,
   onClick,
   showOnsiteDetails,
+  variant = "default",
 }: {
   event: EventData
   onClick: () => void
   showOnsiteDetails: boolean
+  variant?: "default" | "events"
 }) {
+  if (variant === "events") {
+    const typeParts = event.type.split(" · ")
+    const themeName = typeParts[0] ?? event.type
+    const orderId = typeParts.slice(1).join(" · ")
+    const datePrefix = event.date.startsWith("Today")
+      ? "Today, "
+      : event.date.startsWith("Tomorrow")
+        ? "Tomorrow, "
+        : ""
+    const baseDate = event.dateKey ? `${datePrefix}${shortDate(event.dateKey)}` : event.date
+    const dateLine =
+      showOnsiteDetails && event.dispatchDate
+        ? `${baseDate} · Dispatch ${shortDate(event.dispatchDate)}`
+        : baseDate
+    const dotClass =
+      event.status === "In progress"
+        ? "gc-status-dot is-progress"
+        : event.status === "Complete" || event.status === "Closed"
+          ? "gc-status-dot is-complete"
+          : "gc-status-dot"
+    return (
+      <button
+        type="button"
+        className="gc-event-card"
+        onClick={onClick}
+      >
+        <span className="gc-event-card-top">
+          <span className="gc-event-avatar" aria-hidden="true">
+            {eventInitials(event.name)}
+          </span>
+          <span className="gc-event-copy">
+            <span className="gc-event-eyebrow">
+              {themeName}
+              {orderId && (
+                <>
+                  {" · "}
+                  <span className="gc-event-order-id">{orderId}</span>
+                </>
+              )}
+            </span>
+            <span className="gc-event-title">{event.name}</span>
+            <span className="gc-event-schedule">
+              <span>{dateLine}</span>
+              {showOnsiteDetails && event.time && (
+                <span>{formatTimeNoWrap(event.time)}</span>
+              )}
+            </span>
+          </span>
+          <ChevronRight
+            className="gc-event-chevron"
+            size={16}
+            aria-hidden="true"
+          />
+        </span>
+        <span className="gc-progress-block">
+          <span
+            className="gc-progress-track"
+            role="progressbar"
+            aria-valuenow={event.progress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Event progress"
+          >
+            <span
+              className="gc-progress-fill"
+              style={{ width: `${event.progress}%` }}
+            />
+          </span>
+          <span className="gc-progress-footer">
+            <span className="gc-status-label">
+              <span className={dotClass} aria-hidden="true" />
+              {event.status}
+            </span>
+            <span
+              className={
+                event.progress === 0
+                  ? "gc-progress-pct is-zero"
+                  : "gc-progress-pct"
+              }
+            >
+              {event.progress}%
+            </span>
+          </span>
+        </span>
+      </button>
+    )
+  }
+
   const initials = event.name
     .split(" ")
     .map((part) => part[0])
@@ -564,8 +704,13 @@ export function EventsView({
         ? event.dateKey === todayKey
         : event.dateKey > todayKey),
   )
+  const counts: Record<string, number> = {
+    All: assignedEvents.length,
+    Today: assignedEvents.filter(({ event }) => event.dateKey === todayKey).length,
+    Upcoming: assignedEvents.filter(({ event }) => event.dateKey > todayKey).length,
+  }
   return (
-    <>
+    <div className="gc-events-screen">
       <div className="hidden lg:block">
         <PageHeader
           crumbs={["Assigned events"]}
@@ -581,56 +726,46 @@ export function EventsView({
         />
       </div>
       <SearchField {...searchProps} openEvent={onOpen} />
-      <div className="filter-chips">
-        {["All", "Today", "Upcoming"].map((item) => (
-          <button
-            key={item}
-            className={filter === item ? "selected" : ""}
-            onClick={() => setFilter(item)}
-          >
-            {item}
-            {item === "All" && <span>{assignedEvents.length}</span>}
-            {item === "Today" && (
-              <span>
-                {
-                  assignedEvents.filter(
-                    ({ event }) => event.dateKey === todayKey,
-                  ).length
-                }
-              </span>
-            )}
-            {item === "Upcoming" && (
-              <span>
-                {
-                  assignedEvents.filter(({ event }) => event.dateKey > todayKey)
-                    .length
-                }
-              </span>
-            )}
-          </button>
-        ))}
+      <div
+        className="gc-segmented-filter"
+        role="group"
+        aria-label="Filter assigned events"
+      >
+        {["All", "Today", "Upcoming"].map((item) => {
+          const active = filter === item
+          return (
+            <button
+              key={item}
+              type="button"
+              className={active ? "gc-seg-btn selected" : "gc-seg-btn"}
+              aria-pressed={active}
+              onClick={() => setFilter(item)}
+            >
+              <span>{item}</span>
+              <span className="gc-seg-count">{counts[item]}</span>
+            </button>
+          )
+        })}
       </div>
       <div className="event-list">
         {!shown.length && (
-          <Card className="col-span-full p-8 text-center">
-            <p className="text-[14px] font-semibold text-foreground">
-              No assigned events for this filter
-            </p>
-            <p className="mt-1 text-[13px] text-muted-foreground">
-              Try switching filters or clearing your search query.
-            </p>
-          </Card>
+          <div className="gc-events-empty">
+            {filter === "Today"
+              ? "No events scheduled for today."
+              : "No assigned events for this filter."}
+          </div>
         )}
         {shown.map(({ event, index }) => (
           <EventCard
             key={event.id}
             event={event}
             showOnsiteDetails={event.onsite}
+            variant="events"
             onClick={() => onOpen(index)}
           />
         ))}
       </div>
-    </>
+    </div>
   )
 }
 
@@ -643,67 +778,94 @@ export function EventPage({
   onBack: () => void
   children: ReactNode
 }) {
+  const typeParts = event.type.split(" · ")
+  const themeName = typeParts[0] ?? event.type
+  const orderId = typeParts.slice(1).join(" · ")
+  const dotClass =
+    event.status === "In progress"
+      ? "gc-detail-status-dot is-progress"
+      : event.status === "Complete" || event.status === "Closed"
+        ? "gc-detail-status-dot is-done"
+        : "gc-detail-status-dot"
+  const scheduleParts: string[] = []
+  const baseDate = event.dateKey
+    ? `${event.date.startsWith("Today")
+        ? "Today, "
+        : event.date.startsWith("Tomorrow")
+          ? "Tomorrow, "
+          : ""
+      }${shortDate(event.dateKey)}`
+    : event.date
+  if (baseDate) scheduleParts.push(baseDate)
+  if (event.onsite && event.dispatchDate) {
+    scheduleParts.push(`Dispatch ${shortDate(event.dispatchDate)}`)
+  }
+  if (event.onsite && event.time) {
+    scheduleParts.push(formatTimeNoWrap(event.time))
+  }
   return (
     <div className="event-page">
       <button
         type="button"
-        className="back-link event-page-back"
+        className="back-link event-page-back gc-detail-back"
         onClick={onBack}
       >
-        <ArrowLeft size={16} /> Assigned events
+        <ChevronLeft size={20} strokeWidth={2.4} aria-hidden="true" />
+        <span>Assigned events</span>
       </button>
-      <header className="event-page-header">
-        <div className="event-tile-kicker">{event.type}</div>
+      <header className="event-page-header gc-detail-header">
+        <div className="gc-detail-eyebrow">
+          <span>{themeName}</span>
+          {orderId && (
+            <>
+              {" · "}
+              <span className="gc-detail-order-id">{orderId}</span>
+            </>
+          )}
+        </div>
         <h1>{event.name}</h1>
-        <p>
-          {event.dateKey
-            ? `${event.date.startsWith("Today")
-              ? "Today, "
-              : event.date.startsWith("Tomorrow")
-                ? "Tomorrow, "
-                : ""
-            }${shortDate(event.dateKey)}`
-            : event.date}
-          {event.onsite &&
-            ` · Dispatch ${shortDate(event.dispatchDate)} · ${event.time}`}
-        </p>
+        <p>{scheduleParts.join(" · ")}</p>
       </header>
-      <div className="event-page-progress">
-        <span className="event-tile-status">
-          <span className="live-dot" aria-hidden="true" />
-          {event.status}
-        </span>
-        <span className="event-page-progress-track">
-          <span className="progress-line">
-            <span style={{ width: `${event.progress}%` }} />
-          </span>
-          <b>{event.progress}%</b>
-        </span>
-      </div>
-      <div className="panel-card event-page-facts">
-        <dl className="event-facts">
-          <div>
+      <section
+        className="gc-detail-card gc-summary-card"
+        aria-label="Event summary and progress"
+      >
+        <div className="gc-summary-progress-block">
+          <div className="gc-summary-progress-header">
+            <span className="gc-summary-status">
+              <span className={dotClass} aria-hidden="true" />
+              {event.status}
+            </span>
+            <span className="gc-summary-pct">{event.progress}%</span>
+          </div>
+          <div
+            className="gc-summary-track"
+            role="progressbar"
+            aria-valuenow={event.progress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Event progress"
+          >
+            <div
+              className="gc-summary-fill"
+              style={{ width: `${event.progress}%` }}
+            />
+          </div>
+        </div>
+        <div className="gc-summary-divider" aria-hidden="true" />
+        <dl className="gc-summary-meta-grid">
+          <div className="gc-summary-meta-item">
             <dt>Role</dt>
             <dd>{event.roleLabel}</dd>
           </div>
-          {event.onsite && event.call && (
-            <div>
-              <dt>Call time</dt>
-              <dd>{event.call}</dd>
-            </div>
-          )}
-          {event.onsite && (
-            <div>
+          {(event.onsite || event.venueName) && (
+            <div className="gc-summary-meta-item">
               <dt>Venue</dt>
-              <dd>{event.venueName}</dd>
+              <dd>{event.venueName || event.venue}</dd>
             </div>
           )}
-          <div>
-            <dt>Event progress</dt>
-            <dd>{event.progress}%</dd>
-          </div>
         </dl>
-      </div>
+      </section>
       {children}
     </div>
   )
@@ -911,11 +1073,15 @@ export function MoreView({
             <button onClick={() => setHelp(true)}>
               <CircleHelp /> Help &amp; support <ChevronRight />
             </button>
-            <button onClick={openLogoutConfirm}>
-              <LogOut /> Log out
-              <ChevronRight />
-            </button>
           </div>
+          <button
+            type="button"
+            className="gc-logout-card"
+            onClick={openLogoutConfirm}
+          >
+            <LogOut size={18} />
+            <span>Log out</span>
+          </button>
         </div>
       </div>
     </div>

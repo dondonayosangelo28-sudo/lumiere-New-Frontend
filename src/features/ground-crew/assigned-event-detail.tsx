@@ -1,8 +1,15 @@
 import { qualityInspectionEnabled } from "../../operations/quality-inspection"
-import { Check, Package } from "lucide-react"
+import {
+  Check,
+  ChevronRight,
+  ClipboardCheck,
+  Lock,
+  Package,
+  ShieldCheck,
+} from "lucide-react"
 import { productionStatus, type HomeAsset } from "./home-production"
 import { stageIcons } from "./stage-page"
-import { WorkRow, type RowTone } from "./work-row"
+import type { RowTone } from "./work-row"
 import {
   onsiteStages,
   stageCheckedItems,
@@ -27,6 +34,10 @@ type EventDetailProps = {
   needsUpdate: (asset: HomeAsset) => boolean
   onOpenAsset: (assetId: string) => void
   onOpenStage: (stage: Stage) => void
+  warehouseArrival?: {
+    done: boolean
+    onOpen: () => void
+  }
 }
 
 export function EventDetail({
@@ -42,33 +53,49 @@ export function EventDetail({
   needsUpdate,
   onOpenAsset,
   onOpenStage,
+  warehouseArrival,
 }: EventDetailProps) {
   const assetNames = manifest
 
   return (
-    <div className="assigned-event-details embedded-event-details">
+    <div className="assigned-event-details embedded-event-details gc-detail-sections">
       {event.production && (
-        <section className="home-event-group" aria-label="Production">
-          <div className="eyebrow">PRODUCTION</div>
-          {productionAttendanceStatus && (
-            <p className="event-approval">
-              Attendance · {productionAttendanceStatus}
-            </p>
-          )}
+        <section className="gc-section-block" aria-label="Production">
+          <div className="gc-section-head">
+            <div className="gc-section-title-group">
+              <span className="gc-section-eyebrow">Production</span>
+              {productionAttendanceStatus && (
+                <span className="gc-section-sub">
+                  Attendance · {productionAttendanceStatus}
+                </span>
+              )}
+            </div>
+          </div>
           {event.onsite && (
-            <p
-              className="event-approval"
-              data-approved={event.productionApproved}
+            <div
+              className={
+                event.productionApproved
+                  ? "gc-approval-banner"
+                  : "gc-approval-banner is-waiting"
+              }
+              role="status"
             >
-              {event.productionApproved
-                ? "Approved by the Warehouse Operations Manager"
-                : "Waiting for warehouse approval"}
-            </p>
+              {event.productionApproved && (
+                <ShieldCheck size={15} strokeWidth={2.2} aria-hidden="true" />
+              )}
+              <span>
+                {event.productionApproved
+                  ? "Approved by the Warehouse Operations Manager"
+                  : "Waiting for warehouse approval"}
+              </span>
+            </div>
           )}
-          <div className="flat-card">
+          <div className="gc-detail-card">
             {assets.map((asset) => {
               const productionStarts =
-                !qualityInspectionEnabled && todayKey < asset.starts ? shortDate(asset.starts) : null
+                !qualityInspectionEnabled && todayKey < asset.starts
+                  ? shortDate(asset.starts)
+                  : null
               const complete = asset.verified
               const pending = asset.canUpdate && needsUpdate(asset)
               const tone: RowTone = productionStarts
@@ -78,37 +105,81 @@ export function EventDetail({
                   : pending
                     ? "urgent"
                     : "open"
-              const status = productionStarts ? "View only" : productionStatus(asset, pending)
+              const status = productionStarts
+                ? "View only"
+                : productionStatus(asset, pending)
               const detail = productionStarts
                 ? `Starts ${productionStarts}`
                 : `${asset.count} of ${asset.total}`
               return (
-                <WorkRow
+                <button
+                  type="button"
+                  className="gc-detail-row"
                   key={asset.id}
-                  icon={complete ? <Check size={18} /> : <Package size={18} />}
-                  title={asset.name}
-                  detail={detail}
-                  status={status}
-                  tone={tone}
-                  onOpen={() => onOpenAsset(asset.id)}
-                />
+                  onClick={() => onOpenAsset(asset.id)}
+                >
+                  <span className="gc-row-left">
+                    <span
+                      className={
+                        complete
+                          ? "gc-row-icon is-done"
+                          : tone === "locked"
+                            ? "gc-row-icon"
+                            : "gc-row-icon is-open"
+                      }
+                      aria-hidden="true"
+                    >
+                      {complete ? (
+                        <Check size={17} strokeWidth={2.4} />
+                      ) : (
+                        <Package size={17} strokeWidth={1.9} />
+                      )}
+                    </span>
+                    <span className="gc-row-copy">
+                      <span className="gc-row-title">{asset.name}</span>
+                      <span className="gc-row-sub">{detail}</span>
+                    </span>
+                  </span>
+                  <span className="gc-row-right">
+                    {complete ? (
+                      <span className="gc-status-done-text">{status}</span>
+                    ) : tone === "locked" ? (
+                      <span className="gc-status-locked-text">
+                        <Lock size={13} aria-hidden="true" />
+                        {status}
+                      </span>
+                    ) : tone === "urgent" ? (
+                      <span className="gc-status-urgent-pill">{status}</span>
+                    ) : (
+                      <span className="gc-status-open-pill">{status}</span>
+                    )}
+                    <ChevronRight
+                      className="gc-row-chevron"
+                      size={15}
+                      strokeWidth={2.2}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
               )
             })}
           </div>
         </section>
       )}
       {event.onsite && (
-        <section className="home-event-group" aria-label="Onsite">
-          <div className="flex items-center justify-between gap-3">
-            <div className="eyebrow">ONSITE</div>
-            {onsiteLead && <span className="stage-badge">Event Lead</span>}
+        <section className="gc-section-block" aria-label="Onsite">
+          <div className="gc-section-head">
+            <div className="gc-section-title-group">
+              <span className="gc-section-eyebrow">Onsite</span>
+              {onsiteAttendanceStatus && (
+                <span className="gc-section-sub">
+                  Attendance · {onsiteAttendanceStatus}
+                </span>
+              )}
+            </div>
+            {onsiteLead && <span className="gc-role-chip">Event Lead</span>}
           </div>
-          {onsiteAttendanceStatus && (
-            <p className="event-approval">
-              Attendance · {onsiteAttendanceStatus}
-            </p>
-          )}
-          <div className="flat-card">
+          <div className="gc-detail-card">
             {onsiteStages.map((stage) => {
               const StageIcon = stageIcons[stage]
               const lockReason = lockReasons[stage]
@@ -119,25 +190,127 @@ export function EventDetail({
                 assetNames,
                 state,
               ).length
+              const detail =
+                lockReason ??
+                `${checkedCount} of ${itemCount} ${
+                  stage === "loading" ? "loaded" : "checked"
+                }`
+              const statusLabel = lockReason
+                ? "Locked"
+                : complete
+                  ? "Done"
+                  : event.status === "Closed"
+                    ? "View"
+                    : "Open"
+              if (lockReason) {
+                return (
+                  <div
+                    key={stage}
+                    className="gc-detail-row is-locked"
+                    aria-disabled="true"
+                  >
+                    <span className="gc-row-left">
+                      <span className="gc-row-icon" aria-hidden="true">
+                        <StageIcon size={17} strokeWidth={1.8} />
+                      </span>
+                      <span className="gc-row-copy">
+                        <span className="gc-row-title">{stageNames[stage]}</span>
+                        <span className="gc-row-sub">{detail}</span>
+                      </span>
+                    </span>
+                    <span className="gc-row-right">
+                      <span className="gc-status-locked-text">
+                        <Lock size={13} aria-hidden="true" />
+                        Locked
+                      </span>
+                    </span>
+                  </div>
+                )
+              }
               return (
-                <WorkRow
+                <button
+                  type="button"
                   key={stage}
-                  icon={
-                    complete ? <Check size={18} /> : <StageIcon size={18} />
-                  }
-                  title={stageNames[stage]}
-                  detail={
-                    lockReason ??
-                    `${checkedCount} of ${itemCount} ${stage === "loading" ? "loaded" : "checked"
-                    }`
-                  }
-                  status={lockReason ? "Locked" : complete ? "Done" : event.status === "Closed" ? "View" : "Open"}
-                  tone={lockReason ? "locked" : complete ? "done" : "open"}
-                  disabled={!!lockReason}
-                  onOpen={() => onOpenStage(stage)}
-                />
+                  className="gc-detail-row"
+                  onClick={() => onOpenStage(stage)}
+                >
+                  <span className="gc-row-left">
+                    <span
+                      className={
+                        complete ? "gc-row-icon is-done" : "gc-row-icon is-open"
+                      }
+                      aria-hidden="true"
+                    >
+                      {complete ? (
+                        <Check size={17} strokeWidth={2.4} />
+                      ) : (
+                        <StageIcon size={17} strokeWidth={2} />
+                      )}
+                    </span>
+                    <span className="gc-row-copy">
+                      <span className="gc-row-title">{stageNames[stage]}</span>
+                      <span className="gc-row-sub">{detail}</span>
+                    </span>
+                  </span>
+                  <span className="gc-row-right">
+                    {complete ? (
+                      <span className="gc-status-done-text">{statusLabel}</span>
+                    ) : (
+                      <span className="gc-status-open-pill">{statusLabel}</span>
+                    )}
+                    <ChevronRight
+                      className="gc-row-chevron"
+                      size={15}
+                      strokeWidth={2.2}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
               )
             })}
+            {warehouseArrival && (
+              <button
+                type="button"
+                className="gc-detail-row"
+                onClick={warehouseArrival.onOpen}
+              >
+                <span className="gc-row-left">
+                  <span
+                    className={
+                      warehouseArrival.done
+                        ? "gc-row-icon is-done"
+                        : "gc-row-icon is-open"
+                    }
+                    aria-hidden="true"
+                  >
+                    {warehouseArrival.done ? (
+                      <Check size={17} strokeWidth={2.4} />
+                    ) : (
+                      <ClipboardCheck size={17} strokeWidth={1.9} />
+                    )}
+                  </span>
+                  <span className="gc-row-copy">
+                    <span className="gc-row-title">Warehouse Arrival</span>
+                    <span className="gc-row-sub">
+                      Verify returned assets and arrival photos
+                    </span>
+                  </span>
+                </span>
+                <span className="gc-row-right">
+                  {warehouseArrival.done ? (
+                    <span className="gc-status-done-text">Done</span>
+                  ) : (
+                    <span className="gc-status-open-pill">Open</span>
+                  )}
+                  <ChevronRight
+                    className="gc-row-chevron"
+                    size={15}
+                    strokeWidth={2.2}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+            )}
           </div>
         </section>
       )}

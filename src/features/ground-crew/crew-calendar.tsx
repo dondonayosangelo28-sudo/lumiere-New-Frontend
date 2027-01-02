@@ -878,7 +878,7 @@ export default function CrewCalendar({
               onClick={closeSheet}
             >
               <div
-                className={`leave-sheet${sheetDragOffset !== 0 ? " is-dragging" : ""
+                className={`leave-sheet gc-leave-sheet${sheetDragOffset !== 0 ? " is-dragging" : ""
                   }${closingSheet ? " is-closing" : ""}`}
                 role="dialog"
                 aria-modal="true"
@@ -901,7 +901,7 @@ export default function CrewCalendar({
                   </div>
                   <button
                     type="button"
-                    className="icon-button"
+                    className="icon-button hidden lg:inline-flex"
                     aria-label="Close request form"
                     onClick={closeSheet}
                   >
@@ -1017,7 +1017,7 @@ export default function CrewCalendar({
                     disabled={!canSubmit}
                     onClick={submit}
                   >
-                    Submit request <ArrowRight size={15} />
+                    Submit request <ArrowRight size={15} className="hidden lg:inline" />
                   </button>
                 </footer>
               </div>
