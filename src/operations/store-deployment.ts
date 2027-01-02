@@ -1,4 +1,4 @@
-import { crewWorkDays } from './crew-plan'
+import { evaluateAttendanceEligibility } from './crew-plan'
 import {
   matchesAccountListRef,
   matchesAccountRef,
@@ -6,7 +6,14 @@ import {
   toActorIdentityRef,
   currentAccountLookup,
 } from "./identity-helpers"
-import { getState as getAuthState } from "../auth/store"
+import {
+  normalizeAccountId,
+  normalizeEmailAddress,
+  resolveAccountByEmailUnambiguously,
+  type AccountIdentityRef,
+  type AccountLookup,
+} from "../auth/identity"
+import { accountName, getState as getAuthState } from "../auth/store"
 import { withOperationsAndAuthLocks, type StorageLockContext } from "./storage-coordination"
 import { getStorageErrorMessage } from "./storage-errors"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
@@ -63,6 +70,14 @@ function isFutureUnstartedShift(s: ShiftScheduleWindow, nowMs: number): boolean 
   const startMs = parseManilaDateTimeMs(s.startDateTime)
   return startMs === null ? true : startMs > nowMs
 }
+
+// Selections refer to today's directory. Historical rows are matched separately by ID.
+function selectedCrewAccount(lookup: AccountLookup, email: string, id?: number | string | null) {
+  const account = lookup.byEmail.get(email)
+  if (!account || (id != null && normalizeAccountId(id) !== account.id)) return null
+  return account
+}
+
 
 export function previewRosterOrLeadChangeImpact(
   state: OperationsStoreState,
@@ -168,6 +183,7 @@ export function previewRosterOrLeadChangeImpact(
 
   for (const a of order?.crewAssignments ?? []) {
     if (
+      !a.cancelledAt &&
       a.taskStatus !== "Completed" &&
       matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, targetRef, lookup)
     ) {
@@ -204,6 +220,7 @@ export async function addCrewToEventRoster(
   payload: {
     eventId: string
     crewEmail: string
+    crewAccountId?: number | string | null
     crewName?: string
   },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -214,18 +231,34 @@ export async function addCrewToEventRoster(
     }
   }
   const cleanEmail = payload.crewEmail.trim().toLowerCase()
-  if (!cleanEmail) {
+  const explicitAccountId = normalizeAccountId(payload.crewAccountId)
+  if (!cleanEmail && explicitAccountId === null) {
     return { ok: false, error: "Select a Ground Crew account to add to the roster." }
   }
 
   const activeCrew = getAvailableGroundCrewAccounts()
-  const matchedAccount = activeCrew.find(
-    (u) => u.email.toLowerCase() === cleanEmail,
-  )
+  const matchedByEmail = cleanEmail
+    ? activeCrew.find((u) => u.email.toLowerCase() === cleanEmail)
+    : undefined
+  const matchedById =
+    explicitAccountId !== null
+      ? activeCrew.find((u) => Number(u.id) === explicitAccountId)
+      : undefined
+  if (
+    explicitAccountId !== null &&
+    matchedByEmail &&
+    Number(matchedByEmail.id) !== explicitAccountId
+  ) {
+    return {
+      ok: false,
+      error: "Selected Ground Crew account ID does not match the provided email address.",
+    }
+  }
+  const matchedAccount = matchedById ?? matchedByEmail
   if (activeCrew.length > 0 && !matchedAccount && !payload.crewName?.trim()) {
     return {
       ok: false,
-      error: `${cleanEmail} is not an active Ground Crew account.`,
+      error: `${cleanEmail || explicitAccountId} is not an active Ground Crew account.`,
     }
   }
 
@@ -233,25 +266,62 @@ export async function addCrewToEventRoster(
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
+    const lookup = currentAccountLookup()
+    if (explicitAccountId !== null && cleanEmail) {
+      const emailResolved = lookup.byEmail.get(cleanEmail)
+      if (emailResolved && emailResolved.id !== explicitAccountId) {
+        return {
+          ok: false,
+          error: "Selected Ground Crew account ID does not match the provided email address.",
+        }
+      }
+    }
+
+    const matchedNumericId =
+      matchedAccount && Number.isFinite(Number(matchedAccount.id))
+        ? Number(matchedAccount.id)
+        : undefined
+    const resolvedAccountId = matchedNumericId ?? (explicitAccountId ?? undefined)
+    const effectiveEmail =
+      cleanEmail ||
+      matchedAccount?.email.trim().toLowerCase() ||
+      (resolvedAccountId !== undefined
+        ? lookup.byId.get(resolvedAccountId)?.email.trim().toLowerCase() ?? ""
+        : "")
+    const crewRef = toActorIdentityRef(
+      { accountId: resolvedAccountId, email: effectiveEmail },
+      lookup,
+    )
+    const crewNumericId =
+      typeof crewRef.accountId === "number" ? crewRef.accountId : undefined
+
     const roster = order.eventRoster ?? []
-    const existing = roster.find(
-      (r) => r.crewEmail.toLowerCase() === cleanEmail,
+    const existing = roster.find((r) =>
+      matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, crewRef, lookup),
     )
     const now = new Date().toISOString()
     const displayName =
-      matchedAccount?.name || payload.crewName?.trim() || cleanEmail
+      matchedAccount?.name || payload.crewName?.trim() || effectiveEmail
+    const actorNumericId = resolveOpsAccountId(actor, lookup)
 
     if (existing) {
       existing.removedAt = undefined
+      existing.removedByAccountId = undefined
       existing.removedByEmail = undefined
       existing.removalReason = undefined
+      if (crewNumericId !== undefined && existing.crewAccountId === undefined) {
+        existing.crewAccountId = crewNumericId
+      }
+      if (effectiveEmail) existing.crewEmail = effectiveEmail
       existing.crewName = displayName
       existing.needsWarehouseReview = false
     } else {
       roster.push({
-        crewEmail: cleanEmail,
+        ...(crewNumericId !== undefined ? { crewAccountId: crewNumericId } : {}),
+        crewEmail: effectiveEmail,
         crewName: displayName,
         addedAt: now,
+        ...(actorNumericId !== undefined ? { addedByAccountId: actorNumericId } : {}),
         addedByEmail: actor.email,
         addedByName: actor.name,
       })
@@ -298,55 +368,23 @@ export async function removeCrewFromEventRoster(
   }
 
   const replacementEmail = payload.reassignToEmail?.trim().toLowerCase() || ""
-  if (replacementEmail && replacementEmail === cleanEmail) {
-    return {
-      ok: false,
-      error: "Replacement worker cannot be the same as the removed worker.",
-    }
-  }
-  if (replacementEmail) {
-    const authAccounts = getAuthState().accounts
-    const matchedAuth = authAccounts.find(
-      (u) => u.email.trim().toLowerCase() === replacementEmail,
-    )
-    if (
-      matchedAuth &&
-      (matchedAuth.role !== "Ground Crew" ||
-        Boolean(matchedAuth.deletedAt) ||
-        matchedAuth.status !== "Active")
-    ) {
-      return {
-        ok: false,
-        error: `${replacementEmail} is not an eligible active Ground Crew account.`,
-      }
-    }
-    const activeCrew = getAvailableGroundCrewAccounts()
-    if (
-      activeCrew.length > 0 &&
-      !matchedAuth &&
-      !payload.reassignToName?.trim()
-    ) {
-      return {
-        ok: false,
-        error: `${replacementEmail} is not an active Ground Crew account.`,
-      }
-    }
-  }
-
   const nowMs = payload.referenceNowMs ?? Date.now()
 
   return mutateOperationsStoreCoordinated((draft) => {
     const lookup = currentAccountLookup()
-    const targetRef = toActorIdentityRef(
-      { accountId: payload.crewAccountId, email: cleanEmail },
-      lookup,
-    )
-    const replacementRef = replacementEmail
-      ? toActorIdentityRef(
-        { accountId: payload.reassignToAccountId, email: replacementEmail },
-        lookup,
-      )
-      : null
+    const target = selectedCrewAccount(lookup, cleanEmail, payload.crewAccountId)
+    if (!target) return { ok: false, error: "Select the current roster account again." }
+    const targetRef = { accountId: target.id, email: target.email }
+    const replacement = selectedCrewAccount(lookup, replacementEmail, payload.reassignToAccountId)
+    if (replacementEmail || payload.reassignToAccountId != null) {
+      if (!replacement || replacement.role !== "Ground Crew" || replacement.deletedAt || replacement.status !== "Active") {
+        return { ok: false, error: "Select a matching active Ground Crew replacement account." }
+      }
+      if (replacement.id === target.id) {
+        return { ok: false, error: "Replacement worker cannot be the same as the removed worker." }
+      }
+    }
+    const replacementRef = replacement ? { accountId: replacement.id, email: replacement.email } : null
 
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
@@ -385,23 +423,10 @@ export async function removeCrewFromEventRoster(
       }
     }
 
-    const activeCrew = getAvailableGroundCrewAccounts()
-    const matchedReplacement = activeCrew.find(
-      (u) =>
-        (replacementRef?.accountId !== undefined && Number(u.id) === replacementRef.accountId) ||
-        u.email.toLowerCase() === replacementEmail,
-    )
-    const matchedReplacementNumericId =
-      matchedReplacement && Number.isFinite(Number(matchedReplacement.id))
-        ? Number(matchedReplacement.id)
-        : undefined
-    const replacementAccountId =
-      matchedReplacementNumericId ??
-      (typeof replacementRef?.accountId === "number" ? replacementRef.accountId : undefined)
-    const replacementName =
-      matchedReplacement?.name ||
-      payload.reassignToName?.trim() ||
-      replacementEmail
+    const replacementAccountId = replacement?.id
+    const replacementName = getAvailableGroundCrewAccounts().find(
+      u => Number(u.id) === replacementAccountId,
+    )?.name || payload.reassignToName?.trim() || replacementEmail
 
     // Helper: identify future unstarted shifts belonging to unstarted ("Assigned") assignments
     const isTransferableShift = (
@@ -721,6 +746,37 @@ export async function removeCrewFromEventRoster(
     const evtSchedules = order.eventSchedules ?? (order.eventSchedules = [])
     resolveScopeAssignmentsAndShifts(evtAssignments, evtSchedules)
 
+    const actorNumericId = resolveOpsAccountId(actor, lookup)
+    for (const legacyAsg of order.crewAssignments ?? []) {
+      if (
+        legacyAsg.cancelledAt ||
+        legacyAsg.taskStatus !== "Assigned" ||
+        legacyAsg.startedAt ||
+        legacyAsg.completedAt ||
+        !matchesAccountRef(
+          { accountId: legacyAsg.crewAccountId, email: legacyAsg.crewEmail },
+          targetRef,
+          lookup,
+        )
+      ) {
+        continue
+      }
+      if (replacementEmail) {
+        legacyAsg.crewAccountId = replacementAccountId
+        legacyAsg.crewEmail = replacementEmail
+        legacyAsg.crewName = replacementName
+        legacyAsg.updatedAt = now
+      } else if (payload.cancelFutureShifts) {
+        legacyAsg.cancelledAt = now
+        if (actorNumericId !== undefined) {
+          legacyAsg.cancelledByAccountId = actorNumericId
+        }
+        legacyAsg.cancelledByEmail = actor.email
+        legacyAsg.cancellationReason = payload.reason.trim()
+        legacyAsg.updatedAt = now
+      }
+    }
+
     return { ok: true, impact }
   }, { policy: operationPolicy("deployment:manage", "warehouse", "remove crew from event roster", actor) })
 }
@@ -736,6 +792,7 @@ export async function assignCrewMemberToEvent(
     eventId: string
     assignmentId?: string
     crewEmail: string
+    crewAccountId?: number | string | null
     crewName: string
     schedule: string
     duties: string
@@ -748,19 +805,45 @@ export async function assignCrewMemberToEvent(
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
     if (!order) return { ok: false, error: "Event Order Request not found." }
 
+    const lookup = currentAccountLookup()
     const normalizedEmail = payload.crewEmail.trim().toLowerCase()
+    const explicitId = normalizeAccountId(payload.crewAccountId)
+    if (explicitId !== null && normalizedEmail) {
+      const emailResolved = lookup.byEmail.get(normalizedEmail)
+      if (emailResolved && emailResolved.id !== explicitId) {
+        return {
+          ok: false,
+          error: "Selected Ground Crew account ID does not match the provided email address.",
+        }
+      }
+    }
+    const crewRef = toActorIdentityRef(
+      { accountId: explicitId, email: normalizedEmail },
+      lookup,
+    )
+    const crewNumericId =
+      typeof crewRef.accountId === "number" ? crewRef.accountId : undefined
     const cleanName = payload.crewName.trim() || normalizedEmail
     const now = new Date().toISOString()
 
     // Ensure member is on the event roster
     const roster = order.eventRoster ?? []
-    const rosterEntry = roster.find(
-      (r) => r.crewEmail.toLowerCase() === normalizedEmail,
+    const rosterEntry = roster.find((r) =>
+      matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, crewRef, lookup),
     )
     if (rosterEntry) {
       rosterEntry.removedAt = undefined
+      rosterEntry.removedByAccountId = undefined
+      rosterEntry.removedByEmail = undefined
+      rosterEntry.removalReason = undefined
+      if (crewNumericId !== undefined && rosterEntry.crewAccountId === undefined) {
+        rosterEntry.crewAccountId = crewNumericId
+      }
+      if (normalizedEmail) rosterEntry.crewEmail = normalizedEmail
+      if (payload.crewName.trim()) rosterEntry.crewName = cleanName
     } else {
       roster.push({
+        ...(crewNumericId !== undefined ? { crewAccountId: crewNumericId } : {}),
         crewEmail: normalizedEmail,
         crewName: cleanName,
         addedAt: now,
@@ -775,9 +858,27 @@ export async function assignCrewMemberToEvent(
     const existingById = payload.assignmentId
       ? order.crewAssignments.find((a) => a.id === payload.assignmentId)
       : undefined
+    if (
+      existingById &&
+      !matchesAccountRef(
+        { accountId: existingById.crewAccountId, email: existingById.crewEmail },
+        crewRef,
+        lookup,
+      )
+    ) {
+      return {
+        ok: false,
+        error: "Selected assignment belongs to a different crew member.",
+      }
+    }
 
     let assignmentId: string
     if (existingById) {
+      if (crewNumericId !== undefined && existingById.crewAccountId === undefined) {
+        existingById.crewAccountId = crewNumericId
+      }
+      if (normalizedEmail) existingById.crewEmail = normalizedEmail
+      if (payload.crewName.trim()) existingById.crewName = cleanName
       existingById.schedule = payload.schedule.trim() || existingById.schedule
       existingById.duties = payload.duties.trim() || existingById.duties
       existingById.shiftLabel =
@@ -789,6 +890,7 @@ export async function assignCrewMemberToEvent(
       order.crewAssignments.push({
         id: assignmentId,
         eventId: payload.eventId,
+        ...(crewNumericId !== undefined ? { crewAccountId: crewNumericId } : {}),
         crewEmail: normalizedEmail,
         crewName: cleanName,
         schedule: payload.schedule.trim() || "Event Schedule — Full Shift",
@@ -803,16 +905,26 @@ export async function assignCrewMemberToEvent(
 
     // Explicit Team Lead designation ONLY when `makeTeamLead === true`
     if (payload.makeTeamLead) {
+      const prevAccountId = order.teamLeadAccountId
       const prevEmail = order.teamLeadEmail
       const prevName = order.teamLeadName
       order.teamLeadExplicitlySelected = true
-      if (prevEmail?.toLowerCase() !== normalizedEmail) {
+      if (
+        !matchesAccountRef(
+          { accountId: prevAccountId, email: prevEmail },
+          crewRef,
+          lookup,
+        )
+      ) {
+        order.teamLeadAccountId = crewNumericId
         order.teamLeadEmail = normalizedEmail
         order.teamLeadName = cleanName
         order.teamLeadHistory.unshift({
           id: `tlh-${Date.now().toString().slice(-6)}`,
+          previousLeadAccountId: prevAccountId,
           previousLeadEmail: prevEmail,
           previousLeadName: prevName,
+          newLeadAccountId: crewNumericId,
           newLeadEmail: normalizedEmail,
           newLeadName: cleanName,
           changedByEmail: actor.email,
@@ -829,16 +941,27 @@ export async function assignCrewMemberToEvent(
         for (const job of draft.fabricationJobs) {
           if (job.eventId !== payload.eventId) continue
           const hadInherited =
-            !job.productionLeadEmail ||
-            job.productionLeadEmail.toLowerCase() ===
-            (prevEmail?.toLowerCase() ?? "")
+            (!job.productionLeadEmail && !job.productionLeadAccountId) ||
+            matchesAccountRef(
+              { accountId: job.productionLeadAccountId, email: job.productionLeadEmail },
+              { accountId: prevAccountId, email: prevEmail },
+              lookup,
+            )
+          job.inheritedLeadAccountId = crewNumericId
           job.inheritedLeadEmail = normalizedEmail
           job.inheritedLeadName = cleanName
           if (hadInherited) {
+            job.productionLeadAccountId = crewNumericId
             job.productionLeadEmail = normalizedEmail
             job.productionLeadName = cleanName
           }
         }
+      } else {
+        if (crewNumericId !== undefined && order.teamLeadAccountId === undefined) {
+          order.teamLeadAccountId = crewNumericId
+        }
+        if (normalizedEmail) order.teamLeadEmail = normalizedEmail
+        if (payload.crewName.trim()) order.teamLeadName = cleanName
       }
     }
 
@@ -869,8 +992,18 @@ export async function designateEventTeamLead(
   return mutateOperationsStoreCoordinated((draft) => {
     const lookup = currentAccountLookup()
     const normalizedEmail = payload.newLeadEmail.trim().toLowerCase()
+    const explicitLeadId = normalizeAccountId(payload.newLeadAccountId)
+    if (explicitLeadId !== null && normalizedEmail) {
+      const emailResolved = lookup.byEmail.get(normalizedEmail)
+      if (emailResolved && emailResolved.id !== explicitLeadId) {
+        return {
+          ok: false,
+          error: "Selected Team Lead account ID does not match the provided email address.",
+        }
+      }
+    }
     const newLeadRef = toActorIdentityRef(
-      { accountId: payload.newLeadAccountId, email: normalizedEmail },
+      { accountId: explicitLeadId, email: normalizedEmail },
       lookup,
     )
     const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
@@ -892,6 +1025,7 @@ export async function designateEventTeamLead(
           matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, newLeadRef, lookup),
       ) ||
       order.crewAssignments.some((a) =>
+        !a.cancelledAt &&
         matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, newLeadRef, lookup),
       )
     if (!isRosterOrAssigned) {
@@ -1024,6 +1158,7 @@ export async function scheduleWorkerShift(
     assignmentId?: string
     createNewAssignment?: boolean
     crewEmail: string
+    crewAccountId?: number | string | null
     crewName?: string
     role?: "working-lead" | "crew"
     activityType: ShiftActivityType
@@ -1085,11 +1220,16 @@ export async function scheduleWorkerShift(
       }
     }
 
-    const roster = order.eventRoster ?? []
-    const inRoster = roster.some(
-      (r) => r.crewEmail.toLowerCase() === cleanEmail && !r.removedAt,
-    )
-    if (!inRoster) {
+    const lookup = currentAccountLookup()
+    const worker = selectedCrewAccount(lookup, cleanEmail, payload.crewAccountId)
+    if (!worker || worker.role !== "Ground Crew" || worker.deletedAt || worker.status !== "Active") {
+      return { ok: false, error: "Select a matching active Ground Crew account to schedule." }
+    }
+    const workerRef = { accountId: worker.id, email: worker.email }
+    const belongsToWorker = (row: { crewAccountId?: number; crewEmail: string }) =>
+      matchesAccountRef({ accountId: row.crewAccountId, email: row.crewEmail }, workerRef, lookup)
+    const rosterMember = order.eventRoster?.find(r => !r.removedAt && belongsToWorker(r))
+    if (!rosterMember) {
       return {
         ok: false,
         error: `${cleanEmail} must be added to the Event Crew Group before scheduling shifts.`,
@@ -1104,7 +1244,7 @@ export async function scheduleWorkerShift(
       ].filter(
         (s) =>
           s.status === "scheduled" &&
-          s.crewEmail.toLowerCase() === cleanEmail,
+          belongsToWorker(s),
       )
 
       for (const s of existingShifts) {
@@ -1122,14 +1262,11 @@ export async function scheduleWorkerShift(
     }
 
     const now = new Date().toISOString()
-    const rosterMember = roster.find(
-      (r) => r.crewEmail.toLowerCase() === cleanEmail,
-    )
     const displayName =
       payload.crewName?.trim() || rosterMember?.crewName || cleanEmail
 
     // Find or create WorkerAssignmentRecord strictly scoped by event/job, duty/phase, role, and work context.
-    // Never reuse an incomplete assignment from a different duty or instructions merely because worker email matches.
+    // Never reuse an incomplete assignment from a different duty or instructions for the same worker.
     const targetAssignments = job
       ? (job.assignments ?? (job.assignments = []))
       : (order.eventAssignments ?? (order.eventAssignments = []))
@@ -1152,7 +1289,7 @@ export async function scheduleWorkerShift(
       if (!explicitAsg) {
         return { ok: false, error: "Selected target assignment was not found." }
       }
-      if (explicitAsg.crewEmail.toLowerCase() !== cleanEmail) {
+      if (!belongsToWorker(explicitAsg)) {
         return { ok: false, error: "Selected assignment belongs to a different worker." }
       }
       if (explicitAsg.status === "Completed") {
@@ -1178,7 +1315,7 @@ export async function scheduleWorkerShift(
       assignment = explicitAsg
     } else if (!payload.createNewAssignment) {
       assignment = targetAssignments.find((a) => {
-        if (a.crewEmail.toLowerCase() !== cleanEmail) return false
+        if (!belongsToWorker(a)) return false
         if (a.kind !== expectedKind || (a.jobId ?? "") !== (job?.id ?? "")) return false
         if (a.status === "Completed" || a.isCorrectionAssignment) return false
         if (a.role !== expectedRole) return false
@@ -1210,6 +1347,7 @@ export async function scheduleWorkerShift(
         jobId: job?.id,
         phase: expectedPhase,
         activityType: payload.activityType,
+        crewAccountId: worker.id,
         crewEmail: cleanEmail,
         crewName: displayName,
         role: expectedRole,
@@ -1221,6 +1359,7 @@ export async function scheduleWorkerShift(
       targetAssignments.push(assignment)
     }
 
+    assignment.crewAccountId ??= worker.id
     const targetSchedules = job
       ? (job.schedules ?? (job.schedules = []))
       : (order.eventSchedules ?? (order.eventSchedules = []))
@@ -1230,6 +1369,7 @@ export async function scheduleWorkerShift(
       eventId: payload.eventId,
       jobId: job?.id,
       assignmentId: assignment.id,
+      crewAccountId: worker.id,
       crewEmail: cleanEmail,
       crewName: displayName,
       startDateTime: payload.startDateTime,
@@ -1252,18 +1392,26 @@ export async function scheduleWorkerShift(
     targetSchedules.push(shift)
 
     if (job) {
-      const participants = new Set(
-        (job.participantEmails ?? []).map((e) => e.toLowerCase()),
-      )
-      participants.add(cleanEmail)
-      job.participantEmails = [...participants]
-      // Preserve any existing legacy assignedCrewEmails until migration review confirms/replaces them
-      job.assignedCrewEmails = [
-        ...new Set([
-          ...(job.assignedCrewEmails ?? []).map((e) => e.toLowerCase()),
-          ...participants,
-        ]),
-      ]
+      // Rebuild both parallel lists from stable owners before appending a worker.
+      const owners = (ids: number[] = [], emails: string[] = []) => {
+        if (ids.length && emails.length && ids.length !== emails.length) return null
+        const accounts = ids.length
+          ? ids.map(id => lookup.byId.get(id))
+          : emails.map(email => resolveAccountByEmailUnambiguously(email, lookup))
+        if (accounts.some(account => !account)) return null
+        return new Map(accounts.map(account => [account!.id, account!.email]))
+      }
+      const participants = owners(job.participantAccountIds, job.participantEmails)
+      const assigned = owners(job.assignedCrewAccountIds, job.assignedCrewEmails)
+      if (!participants || !assigned) {
+        return { ok: false, error: "Review unresolved production crew accounts before scheduling." }
+      }
+      participants.set(worker.id, worker.email)
+      for (const [id, email] of participants) assigned.set(id, email)
+      job.participantAccountIds = [...participants.keys()]
+      job.participantEmails = [...participants.values()]
+      job.assignedCrewAccountIds = [...assigned.keys()]
+      job.assignedCrewEmails = [...assigned.values()]
       if (job.status === "Unassigned") {
         job.status = "Assigned"
       }
@@ -1290,7 +1438,7 @@ export async function scheduleWorkerShift(
     // on the event while preserving legacyScheduleText. Never clear unrelated workers' flags across the event.
     const matchingLegacyAsgIds = new Set(
       order.crewAssignments
-        .filter((a) => a.crewEmail.toLowerCase() === cleanEmail)
+        .filter(a => !a.cancelledAt && belongsToWorker(a))
         .map((a) => a.id),
     )
     for (const f of order.migrationReviewFlags ?? []) {
@@ -1298,7 +1446,7 @@ export async function scheduleWorkerShift(
       const targetsThisWorker =
         matchingLegacyAsgIds.has(f.targetId) ||
         f.targetId === assignment.id ||
-        f.targetId.toLowerCase() === cleanEmail
+        matchesAccountRef({ email: f.targetId }, workerRef, lookup)
       if (
         (f.code === "UNPARSEABLE_SCHEDULE_TEXT" && targetsThisWorker) ||
         (f.code === "MISSING_CONFIRMED_SCHEDULE" && targetsThisWorker)
@@ -1383,6 +1531,9 @@ export async function updateCrewTaskExecutionStatus(
       (a) => a.id === payload.assignmentId,
     )
     if (!assignment) return { ok: false, error: "Crew assignment not found." }
+    if (assignment.cancelledAt) {
+      return { ok: false, error: "This task assignment has been cancelled." }
+    }
 
     if (actor.role === "Ground Crew" && !matchesAccountRef(
       { accountId: assignment.crewAccountId, email: assignment.crewEmail }, actor,
@@ -1806,8 +1957,12 @@ export async function confirmEventCrewPlan(
   payload: {
     eventId: string
     rosterEmails: string[]
+    rosterAccountIds?: (number | undefined)[]
+    crewIdsByAddress?: Record<string, number>
     onsiteEmails?: string[]
+    onsiteAccountIds?: (number | undefined)[]
     onsiteLeadEmail?: string
+    onsiteLeadAccountId?: number | string | null
     reason?: string
     startDate: string
     deadlineDate: string
@@ -1818,7 +1973,9 @@ export async function confirmEventCrewPlan(
       estimateBasis: EstimateBasis
       assignmentMode?: AssignmentMode
       participantEmails: string[]
+      participantAccountIds?: (number | undefined)[]
       productionLeadEmail?: string
+      productionLeadAccountId?: number | string | null
     }[]
   },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -1859,9 +2016,23 @@ export async function confirmEventCrewPlan(
   const activeCrewByEmail = new Map(
     activeCrew.map((c) => [c.email.trim().toLowerCase(), c]),
   )
+  const hintIdsByEmail = new Map<string, number>()
+  for (const [rawEmail, rawId] of Object.entries(payload.crewIdsByAddress ?? {})) {
+    const clean = rawEmail.trim().toLowerCase()
+    const numId = normalizeAccountId(rawId)
+    if (clean && numId !== null) hintIdsByEmail.set(clean, numId)
+  }
   const authAccounts = getAuthState().accounts
 
   const cleanLeadEmail = payload.onsiteLeadEmail?.trim().toLowerCase() || ""
+  const explicitRosterHintByEmail = new Map<string, number>()
+  payload.rosterEmails.forEach((raw, idx) => {
+    const clean = raw.trim().toLowerCase()
+    const numId = normalizeAccountId(payload.rosterAccountIds?.[idx])
+    if (clean && numId !== null && !explicitRosterHintByEmail.has(clean)) {
+      explicitRosterHintByEmail.set(clean, numId)
+    }
+  })
   const allToRoster = new Set<string>(
     [
       ...payload.rosterEmails.map((e) => e.trim().toLowerCase()),
@@ -1879,26 +2050,79 @@ export async function confirmEventCrewPlan(
           return { ok: false, error: "Event Order Request not found." }
         }
 
-        const existingRosterByEmail = new Map(
-          (order.eventRoster ?? []).map((r) => [
-            r.crewEmail.trim().toLowerCase(),
-            r,
-          ]),
-        )
-
-        // 1. Validate every roster member up front
-        for (const email of allToRoster) {
+        const lookup = currentAccountLookup()
+        const resolvePlanRef = (
+          rawEmail: string,
+          explicitAccountId?: number | string | null,
+        ): { ok: true; ref: AccountIdentityRef; numericId?: number; email: string } | { ok: false; error: string } => {
+          const email = rawEmail.trim().toLowerCase()
+          const hintId = normalizeAccountId(explicitAccountId) ?? hintIdsByEmail.get(email) ?? null
+          if (hintId !== null) {
+            const byIdAcc = lookup.byId.get(hintId)
+            const byEmailAcc = email ? lookup.byEmail.get(email) : undefined
+            if (byEmailAcc && byEmailAcc.id !== hintId) {
+              return {
+                ok: false,
+                error: `Crew selection for ${email} is out of date. Reopen the event crew plan before confirming.`,
+              }
+            }
+            if (!byIdAcc && lookup.byId.size > 0) {
+              return {
+                ok: false,
+                error: `Crew selection for ${email} refers to an account that no longer exists. Reopen the event crew plan before confirming.`,
+              }
+            }
+            if (byIdAcc && email && normalizeEmailAddress(byIdAcc.email) !== email) {
+              return {
+                ok: false,
+                error: `Crew selection for ${email} is out of date because that account changed email. Reopen the event crew plan before confirming.`,
+              }
+            }
+          } else if (email && lookup.byEmail.has(email)) {
+            const unambiguous = resolveAccountByEmailUnambiguously(email, lookup)
+            if (!unambiguous) {
+              return {
+                ok: false,
+                error: `Crew selection for ${email} has ambiguous account ownership because that email was reassigned. Reopen and reselect the crew member before confirming.`,
+              }
+            }
+          }
           const matchedActive = activeCrewByEmail.get(email)
-          const existingMember = existingRosterByEmail.get(email)
+          const matchedActiveId =
+            matchedActive && Number.isFinite(Number(matchedActive.id))
+              ? Number(matchedActive.id)
+              : null
+          const resolvedId = hintId ?? matchedActiveId ?? undefined
+          const ref = toActorIdentityRef({ accountId: resolvedId, email }, lookup)
+          const numericId = typeof ref.accountId === "number" ? ref.accountId : undefined
+          return { ok: true, ref, numericId, email }
+        }
+
+        // 1. Validate every roster member up front using permanent identity
+        const rosterRefByEmail = new Map<string, { ref: AccountIdentityRef; numericId?: number; email: string }>()
+        for (const email of allToRoster) {
+          const explicitHint =
+            email === cleanLeadEmail
+              ? (payload.onsiteLeadAccountId ?? explicitRosterHintByEmail.get(email))
+              : explicitRosterHintByEmail.get(email)
+          const resolved = resolvePlanRef(email, explicitHint)
+          if (!resolved.ok) return resolved
+          rosterRefByEmail.set(email, resolved)
+
+          const matchedActive = activeCrewByEmail.get(email)
+          const existingMember = (order.eventRoster ?? []).find((r) =>
+            matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, resolved.ref, lookup),
+          )
           if (activeCrew.length > 0 && !matchedActive && !existingMember) {
             return {
               ok: false,
               error: `${email} is not an active Ground Crew account.`,
             }
           }
-          const matchedAuth = authAccounts.find(
-            (u) => u.email.trim().toLowerCase() === email,
-          )
+          const matchedAuth =
+            resolved.numericId !== undefined
+              ? authAccounts.find((u) => Number(u.id) === resolved.numericId)
+              : authAccounts.find((u) => u.email.trim().toLowerCase() === email)
           if (
             matchedAuth &&
             (matchedAuth.role !== "Ground Crew" ||
@@ -1912,12 +2136,32 @@ export async function confirmEventCrewPlan(
           }
         }
 
+        let onsiteLeadResolved: { ref: AccountIdentityRef; numericId?: number; email: string } | undefined
+        if (cleanLeadEmail) {
+          const leadRes = resolvePlanRef(cleanLeadEmail, payload.onsiteLeadAccountId)
+          if (!leadRes.ok) return leadRes
+          onsiteLeadResolved = leadRes
+        }
+
+        const onsiteResolvedList: { ref: AccountIdentityRef; numericId?: number; email: string }[] = []
+        if (payload.onsiteEmails) {
+          for (let idx = 0; idx < payload.onsiteEmails.length; idx++) {
+            const cleanOnsite = payload.onsiteEmails[idx]?.trim().toLowerCase() || ""
+            if (!cleanOnsite) continue
+            const onRes = resolvePlanRef(cleanOnsite, payload.onsiteAccountIds?.[idx])
+            if (!onRes.ok) return onRes
+            onsiteResolvedList.push(onRes)
+          }
+        }
+
         // 2. Validate every production job up front before any mutation
         const validatedJobs: {
           job: FabricationJob
           spec: (typeof payload.jobs)[number]
           cleanParticipants: string[]
+          participantRefs: { ref: AccountIdentityRef; numericId?: number; email: string }[]
           cleanJobLead: string
+          jobLeadResolved?: { ref: AccountIdentityRef; numericId?: number; email: string }
         }[] = []
 
         for (const spec of payload.jobs) {
@@ -1937,83 +2181,139 @@ export async function confirmEventCrewPlan(
               error: `${job.spec.name}: Estimated labor hours per unit or complete set must be greater than zero.`,
             }
           }
-          const cleanParticipants = [
-            ...new Set(
-              spec.participantEmails
-                .map((e) => e.trim().toLowerCase())
-                .filter(Boolean),
-            ),
-          ]
-          const notOnRoster = cleanParticipants.filter(
-            (e) => !allToRoster.has(e),
+          const seenPart = new Set<string>()
+          const cleanParticipants: string[] = []
+          const participantRefs: { ref: AccountIdentityRef; numericId?: number; email: string }[] = []
+          for (let idx = 0; idx < spec.participantEmails.length; idx++) {
+            const cleanP = spec.participantEmails[idx]?.trim().toLowerCase() || ""
+            if (!cleanP || seenPart.has(cleanP)) continue
+            seenPart.add(cleanP)
+            const pRes = resolvePlanRef(cleanP, spec.participantAccountIds?.[idx])
+            if (!pRes.ok) return pRes
+            cleanParticipants.push(cleanP)
+            participantRefs.push(pRes)
+          }
+          const rosterRefs = Array.from(rosterRefByEmail.values()).map((r) => r.ref)
+          const notOnRoster = participantRefs.filter(
+            (p) =>
+              !rosterRefs.some((rRef) => matchesAccountRef(rRef, p.ref, lookup)),
           )
           if (notOnRoster.length > 0) {
             return {
               ok: false,
-              error: `${job.spec.name}: Confirmed production participants must belong to the Event Crew Group roster (${notOnRoster.join(", ")}).`,
+              error: `${job.spec.name}: Confirmed production participants must belong to the Event Crew Group roster (${notOnRoster.map((p) => p.email).join(", ")}).`,
             }
           }
           const cleanJobLead = spec.productionLeadEmail?.trim().toLowerCase() || ""
-          if (cleanJobLead && allToRoster.size > 0 && !allToRoster.has(cleanJobLead)) {
-            return {
-              ok: false,
-              error: `${job.spec.name}: Selected Production Lead (${cleanJobLead}) must be an active member of the Event Crew Group roster.`,
+          let jobLeadResolved: { ref: AccountIdentityRef; numericId?: number; email: string } | undefined
+          if (cleanJobLead) {
+            const jlRes = resolvePlanRef(cleanJobLead, spec.productionLeadAccountId)
+            if (!jlRes.ok) return jlRes
+            jobLeadResolved = jlRes
+            if (
+              rosterRefs.length > 0 &&
+              !rosterRefs.some((rRef) => matchesAccountRef(rRef, jlRes.ref, lookup))
+            ) {
+              return {
+                ok: false,
+                error: `${job.spec.name}: Selected Production Lead (${cleanJobLead}) must be an active member of the Event Crew Group roster.`,
+              }
             }
           }
-          validatedJobs.push({ job, spec, cleanParticipants, cleanJobLead })
+          validatedJobs.push({
+            job,
+            spec,
+            cleanParticipants,
+            participantRefs,
+            cleanJobLead,
+            jobLeadResolved,
+          })
         }
 
         // 3. Apply all mutations atomically (idempotent on retry)
         const now = new Date().toISOString()
         const roster = order.eventRoster ?? []
+        const actorNumericId = resolveOpsAccountId(actor, lookup)
 
-        for (const email of allToRoster) {
-          const matchedActive = activeCrewByEmail.get(email)
-          const existing = roster.find(
-            (r) => r.crewEmail.trim().toLowerCase() === email,
+        for (const [email, resolved] of rosterRefByEmail.entries()) {
+          const matchedActive =
+            resolved.numericId !== undefined
+              ? activeCrew.find((c) => Number(c.id) === resolved.numericId)
+              : activeCrewByEmail.get(email)
+          const existing = roster.find((r) =>
+            matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, resolved.ref, lookup),
           )
           const displayName =
             matchedActive?.name || existing?.crewName || email
           if (existing) {
             existing.removedAt = undefined
+            existing.removedByAccountId = undefined
             existing.removedByEmail = undefined
             existing.removalReason = undefined
+            if (resolved.numericId !== undefined && existing.crewAccountId === undefined) {
+              existing.crewAccountId = resolved.numericId
+            }
+            existing.crewEmail = email
             existing.crewName = displayName
             existing.needsWarehouseReview = false
           } else {
             roster.push({
+              ...(resolved.numericId !== undefined ? { crewAccountId: resolved.numericId } : {}),
               crewEmail: email,
               crewName: displayName,
               addedAt: now,
+              ...(actorNumericId !== undefined ? { addedByAccountId: actorNumericId } : {}),
               addedByEmail: actor.email,
               addedByName: actor.name,
             })
           }
         }
 
-        const onsite = payload.onsiteEmails?.map(email => email.trim().toLowerCase())
+        const rosterRefList = Array.from(rosterRefByEmail.values()).map((r) => r.ref)
         for (const member of roster) {
-          if (onsite) {
-            const email = member.crewEmail.trim().toLowerCase()
-            member.onsite = email === cleanLeadEmail || onsite.includes(email)
+          const memberIdentity = {
+            accountId: member.crewAccountId,
+            email: member.crewEmail,
+          }
+          if (payload.onsiteEmails) {
+            member.onsite =
+              Boolean(
+                onsiteLeadResolved &&
+                matchesAccountRef(memberIdentity, onsiteLeadResolved.ref, lookup),
+              ) ||
+              onsiteResolvedList.some((o) =>
+                matchesAccountRef(memberIdentity, o.ref, lookup),
+              )
           }
           if (
             !member.removedAt &&
-            !allToRoster.has(member.crewEmail.trim().toLowerCase())
+            !rosterRefList.some((rRef) => matchesAccountRef(memberIdentity, rRef, lookup))
           ) {
             member.removedAt = now
+            if (actorNumericId !== undefined) {
+              member.removedByAccountId = actorNumericId
+            }
             member.removedByEmail = actor.email
             member.removalReason = "Updated confirmed crew assignment"
           }
         }
         order.eventRoster = roster
 
-        if (cleanLeadEmail) {
+        if (cleanLeadEmail && onsiteLeadResolved) {
+          const prevAccountId = order.teamLeadAccountId
           const prevEmail = order.teamLeadEmail
           const prevName = order.teamLeadName
+          const leadNumericId = onsiteLeadResolved.numericId
+          const matchedRosterLead = roster.find((r) =>
+            matchesAccountRef({ accountId: r.crewAccountId, email: r.crewEmail }, onsiteLeadResolved.ref, lookup),
+          )
+          const matchedActiveLead =
+            leadNumericId !== undefined
+              ? activeCrew.find((c) => Number(c.id) === leadNumericId)
+              : activeCrewByEmail.get(cleanLeadEmail)
           const leadName =
-            activeCrewByEmail.get(cleanLeadEmail)?.name ||
-            existingRosterByEmail.get(cleanLeadEmail)?.crewName ||
+            matchedActiveLead?.name ||
+            matchedRosterLead?.crewName ||
             cleanLeadEmail
 
           order.teamLeadExplicitlySelected = true
@@ -2027,40 +2327,79 @@ export async function confirmEventCrewPlan(
             }
           }
 
-          if (order.teamLeadEmail?.toLowerCase() !== cleanLeadEmail) {
+          if (
+            !matchesAccountRef(
+              { accountId: prevAccountId, email: prevEmail },
+              onsiteLeadResolved.ref,
+              lookup,
+            )
+          ) {
+            order.teamLeadAccountId = leadNumericId
             order.teamLeadEmail = cleanLeadEmail
             order.teamLeadName = leadName
             order.teamLeadHistory.unshift({
               id: `tlh-${Date.now().toString().slice(-6)}`,
+              previousLeadAccountId: prevAccountId,
               previousLeadEmail: prevEmail,
               previousLeadName: prevName,
+              newLeadAccountId: leadNumericId,
               newLeadEmail: cleanLeadEmail,
               newLeadName: leadName,
+              changedByAccountId: actorNumericId,
               changedByEmail: actor.email,
               changedByName: actor.name,
               changedAt: now,
               reason:
                 payload.reason?.trim() || "Confirmed in Crew & Scheduling",
             })
+          } else {
+            if (leadNumericId !== undefined && order.teamLeadAccountId === undefined) {
+              order.teamLeadAccountId = leadNumericId
+            }
+            order.teamLeadEmail = cleanLeadEmail
+            order.teamLeadName = leadName
           }
 
           for (const job of draft.fabricationJobs) {
             if (job.eventId !== payload.eventId) continue
             const wasUsingInherited =
-              !job.productionLeadEmail ||
-              job.productionLeadEmail.toLowerCase() ===
-              (prevEmail?.toLowerCase() ?? "")
+              (!job.productionLeadEmail && !job.productionLeadAccountId) ||
+              matchesAccountRef(
+                { accountId: job.productionLeadAccountId, email: job.productionLeadEmail },
+                { accountId: prevAccountId, email: prevEmail },
+                lookup,
+              )
+            job.inheritedLeadAccountId = leadNumericId
             job.inheritedLeadEmail = cleanLeadEmail
             job.inheritedLeadName = leadName
             if (wasUsingInherited) {
+              job.productionLeadAccountId = leadNumericId
               job.productionLeadEmail = cleanLeadEmail
               job.productionLeadName = leadName
             }
           }
         }
 
-        for (const { job, spec, cleanParticipants, cleanJobLead } of validatedJobs) {
+        for (const {
+          job,
+          spec,
+          cleanParticipants,
+          participantRefs,
+          cleanJobLead,
+          jobLeadResolved,
+        } of validatedJobs) {
+          const allParticipantIds = participantRefs
+            .map((p) => p.numericId)
+            .filter((id): id is number => typeof id === "number")
+          job.participantAccountIds =
+            allParticipantIds.length === cleanParticipants.length && allParticipantIds.length > 0
+              ? allParticipantIds
+              : undefined
           job.participantEmails = cleanParticipants
+          job.assignedCrewAccountIds =
+            allParticipantIds.length === cleanParticipants.length && allParticipantIds.length > 0
+              ? [...allParticipantIds]
+              : undefined
           job.assignedCrewEmails = cleanParticipants
           const hasDemoFlagUnresolved = (job.migrationReviewFlags ?? []).some(
             (f) => f.code === "DEMO_ACCOUNT_ASSIGNED" && !f.resolvedAt,
@@ -2086,6 +2425,7 @@ export async function confirmEventCrewPlan(
             deadlineDate: payload.deadlineDate,
             availableProductionDays: payload.availableProductionDays,
             confirmed: true,
+            ...(actorNumericId !== undefined ? { confirmedByAccountId: actorNumericId } : {}),
             confirmedByEmail: actor.email,
             confirmedByName: actor.name,
             confirmedAt: now,
@@ -2098,13 +2438,25 @@ export async function confirmEventCrewPlan(
             job.assignmentMode = spec.assignmentMode
           }
           if (spec.productionLeadEmail !== undefined) {
-            const matchedMember = roster.find(
-              (r) =>
-                !r.removedAt && r.crewEmail.toLowerCase() === cleanJobLead,
-            )
+            const matchedMember = jobLeadResolved
+              ? roster.find(
+                (r) =>
+                  !r.removedAt &&
+                  matchesAccountRef(
+                    { accountId: r.crewAccountId, email: r.crewEmail },
+                    jobLeadResolved.ref,
+                    lookup,
+                  ),
+              )
+              : undefined
+            const matchedLeadAcc =
+              jobLeadResolved?.numericId !== undefined
+                ? activeCrew.find((c) => Number(c.id) === jobLeadResolved.numericId)
+                : activeCrewByEmail.get(cleanJobLead)
+            job.productionLeadAccountId = jobLeadResolved?.numericId
             job.productionLeadEmail = cleanJobLead || undefined
             job.productionLeadName = cleanJobLead
-              ? activeCrewByEmail.get(cleanJobLead)?.name ||
+              ? matchedLeadAcc?.name ||
               matchedMember?.crewName ||
               cleanJobLead
               : undefined
@@ -2140,6 +2492,7 @@ export async function enterAttendanceAsManager(
   payload: {
     eventId: string
     jobId?: string
+    crewAccountId?: number | string | null
     crewEmail: string
     crewName?: string
     manilaDate: string
@@ -2173,8 +2526,9 @@ export async function enterAttendanceAsManager(
     }
   }
   const crewEmail = payload.crewEmail.trim().toLowerCase()
-  if (!crewEmail) {
-    return { ok: false, error: "Crew member email is required." }
+  const explicitAccountId = normalizeAccountId(payload.crewAccountId)
+  if (!crewEmail && explicitAccountId === null) {
+    return { ok: false, error: "Crew member identity is required." }
   }
 
   return mutateOperationsStoreCoordinated((draft) => {
@@ -2194,13 +2548,62 @@ export async function enterAttendanceAsManager(
       return { ok: false, error: "Production job not found for this event." }
     }
 
+    const lookup = currentAccountLookup()
+    if (explicitAccountId !== null && crewEmail) {
+      const byIdAcc = lookup.byId.get(explicitAccountId)
+      const byEmailAcc = lookup.byEmail.get(crewEmail)
+      if (byEmailAcc && byEmailAcc.id !== explicitAccountId) {
+        return {
+          ok: false,
+          error: "Selected crew member identity does not match the current owner of that email. Refresh the schedule and try again.",
+        }
+      }
+      if (byIdAcc && normalizeEmailAddress(byIdAcc.email) !== crewEmail) {
+        return {
+          ok: false,
+          error: "Selected crew member identity is out of date because that account changed email. Refresh the schedule and try again.",
+        }
+      }
+    }
+
+    const workerRef = toActorIdentityRef(
+      { accountId: explicitAccountId, email: crewEmail },
+      lookup,
+    )
+    const workerNumericId =
+      typeof workerRef.accountId === "number" ? workerRef.accountId : undefined
+    if (
+      explicitAccountId === null &&
+      lookup.byId.size > 0 &&
+      workerNumericId === undefined
+    ) {
+      return {
+        ok: false,
+        error: "Crew member account could not be resolved.",
+      }
+    }
+
+    const eligibility = evaluateAttendanceEligibility({
+      order,
+      job,
+      workerRef,
+      dateKey,
+      lookup,
+    })
+    if (!eligibility.eligible) {
+      return {
+        ok: false,
+        error: eligibility.reason,
+      }
+    }
+
     const targetList = job
       ? (job.contributions ?? (job.contributions = []))
       : (order.eventContributions ?? (order.eventContributions = []))
 
     const alreadyExists = targetList.some(
       (c) =>
-        c.crewEmail.trim().toLowerCase() === crewEmail &&
+        matchesAccountRef({ accountId: c.crewAccountId, email: c.crewEmail }, workerRef, lookup) &&
         c.manilaDate === dateKey,
     )
     if (alreadyExists) {
@@ -2211,19 +2614,30 @@ export async function enterAttendanceAsManager(
     }
 
     const matchedAssignment = job
-      ? (job.assignments ?? []).find(
-        (a) => a.crewEmail.trim().toLowerCase() === crewEmail,
+      ? (job.assignments ?? []).find((a) =>
+        matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, workerRef, lookup),
       )
-      : (order.eventAssignments ?? []).find(
-        (a) => a.crewEmail.trim().toLowerCase() === crewEmail,
+      : (order.eventAssignments ?? []).find((a) =>
+        matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, workerRef, lookup),
       ) ??
-      order.crewAssignments.find(
-        (a) => a.crewEmail.trim().toLowerCase() === crewEmail,
+      (order.crewAssignments ?? []).find(
+        (a) =>
+          !a.cancelledAt &&
+          matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, workerRef, lookup),
       )
+
+    const resolvedAcc =
+      workerNumericId !== undefined ? lookup.byId.get(workerNumericId) : undefined
+    const effectiveEmail =
+      (resolvedAcc ? normalizeEmailAddress(resolvedAcc.email) : crewEmail) || crewEmail
+    const effectiveName =
+      (resolvedAcc ? accountName(resolvedAcc) : "") || payload.crewName?.trim() || effectiveEmail
+    const actorNumericId = resolveOpsAccountId(actor, lookup)
 
     const now = new Date().toISOString()
     const historyEntry: AttendanceDecisionHistoryEntry = {
       action: "Manager Entered",
+      ...(actorNumericId !== undefined ? { actorAccountId: actorNumericId } : {}),
       actorEmail: actor.email,
       actorName: actor.name,
       at: now,
@@ -2236,8 +2650,9 @@ export async function enterAttendanceAsManager(
         (job ? `mgr-job-${job.id}` : `mgr-onsite-${order.eventId}`),
       eventId: order.eventId,
       ...(job ? { jobId: job.id } : {}),
-      crewEmail,
-      crewName: payload.crewName?.trim() || crewEmail,
+      ...(workerNumericId !== undefined ? { crewAccountId: workerNumericId } : {}),
+      crewEmail: effectiveEmail,
+      crewName: effectiveName,
       manilaDate: dateKey,
       attendance: payload.attendance,
       actualProductiveHours:
@@ -2248,6 +2663,7 @@ export async function enterAttendanceAsManager(
           : 0,
       contributionSummary: cleanReason,
       photoUrls: [],
+      ...(actorNumericId !== undefined ? { submittedByAccountId: actorNumericId } : {}),
       submittedByEmail: actor.email,
       submittedByName: actor.name,
       submittedAt: now,
@@ -2255,6 +2671,7 @@ export async function enterAttendanceAsManager(
       status: "Submitted",
       enteredByManager: true,
       managerNote: cleanReason,
+      ...(actorNumericId !== undefined ? { enteredByAccountId: actorNumericId } : {}),
       enteredByEmail: actor.email,
       enteredByName: actor.name,
       decisionHistory: [historyEntry],
@@ -2410,7 +2827,7 @@ export async function saveLeadAttendanceRoster(
       note?: string
     }[]
   },
-): Promise<{ ok: true; updatedCount: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; updatedCount: number; alreadyRecorded?: boolean } | { ok: false; error: string }> {
   const dateKey = payload.manilaDate.trim()
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
     return { ok: false, error: "Invalid Asia/Manila attendance date." }
@@ -2421,9 +2838,10 @@ export async function saveLeadAttendanceRoster(
 
   return withOperationsAndAuthLocks(async (ctx) => {
     let eventLabel = payload.eventId
+    let didMutate = false
     const operationId = `lead-attendance:${payload.eventId}:${payload.jobId ?? "onsite"}:${dateKey}`
     const txTime = new Date().toISOString()
-    const res = await mutateOperationsStoreCoordinated<{ ok: true; updatedCount: number } | { ok: false; error: string }>((draft) => {
+    const res = await mutateOperationsStoreCoordinated<{ ok: true; updatedCount: number; alreadyRecorded?: boolean } | { ok: false; error: string }>((draft) => {
       const order = draft.orderRequests.find((o) => o.eventId === payload.eventId)
       if (!order) return { ok: false, error: "Event Order Request not found." }
       eventLabel = `${order.eventTitle} (${order.eventId})`
@@ -2470,84 +2888,218 @@ export async function saveLeadAttendanceRoster(
         }
       }
 
-      // Build set of eligible crew emails scoped to this specific job or event
-      const eligibleEmails = new Set<string>()
-      if (payload.workGroup === "Production" && job) {
-        for (const e of job.participantEmails ?? []) eligibleEmails.add(e.trim().toLowerCase())
-        for (const e of job.assignedCrewEmails ?? []) eligibleEmails.add(e.trim().toLowerCase())
-        for (const a of job.assignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
-        for (const s of job.schedules ?? []) {
-          if (s.status === "scheduled") eligibleEmails.add(s.crewEmail.trim().toLowerCase())
-        }
-        const lead = (job.productionLeadEmail ?? job.inheritedLeadEmail ?? "").trim().toLowerCase()
-        if (lead) eligibleEmails.add(lead)
-      } else {
-        for (const r of order.eventRoster ?? []) {
-          if (!r.removedAt) eligibleEmails.add(r.crewEmail.trim().toLowerCase())
-        }
-        for (const a of order.eventAssignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
-        for (const a of order.crewAssignments ?? []) eligibleEmails.add(a.crewEmail.trim().toLowerCase())
-        for (const s of order.eventSchedules ?? []) {
-          if (s.status === "scheduled") eligibleEmails.add(s.crewEmail.trim().toLowerCase())
-        }
-        if (order.teamLeadEmail) eligibleEmails.add(order.teamLeadEmail.trim().toLowerCase())
-      }
-
       const directory = currentAccountLookup()
-      const members = payload.entries.map(entry => {
-        const worker = toActorIdentityRef({ accountId: entry.crewAccountId, email: entry.crewEmail }, directory)
-        return { ...entry, worker, crewEmail: directory.byId.get(Number(worker.accountId))?.email ?? entry.crewEmail }
-      })
-      if (members.some(entry => !crewWorkDays(order, entry.worker, job).includes(dateKey))) {
-        return { ok: false, error: "Only crew scheduled on this date can be marked." }
-      }
+      const actorNumericId = resolveOpsAccountId(actor, directory)
       const targetList = job
         ? (job.contributions ?? (job.contributions = []))
         : (order.eventContributions ?? (order.eventContributions = []))
-      const now = new Date().toISOString()
-      let updatedCount = 0
 
-      for (const entry of members) {
-        const cleanEmail = entry.crewEmail.trim().toLowerCase()
-        if (!cleanEmail || !eligibleEmails.has(cleanEmail)) continue
+      const members: {
+        entry: (typeof payload.entries)[number]
+        worker: AccountIdentityRef
+        workerNumericId?: number
+        effectiveEmail: string
+        effectiveName: string
+        attendance: "Present" | "Absent"
+        hours: number
+        summary: string
+        skipIdentical: boolean
+      }[] = []
+      const seenKeys = new Set<string>()
 
-        const existing = targetList.find(
-          (c) => matchesAccountRef({ accountId: c.crewAccountId, email: c.crewEmail }, entry.worker, directory) && c.manilaDate === dateKey,
-        )
-        if (existing?.enteredByManager) {
-          continue
+      for (const entry of payload.entries) {
+        const rawEmail = entry.crewEmail.trim().toLowerCase()
+        const explicitId = normalizeAccountId(entry.crewAccountId)
+        if (!rawEmail && explicitId === null) {
+          return { ok: false, error: "Every attendance entry must identify a crew member." }
+        }
+        if (explicitId !== null && rawEmail) {
+          const emailOwner = directory.byEmail.get(rawEmail)
+          if (emailOwner && emailOwner.id !== explicitId) {
+            return {
+              ok: false,
+              error: `Attendance entry for ${entry.crewName || rawEmail} conflicts with current account ownership. Refresh and try again.`,
+            }
+          }
+        }
+        let workerNumericId: number | undefined = explicitId ?? undefined
+        if (workerNumericId === undefined && rawEmail) {
+          workerNumericId = resolveAccountByEmailUnambiguously(rawEmail, directory)?.id
+        }
+        if (workerNumericId === undefined && directory.byId.size > 0 && directory.byEmail.has(rawEmail)) {
+          return {
+            ok: false,
+            error: `Could not unambiguously resolve account identity for ${entry.crewName || rawEmail}.`,
+          }
+        }
+        const worker: AccountIdentityRef = {
+          ...(workerNumericId !== undefined ? { accountId: workerNumericId } : {}),
+          email: rawEmail,
+        }
+        const resolvedAcc = workerNumericId !== undefined ? directory.byId.get(workerNumericId) : undefined
+        const effectiveEmail =
+          (resolvedAcc ? normalizeEmailAddress(resolvedAcc.email) : rawEmail) || rawEmail
+        const effectiveName = (resolvedAcc ? accountName(resolvedAcc) : "") || entry.crewName.trim() || effectiveEmail
+        const dedupeKey =
+          workerNumericId !== undefined ? `id:${workerNumericId}` : `email:${effectiveEmail}`
+        if (seenKeys.has(dedupeKey)) {
+          return {
+            ok: false,
+            error: `Duplicate attendance entry for ${effectiveName}.`,
+          }
+        }
+        seenKeys.add(dedupeKey)
+
+        const eligibility = evaluateAttendanceEligibility({
+          order,
+          job,
+          workerRef: worker,
+          dateKey,
+          lookup: directory,
+        })
+        if (!eligibility.eligible) {
+          return { ok: false, error: "Only crew scheduled on this date can be marked." }
         }
 
-        const matchedAssignment = job
-          ? (job.assignments ?? []).find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail)
-          : (order.eventAssignments ?? []).find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail) ??
-          order.crewAssignments.find((a) => a.crewEmail.trim().toLowerCase() === cleanEmail)
-
         const scheduledHours = (job ? (job.schedules ?? []) : (order.eventSchedules ?? []))
-          .filter((s) => s.status === "scheduled" && s.crewEmail.trim().toLowerCase() === cleanEmail)
+          .filter(
+            (s) =>
+              s.status === "scheduled" &&
+              matchesAccountRef({ accountId: s.crewAccountId, email: s.crewEmail }, worker, directory),
+          )
           .reduce((sum, s) => sum + (s.dailyProductiveHoursByManilaDate?.[dateKey] ?? 0), 0)
 
         const attendance: "Present" | "Absent" = entry.present ? "Present" : "Absent"
         const hours = entry.present
           ? Math.max(0, Number.isFinite(entry.hours) ? Number(entry.hours) : scheduledHours > 0 ? scheduledHours : 8)
           : 0
+        const trimmedNote = entry.note?.trim() ?? ""
         const summary =
-          entry.note?.trim() ||
+          trimmedNote ||
           `${payload.workGroup} attendance marked ${attendance} by ${actor.name} on ${dateKey}.`
+
+        const existingLog = targetList.find(
+          (c) =>
+            matchesAccountRef({ accountId: c.crewAccountId, email: c.crewEmail }, worker, directory) &&
+            c.manilaDate === dateKey,
+        )
+        if (existingLog?.enteredByManager) {
+          return {
+            ok: false,
+            error: `Attendance for ${effectiveName} was already entered by a manager and cannot be overwritten.`,
+          }
+        }
+        let skipIdentical = false
+        if (existingLog) {
+          const existingStatus = existingLog.status ?? "Submitted"
+          if (existingStatus === "Submitted") {
+            const isIdentical =
+              existingLog.attendance === attendance &&
+              existingLog.actualProductiveHours === hours &&
+              (trimmedNote === "" || existingLog.contributionSummary === trimmedNote)
+            if (!isIdentical) {
+              return {
+                ok: false,
+                error: `Attendance for ${effectiveName} on ${dateKey} was already submitted (${existingLog.attendance}) and cannot be overwritten.`,
+              }
+            }
+            skipIdentical = true
+          } else if (existingStatus !== "Saved" && existingStatus !== "Sent back") {
+            return {
+              ok: false,
+              error: `Attendance for ${effectiveName} on ${dateKey} cannot be updated in its current status.`,
+            }
+          }
+        }
+
+        members.push({
+          entry,
+          worker,
+          workerNumericId,
+          effectiveEmail,
+          effectiveName,
+          attendance,
+          hours,
+          summary,
+          skipIdentical,
+        })
+      }
+
+      const now = new Date().toISOString()
+      let updatedCount = 0
+
+      for (const {
+        worker,
+        workerNumericId,
+        effectiveEmail,
+        effectiveName,
+        attendance,
+        hours,
+        summary,
+        skipIdentical,
+      } of members) {
+        if (skipIdentical) continue
+
+        const existing = targetList.find(
+          (c) =>
+            matchesAccountRef({ accountId: c.crewAccountId, email: c.crewEmail }, worker, directory) &&
+            c.manilaDate === dateKey,
+        )
+        if (existing?.enteredByManager) {
+          continue
+        }
+
+        const matchedAssignment = job
+          ? (job.assignments ?? []).find((a) =>
+            matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, worker, directory),
+          )
+          : (order.eventAssignments ?? []).find((a) =>
+            matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, worker, directory),
+          ) ??
+          (order.crewAssignments ?? []).find(
+            (a) =>
+              !a.cancelledAt &&
+              matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, worker, directory),
+          )
 
         if (existing) {
           const prevHistory = existing.decisionHistory ?? [
             {
               action: "Submitted" as const,
+              ...(existing.submittedByAccountId !== undefined
+                ? { actorAccountId: existing.submittedByAccountId }
+                : {}),
               actorEmail: existing.submittedByEmail,
               actorName: existing.submittedByName,
               at: existing.submittedAt,
               note: existing.contributionSummary || undefined,
             },
+            ...(existing.status === "Sent back" && existing.sentBackAt
+              ? [
+                  {
+                    action: "Sent Back" as const,
+                    ...(existing.sentBackByAccountId !== undefined
+                      ? { actorAccountId: existing.sentBackByAccountId }
+                      : {}),
+                    actorEmail: existing.sentBackByEmail || "",
+                    actorName: existing.sentBackByName || "Warehouse Manager",
+                    at: existing.sentBackAt,
+                    note: existing.sendBackReason,
+                  },
+                ]
+              : []),
           ]
+          if (workerNumericId !== undefined && existing.crewAccountId === undefined) {
+            existing.crewAccountId = workerNumericId
+          }
+          existing.crewEmail = effectiveEmail
+          existing.crewName = effectiveName
           existing.attendance = attendance
           existing.actualProductiveHours = hours
           existing.contributionSummary = summary
+          if (actorNumericId !== undefined) {
+            existing.submittedByAccountId = actorNumericId
+          }
           existing.submittedByEmail = actorEmail
           existing.submittedByName = actor.name
           existing.submittedAt = now
@@ -2557,6 +3109,7 @@ export async function saveLeadAttendanceRoster(
             ...prevHistory,
             {
               action: "Submitted",
+              ...(actorNumericId !== undefined ? { actorAccountId: actorNumericId } : {}),
               actorEmail,
               actorName: actor.name,
               at: now,
@@ -2571,14 +3124,15 @@ export async function saveLeadAttendanceRoster(
               (job ? `lead-job-${job.id}` : `lead-onsite-${order.eventId}`),
             eventId: order.eventId,
             ...(job ? { jobId: job.id } : {}),
-            crewAccountId: entry.crewAccountId,
-            crewEmail: cleanEmail,
-            crewName: entry.crewName.trim() || cleanEmail,
+            ...(workerNumericId !== undefined ? { crewAccountId: workerNumericId } : {}),
+            crewEmail: effectiveEmail,
+            crewName: effectiveName,
             manilaDate: dateKey,
             attendance,
             actualProductiveHours: hours,
             contributionSummary: summary,
             photoUrls: [],
+            ...(actorNumericId !== undefined ? { submittedByAccountId: actorNumericId } : {}),
             submittedByEmail: actorEmail,
             submittedByName: actor.name,
             submittedAt: now,
@@ -2587,6 +3141,7 @@ export async function saveLeadAttendanceRoster(
             decisionHistory: [
               {
                 action: "Submitted",
+                ...(actorNumericId !== undefined ? { actorAccountId: actorNumericId } : {}),
                 actorEmail,
                 actorName: actor.name,
                 at: now,
@@ -2598,11 +3153,19 @@ export async function saveLeadAttendanceRoster(
         updatedCount += 1
       }
 
+      if (updatedCount === 0) {
+        if (members.length > 0 && members.every((m) => m.skipIdentical)) {
+          return { ok: true, updatedCount: 0, alreadyRecorded: true }
+        }
+        return { ok: false, error: "No attendance entries were saved." }
+      }
+
+      didMutate = true
       return { ok: true, updatedCount }
     }, {
       operationId,
       policy: operationPolicy("deployment:crew", "crew", "save lead attendance roster", actor),
-      onPersistedAudit: () => ({
+      onPersistedAudit: () => didMutate ? ({
         operationId,
         actor,
         fallbackRole: "Ground Crew",
@@ -2610,10 +3173,10 @@ export async function saveLeadAttendanceRoster(
         target: { type: payload.workGroup === "Production" ? "production" : "order", id: payload.jobId ?? payload.eventId, label: eventLabel },
         description: `Submitted ${payload.workGroup} attendance roster for ${eventLabel} (${dateKey}).`,
         createdAt: txTime,
-      }),
+      }) : null,
     }, ctx)
 
-    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false) {
+    if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyRecorded) {
       const auditRes = await recordOperationsAuditWithRecovery({
         operationId,
         actor,

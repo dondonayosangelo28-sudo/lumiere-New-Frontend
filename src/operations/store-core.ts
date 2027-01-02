@@ -747,7 +747,20 @@ export function migrateOperationsStore(
       order.warehouseClosed || order.returnChecklist || order.warehouseArrival,
     )
     const updatedStockLines = (order.stockLines ?? []).map((line) => {
+      // A truck arrival is evidence of arrival, not a verified count of zero.
+      // Preserve genuine historical totals and any previously submitted verification.
       if (line.returnCounted === true) return line
+      if (!order.warehouseClosed && !order.returnChecklist &&
+          line.legacyEventReturnedQty === undefined &&
+          (order.dispatchBatches ?? []).some(batch =>
+            !batch.deletedAt && batch.stage !== "Cancelled" && batch.stage !== "Returned" &&
+            batch.items.some(item => item.assetId === line.assetId || item.manifestLineId === line.assetId ||
+              item.manifestLineId === `stk-${line.assetId}` || item.manifestLineId === `fab-${line.assetId}`)
+          )) {
+        return line.legacyReturnUncertain && line.returnedQty === 0 && !order.returnChecklistHistory?.length
+          ? { ...line, legacyReturnUncertain: false }
+          : line
+      }
       if (hasReturnPhaseRecord) {
         if (line.loadedQty > 0 && line.returnedQty === 0) {
           return {

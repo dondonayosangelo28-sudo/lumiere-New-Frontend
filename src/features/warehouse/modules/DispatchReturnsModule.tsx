@@ -23,7 +23,6 @@ import {
   isBatchReturnInTransit,
   isBatchReturnPhase,
   OPERATIONS_PERSISTENCE_WARNING_TEXT,
-  reconcileLegacyReturnManually,
   retryPersistOperationsStore,
   scheduleWarehouseLoading,
   setOperationsNavigationContext,
@@ -159,16 +158,9 @@ export default function DispatchReturnsModule({
     setSelectedEventId(initialEventId)
     setWorkspaceBatchId(null)
     setCreateBatchDir(null)
-    setReconcileReturnsOpen(false)
   }, [initialEventId, navUpdatedAt])
 
-  // Return count reconciliation modal state
-  const [reconcileReturnsOpen, setReconcileReturnsOpen] = useState(false)
   const [loadingSchedule, setLoadingSchedule] = useState<{ eventId: string; time: string } | null>(null)
-  const [legacyReconDrafts, setLegacyReconDrafts] = useState<
-    Record<string, { qty: string; reason: string }>
-  >({})
-
   // Standalone Dispatch & Returns state (filters, modals)
   const [workspaceBatchId, setWorkspaceBatchId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
@@ -326,10 +318,6 @@ export default function DispatchReturnsModule({
   }
 
   const manifestLines = getEventManifestLines(state, order.eventId)
-  const uncertainReturnLines = manifestLines.filter(
-    (l) => l.loadedQty > 0 && l.legacyReturnUncertain,
-  )
-
   const eventBatches = (order.dispatchBatches ?? []).filter((batch) => !batch.deletedAt)
   const selectedBatch = eventBatches.find((batch) => batch.id === workspaceBatchId)
   const eventBalances = getEventDispatchBatchBalances(state, order.eventId)
@@ -515,16 +503,6 @@ export default function DispatchReturnsModule({
               }
               actions={!order.warehouseClosed && (
                 <>
-                  {actor.role === "Warehouse Operations Manager" &&
-                    uncertainReturnLines.length > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setReconcileReturnsOpen(true)}
-                      >
-                        Reconcile Return Counts ({uncertainReturnLines.length})
-                      </Button>
-                    )}
                   {(actor.role === "Warehouse Operations Manager" || actor.role === "System Admin") && (
                     order.scheduledWarehouseLoadingAt ? (
                       <button
@@ -975,90 +953,7 @@ export default function DispatchReturnsModule({
         )}
       </Modal>
 
-      {/* Return Count Reconciliation Modal */}
-      <Modal
-        open={reconcileReturnsOpen}
-        onClose={() => setReconcileReturnsOpen(false)}
-        title={`Reconcile Return Counts — ${order.eventTitle}`}
-        panelClassName="max-w-2xl"
-      >
-        <div className="space-y-3 text-xs">
-          {uncertainReturnLines.length === 0 ? (
-            <p className="text-muted-foreground">All outbound return counts are reconciled.</p>
-          ) : (
-            uncertainReturnLines.map((line) => {
-              const lrDraft = legacyReconDrafts[line.sourceId] ?? {
-                qty: String(line.returnedQty),
-                reason: "",
-              }
-              return (
-                <div
-                  key={line.lineId}
-                  className="grid gap-2 rounded-xl border border-line bg-elev/20 p-3 sm:grid-cols-[minmax(0,1fr)_96px_minmax(0,1.4fr)_auto] items-end"
-                >
-                  <div>
-                    <div className="font-medium text-foreground">{line.name}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      Outbound: {line.loadedQty} · Recorded returned: {line.returnedQty}
-                    </div>
-                  </div>
-                  <Field label="Verified Qty">
-                    <Input
-                      type="number"
-                      min={0}
-                      max={line.loadedQty}
-                      value={lrDraft.qty}
-                      onChange={(e) =>
-                        setLegacyReconDrafts({
-                          ...legacyReconDrafts,
-                          [line.sourceId]: { ...lrDraft, qty: e.target.value },
-                        })
-                      }
-                    />
-                  </Field>
-                  <Field label="Reconciliation Reason">
-                    <Input
-                      value={lrDraft.reason}
-                      onChange={(e) =>
-                        setLegacyReconDrafts({
-                          ...legacyReconDrafts,
-                          [line.sourceId]: { ...lrDraft, reason: e.target.value },
-                        })
-                      }
-                      placeholder="Document physical count verification…"
-                    />
-                  </Field>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={async () => {
-                      const res = await reconcileLegacyReturnManually(actor, order.eventId, line.sourceId, {
-                        verifiedQty: Number(lrDraft.qty),
-                        reason: lrDraft.reason,
-                      })
-                      notifyMutationResult(
-                        notify,
-                        res,
-                        res.ok ? `Reconciled return count for ${line.name}.` : "",
-                      )
-                      if (res.ok && uncertainReturnLines.length <= 1) {
-                        setReconcileReturnsOpen(false)
-                      }
-                    }}
-                  >
-                    Reconcile
-                  </Button>
-                </div>
-              )
-            })
-          )}
-          <div className="flex justify-end pt-1">
-            <Button type="button" variant="ghost" onClick={() => setReconcileReturnsOpen(false)}>
-              Close
-            </Button>
-          </div>
-        </div>
-      </Modal>
+
     </div>
   )
 }

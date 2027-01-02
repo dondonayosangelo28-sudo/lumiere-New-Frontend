@@ -27,6 +27,9 @@ import type {
   WarehouseOrderRequest,
 } from "../../../operations/store"
 
+import { accountName } from "../../../auth/store"
+import { normalizeAccountId } from "../../../auth/identity"
+import { currentAccountLookup, linkDraftCrew } from "../../../operations/identity-helpers"
 import { isCrewPlanConfirmedForEmail, isOnsiteWorker } from "../../../operations/crew-plan"
 import {
   useCloseOnOverlay,
@@ -62,6 +65,11 @@ import CrewAvailabilityModal from "./CrewAvailabilityModal"
 import CrewScheduleTab from "./CrewScheduleTab"
 import LeaveLettersTab from "./LeaveLettersTab"
 import {
+  type CrewPlanJobDraft as JobDraftState,
+  buildCrewPlanConfirmPayload,
+  buildCrewPlanDraftRecord,
+  captureCrewIdsFromPreview,
+  captureCrewIdsFromStore,
   clearCrewPlanDraft,
   discardCrewPlanDraft,
   getCrewPlanDraft,
@@ -93,16 +101,6 @@ import {
 
 type TopTab = "planning" | "schedule" | "leave"
 type StepKey = 0 | 1 | 2 | 3
-
-type JobDraftState = {
-  estHours: string
-  basis: EstimateBasis
-  savedCompleteSetTotal?: number
-  initialConvertedPerItem?: string
-  minCrew: number
-  participants: string[]
-  leadEmail: string
-}
 
 type StepOption = {
   key: StepKey
@@ -301,6 +299,7 @@ export default function PersonnelDeploymentModule({
   const [jobDrafts, setJobDrafts] = useState<Record<string, JobDraftState>>({})
   const [onsiteDraftEmails, setOnsiteDraftEmails] = useState<string[]>([])
   const [onsiteLeadDraft, setOnsiteLeadDraft] = useState("")
+  const [draftCrewIds, setDraftCrewIds] = useState<Record<string, number>>({})
   const [desiredOnsiteCount, setDesiredOnsiteCount] = useState(1)
   const [onsiteCountInput, setOnsiteCountInput] = useState("1")
   useEffect(() => {
@@ -364,6 +363,7 @@ export default function PersonnelDeploymentModule({
       setJobDrafts(restored.jobDrafts)
       setOnsiteDraftEmails(restored.onsiteDraftEmails)
       setOnsiteLeadDraft(restored.onsiteLeadDraft)
+      setDraftCrewIds(restored.crewIdsByAddress ?? {})
       setDesiredOnsiteCount(restored.desiredOnsiteCount)
       setPlanGenerated(restored.planGenerated)
       setGeneratedSignature(restored.generatedSignature)
@@ -435,11 +435,12 @@ export default function PersonnelDeploymentModule({
       setJobDrafts(nextDrafts)
 
       const activeRoster = (order.eventRoster ?? [])
-        .filter((r) => !r.removedAt && isOnsiteWorker(order, r.crewEmail))
+        .filter((r) => !r.removedAt && isOnsiteWorker(order, { accountId: r.crewAccountId, email: r.crewEmail }))
         .map((r) => r.crewEmail)
       const guestRange = getOnsiteGuestRange(order.pax)
       setOnsiteDraftEmails(activeRoster)
       setOnsiteLeadDraft(order.teamLeadEmail ?? activeRoster[0] ?? "")
+      setDraftCrewIds(captureCrewIdsFromStore({ order, jobs }))
       setDesiredOnsiteCount(
         activeRoster.length > 0 ? activeRoster.length : guestRange.minCrew,
       )
@@ -755,6 +756,8 @@ export default function PersonnelDeploymentModule({
               ...next[job.id],
               participants: [],
               leadEmail: "",
+              participantAccountIds: [],
+              leadAccountId: undefined,
             }
           }
         }
@@ -762,15 +765,39 @@ export default function PersonnelDeploymentModule({
       })
       setOnsiteDraftEmails([])
       setOnsiteLeadDraft("")
+      setDraftCrewIds({})
     }
   }, [assignmentReadOnly, currentPlanSignature, eventJobs, generatedSignature, planGenerated])
 
+  const currentDraft = (eventId: string, updatedAt: number) =>
+    buildCrewPlanDraftRecord({
+      eventId,
+      step,
+      maxReachedStep,
+      startDate,
+      deadlineDate,
+      jobDrafts,
+      onsiteDraftEmails,
+      onsiteLeadDraft,
+      desiredOnsiteCount,
+      planGenerated,
+      generatedSignature,
+      isEditingConfirmed,
+      updatedAt,
+      crewIdsByAddress: draftCrewIds,
+    })
+
   const crewNameByEmail = useMemo(() => {
+    const lookup = currentAccountLookup()
     const map = new Map<string, string>()
     for (const c of availableCrew) map.set(c.email.toLowerCase(), c.name)
     for (const r of activeRoster) map.set(r.crewEmail.toLowerCase(), r.crewName)
+    for (const [email, id] of Object.entries(draftCrewIds)) {
+      const acc = lookup.byId.get(id)
+      if (acc) map.set(email.toLowerCase(), accountName(acc))
+    }
     return map
-  }, [activeRoster, availableCrew])
+  }, [activeRoster, availableCrew, draftCrewIds])
 
   useEffect(() => {
     if (!order || syncedEventId !== order.eventId) return
@@ -829,21 +856,10 @@ export default function PersonnelDeploymentModule({
     if (!hasChanges) return
 
     const updatedAt = Math.max(Date.now(), (draftVersion.current ?? 0) + 1)
-    const saved = saveCrewPlanDraft({
-      eventId: order.eventId,
-      step,
-      maxReachedStep,
-      startDate,
-      deadlineDate,
-      jobDrafts,
-      onsiteDraftEmails,
-      onsiteLeadDraft,
-      desiredOnsiteCount,
-      planGenerated,
-      generatedSignature,
-      isEditingConfirmed,
-      updatedAt,
-    }, draftVersion.current)
+    const saved = saveCrewPlanDraft(
+      currentDraft(order.eventId, updatedAt),
+      draftVersion.current,
+    )
     if (saved.ok) {
       draftVersion.current = updatedAt
       draftWarning.current = ""
@@ -856,6 +872,7 @@ export default function PersonnelDeploymentModule({
     assignmentReadOnly,
     deadlineDate,
     desiredOnsiteCount,
+    draftCrewIds,
     eventJobs,
     generatedSignature,
     isEditingConfirmed,
@@ -954,6 +971,9 @@ export default function PersonnelDeploymentModule({
         }
         next[job.id] = {
           ...current,
+          // The regenerated selection owns the new ID map, never the restored slot IDs.
+          participantAccountIds: undefined,
+          leadAccountId: undefined,
           participants: preview.jobParticipants[job.id] ?? [],
           leadEmail: preview.jobLeads[job.id] ?? "",
         }
@@ -962,9 +982,51 @@ export default function PersonnelDeploymentModule({
     })
     setOnsiteDraftEmails(preview.onsiteEmails)
     setOnsiteLeadDraft(preview.onsiteLeadEmail)
+    setDraftCrewIds(captureCrewIdsFromPreview(preview, availableCrew))
     setPlanGenerated(true)
     setGeneratedSignature(currentPlanSignature)
     setPlanInvalidated(false)
+  }
+
+  const resizeOnsiteSelection = (targetCount: number) => {
+    if (!order) return
+    // Refresh both phases before an old address can be selected for another person.
+    const linked = linkDraftCrew(currentDraft(order.eventId, Date.now()), true)
+    const nextCrewIds = { ...linked.crewIdsByAddress }
+    // An unresolved legacy address must not acquire its new owner through autofill.
+    const unresolved = new Set<string>()
+    const reserve = (email: string, id?: number) => {
+      if (email && id === undefined) unresolved.add(email.trim().toLowerCase())
+    }
+    linked.onsiteDraftEmails.forEach((email, i) => reserve(email, linked.onsiteDraftAccountIds?.[i]))
+    reserve(linked.onsiteLeadDraft, linked.onsiteLeadAccountId)
+    for (const job of Object.values(linked.jobDrafts)) {
+      job.participants.forEach((email, i) => reserve(email, job.participantAccountIds?.[i]))
+      reserve(job.leadEmail, job.leadAccountId)
+    }
+    const freeById = new Map<number, (typeof onsiteFreePool)[number]>()
+    for (const person of onsiteFreePool) {
+      const id = normalizeAccountId(person.id)
+      if (id !== null) freeById.set(id, person)
+    }
+    const selected = new Map<number, string>()
+    const add = (id: number) => {
+      if (selected.size >= targetCount || selected.has(id)) return
+      const email = freeById.get(id)?.email.trim().toLowerCase()
+      if (!email || unresolved.has(email) || (nextCrewIds[email] !== undefined && nextCrewIds[email] !== id)) return
+      selected.set(id, email)
+      nextCrewIds[email] = id
+    }
+    for (const id of linked.onsiteDraftAccountIds ?? []) {
+      if (id !== undefined) add(id)
+    }
+    for (const id of freeById.keys()) add(id)
+    const nextOnsite = [...selected.values()]
+    const leadId = linked.onsiteLeadAccountId
+    setJobDrafts(linked.jobDrafts)
+    setOnsiteDraftEmails(nextOnsite)
+    setOnsiteLeadDraft((leadId !== undefined ? selected.get(leadId) : undefined) ?? nextOnsite[0] ?? "")
+    setDraftCrewIds(nextCrewIds)
   }
 
   useEffect(() => {
@@ -973,26 +1035,7 @@ export default function PersonnelDeploymentModule({
     if (clamped === desiredOnsiteCount) return
     setDesiredOnsiteCount(clamped)
     if (!planGenerated) return
-    const freeSet = new Set(
-      onsiteFreePool.map((p) => p.email.trim().toLowerCase()),
-    )
-    const nextOnsite = onsiteDraftEmails
-      .filter((e) => freeSet.has(e.toLowerCase()))
-      .slice(0, clamped)
-    for (const person of onsiteFreePool) {
-      if (nextOnsite.length >= clamped) break
-      const lower = person.email.trim().toLowerCase()
-      if (!nextOnsite.some((x) => x.toLowerCase() === lower)) {
-        nextOnsite.push(person.email)
-      }
-    }
-    const nextLead = nextOnsite.some(
-      (x) => x.toLowerCase() === onsiteLeadDraft.toLowerCase(),
-    )
-      ? onsiteLeadDraft
-      : (nextOnsite[0] ?? "")
-    setOnsiteDraftEmails(nextOnsite)
-    setOnsiteLeadDraft(nextLead)
+    resizeOnsiteSelection(clamped)
   }, [
     order?.eventId,
     guestStaffing.minCrew,
@@ -1006,27 +1049,7 @@ export default function PersonnelDeploymentModule({
     if (count === desiredOnsiteCount) return
     setDesiredOnsiteCount(count)
     if (!planGenerated) return
-
-    const freeSet = new Set(
-      onsiteFreePool.map((p) => p.email.trim().toLowerCase()),
-    )
-    const nextOnsite = onsiteDraftEmails
-      .filter((e) => freeSet.has(e.toLowerCase()))
-      .slice(0, count)
-    for (const person of onsiteFreePool) {
-      if (nextOnsite.length >= count) break
-      const lower = person.email.trim().toLowerCase()
-      if (!nextOnsite.some((x) => x.toLowerCase() === lower)) {
-        nextOnsite.push(person.email)
-      }
-    }
-    const nextLead = nextOnsite.some(
-      (x) => x.toLowerCase() === onsiteLeadDraft.toLowerCase(),
-    )
-      ? onsiteLeadDraft
-      : (nextOnsite[0] ?? "")
-    setOnsiteDraftEmails(nextOnsite)
-    setOnsiteLeadDraft(nextLead)
+    resizeOnsiteSelection(count)
     notify(`Onsite crew updated to ${count}.`)
   }
 
@@ -1054,6 +1077,8 @@ export default function PersonnelDeploymentModule({
             ...next[job.id],
             participants: [],
             leadEmail: "",
+            participantAccountIds: [],
+            leadAccountId: undefined,
           }
         }
       }
@@ -1061,6 +1086,7 @@ export default function PersonnelDeploymentModule({
     })
     setOnsiteDraftEmails([])
     setOnsiteLeadDraft("")
+    setDraftCrewIds({})
     setEditResetOpen(false)
     const startStep: StepKey = eventJobs.length === 0 ? 2 : 0
     setStep(startStep)
@@ -1078,39 +1104,21 @@ export default function PersonnelDeploymentModule({
     setConfirmError(null)
     setSavingPlan(true)
     try {
-      const res = await confirmEventCrewPlan(actor, {
-        eventId: order.eventId,
-        rosterEmails: uniqueEventTeamEmails,
-        onsiteEmails: onsiteDraftEmails,
-        onsiteLeadEmail: onsiteLeadDraft || undefined,
-        reason: "Confirmed in Crew & Scheduling",
-        startDate,
-        deadlineDate,
-        availableProductionDays: Math.max(1, productionDays),
-        jobs: eventJobs.map((job) => {
-          const draft = jobDrafts[job.id]
-          const preserveCompleteSet =
-            draft?.savedCompleteSetTotal !== undefined &&
-            draft.estHours === draft.initialConvertedPerItem
-          const estHours = preserveCompleteSet
-            ? draft.savedCompleteSetTotal!
-            : Number(draft?.estHours)
-          const mode =
-            (draft?.participants.length ?? 0) > 1 || (draft?.minCrew ?? 1) > 1
-              ? "group"
-              : "individual"
-          const leadEmail =
-            draft?.leadEmail || draft?.participants[0] || undefined
-          return {
-            jobId: job.id,
-            estimatedHoursPerUnitOrSet: estHours,
-            estimateBasis: preserveCompleteSet ? "complete-set" : "per-unit",
-            assignmentMode: mode,
-            participantEmails: draft?.participants ?? [],
-            productionLeadEmail: leadEmail,
-          }
+      const res = await confirmEventCrewPlan(
+        actor,
+        buildCrewPlanConfirmPayload({
+          eventId: order.eventId,
+          uniqueEventTeamEmails,
+          crewIdsByAddress: draftCrewIds,
+          onsiteDraftEmails,
+          onsiteLeadDraft,
+          startDate,
+          deadlineDate,
+          availableProductionDays: Math.max(1, productionDays),
+          eventJobs,
+          jobDrafts,
         }),
-      })
+      )
       if (!res.ok || (res as { savedToStorage?: boolean }).savedToStorage === false) {
         const msg = !res.ok
           ? res.error
@@ -3275,7 +3283,13 @@ export default function PersonnelDeploymentModule({
                             ) : (() => {
                               const isEmailNotified = (em: string) =>
                                 deliverySet.has(em) ||
-                                isCrewPlanConfirmedForEmail(state, order, em)
+                                isCrewPlanConfirmedForEmail(
+                                  state,
+                                  order,
+                                  draftCrewIds[em] !== undefined
+                                    ? { accountId: draftCrewIds[em], email: em }
+                                    : em,
+                                )
                               const widestStatusLabel = allEmails.some(
                                 (em) => !isEmailNotified(em),
                               )

@@ -214,7 +214,12 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
   filteredCrew: ReadonlyArray<CrewMemberOption>
   cellMatrix: Map<string, DayScheduleCellData>
   todayKey: string
-  onSelectCell: (crewEmail: string, crewName: string, dateKey: string) => void
+  onSelectCell: (
+    crewEmail: string,
+    crewName: string,
+    dateKey: string,
+    crewAccountId?: string,
+  ) => void
 }) {
   return (
     <div className="overflow-x-auto">
@@ -262,7 +267,12 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
                     <button
                       type="button"
                       onClick={() =>
-                        onSelectCell(person.email, person.name, todayKey)
+                        onSelectCell(
+                          person.email,
+                          person.name,
+                          todayKey,
+                          person.id,
+                        )
                       }
                       aria-label={`Open ${person.name} for today`}
                       className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-elev focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -298,7 +308,12 @@ const CrewScheduleGrid = memo(function CrewScheduleGrid({
                         <button
                           type="button"
                           onClick={() =>
-                            onSelectCell(person.email, person.name, col.dateKey)
+                            onSelectCell(
+                              person.email,
+                              person.name,
+                              col.dateKey,
+                              person.id,
+                            )
                           }
                           title={
                             hasSentBack ? "Sent back for correction" : undefined
@@ -336,6 +351,7 @@ export default function CrewScheduleTab({
   const [anchorDate, setAnchorDate] = useState(todayKey)
   const [search, setSearch] = useState("")
   const [selectedCell, setSelectedCell] = useState<{
+    crewAccountId?: string
     crewEmail: string
     crewName: string
     dateKey: string
@@ -463,8 +479,13 @@ export default function CrewScheduleTab({
   }, [availableCrew, scheduleIndex, todayKey])
 
   const handleSelectCell = useCallback(
-    (crewEmail: string, crewName: string, dateKey: string) => {
-      setSelectedCell({ crewEmail, crewName, dateKey })
+    (
+      crewEmail: string,
+      crewName: string,
+      dateKey: string,
+      crewAccountId?: string,
+    ) => {
+      setSelectedCell({ crewAccountId, crewEmail, crewName, dateKey })
       setSendBackTargetId(null)
       setSendBackReason("")
       setSendBackAttempted(false)
@@ -549,19 +570,26 @@ export default function CrewScheduleTab({
 
   const activeCellData = useMemo(() => {
     if (!selectedCell) return null
-    const cached = cellMatrix.get(
-      `${selectedCell.crewEmail.toLowerCase()}::${selectedCell.dateKey}`,
-    )
-    if (cached) return cached
-    const matchedCrew = availableCrew.find(
-      (c) => c.email.toLowerCase() === selectedCell.crewEmail.toLowerCase(),
-    )
+    const matchedCrew = selectedCell.crewAccountId
+      ? availableCrew.find((c) => c.id === selectedCell.crewAccountId)
+      : availableCrew.find(
+          (c) => c.email.toLowerCase() === selectedCell.crewEmail.toLowerCase(),
+        )
+    if (
+      !selectedCell.crewAccountId ||
+      matchedCrew?.email.toLowerCase() === selectedCell.crewEmail.toLowerCase()
+    ) {
+      const cached = cellMatrix.get(
+        `${selectedCell.crewEmail.toLowerCase()}::${selectedCell.dateKey}`,
+      )
+      if (cached) return cached
+    }
     return getIndexedScheduleCellData(
       scheduleIndex,
       selectedCell.crewEmail,
       selectedCell.dateKey,
       todayKey,
-      matchedCrew?.id,
+      selectedCell.crewAccountId ?? matchedCrew?.id,
     )
   }, [availableCrew, cellMatrix, scheduleIndex, selectedCell, todayKey])
 
@@ -602,9 +630,15 @@ export default function CrewScheduleTab({
     if (!managerAttendance || managerReasonError) return
     const primaryTask = activeCellData.tasks[0]
     if (!primaryTask) return
+    const matchedCrew = selectedCell.crewAccountId
+      ? availableCrew.find((c) => c.id === selectedCell.crewAccountId)
+      : availableCrew.find(
+          (c) => c.email.toLowerCase() === selectedCell.crewEmail.toLowerCase(),
+        )
     const res = await enterAttendanceAsManager(actor, {
       eventId: primaryTask.eventId,
       jobId: primaryTask.kind === "production" ? primaryTask.jobId : undefined,
+      crewAccountId: selectedCell.crewAccountId ?? matchedCrew?.id,
       crewEmail: selectedCell.crewEmail,
       crewName: selectedCell.crewName,
       manilaDate: selectedCell.dateKey,

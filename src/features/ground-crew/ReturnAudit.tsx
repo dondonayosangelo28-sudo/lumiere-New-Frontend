@@ -5,10 +5,8 @@ import { ArrowLeft } from "lucide-react"
 import { Button } from "../../components/ui/ui"
 import {
   advanceDispatchBatchStage,
-  isBatchReturnInTransit,
   submitArrivalCheckpoint,
   submitFinalReturnChecklist,
-  updateTripItemReturnedQuantity,
   updateManifestReturnedQuantity,
   type OpsActor,
 } from "../../operations/store"
@@ -53,7 +51,7 @@ export function getSubmittedWarehouseArrivalProofGroups(
 }
 import type { CrewEntry } from "./workspace"
 
-export default function ReturnAudit({
+export default function WarehouseArrival({
   actor,
   entry,
   onBack,
@@ -66,12 +64,10 @@ export default function ReturnAudit({
     scope: { order },
   } = entry
   const notify = useGroundCrewNotify()
-  const [photos, setPhotos] = useState<File[]>([])
+  const [proof, setProof] = useState<{ truckId?: string; files: File[] }>({ files: [] })
   const [busy, setBusy] = useState(false)
-  const [savingCounts, setSavingCounts] = useState(false)
-  const [markingBatchId, setMarkingBatchId] = useState<string | null>(null)
-  const [submittingAudit, setSubmittingAudit] = useState(false)
   const [counts, setCounts] = useState<Record<string, string>>({})
+  const [damage, setDamage] = useState<Record<string, { qty: string; files: File[]; note: string }>>({})
   const [selectedBatchId, setSelectedBatchId] = useState("")
   const [proofViewer, setProofViewer] = useState<{
     label: string
@@ -81,162 +77,85 @@ export default function ReturnAudit({
   const trips = (order.dispatchBatches ?? []).filter(
     (b) => !b.deletedAt && b.stage !== "Cancelled",
   )
-  const pendingArrivalTrips = trips.filter(
-    (t) =>
-      !t.warehouseArrival &&
-      t.stage !== "Returned" &&
-      (t.stage === "Return loading" ||
-        t.stage === "Return in transit" ||
-        (t.direction === "return" &&
-          (t.stage === "Loaded" || t.stage === "In Transit"))),
+  const pending = trips.filter(t => t.stage !== "Returned")
+  const arriving = pending.filter(t =>
+    t.stage === "Return loading" || t.stage === "Return in transit" ||
+    (t.direction === "return" && (t.stage === "Loaded" || t.stage === "In Transit")),
   )
-  const effectiveBatchId = pendingArrivalTrips.some(
-    (t) => t.id === selectedBatchId,
-  )
-    ? selectedBatchId
-    : (pendingArrivalTrips[0]?.id ?? "")
+  const truck = arriving.find(t => t.id === selectedBatchId) ?? arriving[0]
+  const photos = proof.truckId === truck?.id ? proof.files : []
   const submittedProofGroups = getSubmittedWarehouseArrivalProofGroups(order)
-  const pending = trips.filter((t) => t.stage !== "Returned")
-  const rows = pending.flatMap((t) =>
-    t.items.map((i) => ({
-      id: t.id + ":" + i.manifestLineId,
-      label: t.plateNumber + " · " + i.name,
-      max:
-        t.direction === "outbound"
-          ? (i.returnPlannedQty ?? (i.actualQty || i.plannedQty))
-          : i.plannedQty,
-      current: i.returnCounted ? i.returnActualQty : undefined,
-      save: (qty: number) =>
-        updateTripItemReturnedQuantity(
-          actor,
-          order.eventId,
-          t.id,
-          i.manifestLineId,
-          qty,
-        ),
-    })),
-  )
-  for (const line of order.stockLines) {
-    if (
-      !line.loadedQty ||
-      trips.some((t) =>
-        t.items.some(
-          (i) => i.assetId === line.assetId || i.itemCode === line.assetCode,
-        ),
-      )
-    )
-      continue
-    rows.push({
-      id: line.assetId,
-      label: line.name,
-      max: line.loadedQty,
-      current: line.returnCounted ? line.returnedQty : undefined,
-      save: (qty) =>
-        updateManifestReturnedQuantity(actor, order.eventId, line.assetId, qty),
-    })
-  }
-  const values = rows.map((r) => counts[r.id] ?? String(r.current ?? ""))
-  const invalid = values.some((v, i) => {
-    const trimmed = v.trim()
-    if (!/^\d+$/.test(trimmed)) return true
-    const num = Number(trimmed)
-    return num < 0 || num > rows[i].max
-  })
-  const hasUnsavedChanges = rows.some((r, i) => {
-    if (r.current === undefined) return true
-    const trimmed = values[i].trim()
-    if (!/^\d+$/.test(trimmed)) return true
-    return Number(trimmed) !== r.current
-  })
+  const needsPhoto = truck ? !truck.warehouseArrival?.photoUrl : !order.warehouseArrival?.photoUrl
+  const rows = (truck?.items ?? []).map(item => ({
+    id: item.manifestLineId,
+    label: item.name,
+    max: truck?.direction === "outbound"
+      ? item.returnPlannedQty ?? (item.actualQty || item.plannedQty)
+      : item.plannedQty,
+    current: item.returnCounted ? item.returnActualQty : undefined,
+  }))
+  // Older events can contain individual loaded lines outside any truck.
+  const extra = pending.length <= 1 ? order.stockLines.filter(line =>
+    line.loadedQty > 0 && !trips.some(t => t.items.some(item =>
+      (item.assetId ?? item.manifestLineId) === line.assetId || item.itemCode === line.assetCode)),
+  ) : []
+  const allRows = [...rows, ...extra.map(line => ({
+    id: line.assetId, label: line.name, max: line.loadedQty,
+    current: line.returnCounted ? line.returnedQty : undefined,
+  }))]
+  const keyFor = (id: string) => JSON.stringify([truck?.id, id])
+  const values = allRows.map(row => counts[keyFor(row.id)] ?? String(row.current ?? ""))
+  const invalid = values.some((v, i) => !/^\d+$/.test(v) || Number(v) > allRows[i].max)
   const isEventLead = matchesAccountRef(
-    { accountId: order.teamLeadAccountId, email: order.teamLeadEmail },
-    actor,
+    { accountId: order.teamLeadAccountId, email: order.teamLeadEmail }, actor,
   )
-  const canSubmitAudit =
-    isEventLead &&
-    pending.length === 0 &&
-    Boolean(order.warehouseArrival) &&
-    !invalid &&
-    !hasUnsavedChanges &&
-    !order.stockLines.some(
-      (line) => line.loadedQty > 0 && !line.returnCounted && !line.legacyReturnUncertain,
-    )
-  async function arrive() {
-    if (!photos.length || busy) return
+  async function confirmReturn() {
+    if (busy || !isEventLead || invalid || (needsPhoto && !photos.length)) return
     setBusy(true)
     try {
-      const photoUrl = await compressImageToDataUrl(photos[0])
-      notifyGroundCrewResult(
-        notify,
+      const photoUrl = needsPhoto ? await compressImageToDataUrl(photos[0]) : undefined
+      const quantities = Object.fromEntries(allRows.map((row, i) => [row.id, Number(values[i])]))
+      if (!truck && photoUrl && !notifyGroundCrewResult(notify,
         await submitArrivalCheckpoint(actor, {
-          eventId: order.eventId,
-          batchId: trips.length > 0 ? effectiveBatchId || undefined : undefined,
-          checkpoint: "Warehouse Arrival",
-          photoUrl,
-          notes: "",
-        }),
-        "Warehouse arrival recorded.",
-      )
-    } catch {
-      notify("Invalid arrival photo.")
-    } finally {
-      setBusy(false)
-    }
-  }
-  async function saveCounts() {
-    if (savingCounts || invalid || !hasUnsavedChanges) return
-    setSavingCounts(true)
-    try {
-      const savedIds: string[] = []
-      for (const [i, row] of rows.entries()) {
-        const nextVal = Number(values[i].trim())
-        if (row.current === undefined || row.current !== nextVal) {
-          if (!notifyGroundCrewResult(notify, await row.save(nextVal), "")) {
-            return
-          }
-          savedIds.push(row.id)
+          eventId: order.eventId, checkpoint: "Warehouse Arrival", photoUrl, notes: "",
+        }), "")) return
+      for (const line of extra) {
+        if (line.returnCounted && line.returnedQty === quantities[line.assetId]) continue
+        if (!notifyGroundCrewResult(notify, await updateManifestReturnedQuantity(
+          actor, order.eventId, line.assetId, quantities[line.assetId],
+        ), "")) return
+      }
+      const newDamage: Record<string, { quantity: number; photoUrl: string; description: string }> = {}
+      for (const row of rows) {
+        const report = damage[keyFor(row.id)]
+        if (!report?.qty || Number(report.qty) === 0) continue
+        if (!/^\d+$/.test(report.qty) || Number(report.qty) > quantities[row.id] ||
+            !report.files.length || !report.note.trim()) {
+          notify("Check the damaged quantity, description and photo for " + row.label + ".")
+          return
+        }
+        newDamage[row.id] = {
+          quantity: Number(report.qty), description: report.note.trim(),
+          photoUrl: await compressImageToDataUrl(report.files[0]),
         }
       }
-      if (savedIds.length > 0) {
-        setCounts((prev) => {
-          const next = { ...prev }
-          for (const id of savedIds) delete next[id]
-          return next
-        })
-        notify("Return counts saved.", "success")
+      const result = truck
+        ? await advanceDispatchBatchStage(actor, {
+            eventId: order.eventId, batchId: truck.id, nextStage: "Returned",
+            evidence: { photoUrl }, newDamage,
+            counts: Object.fromEntries(rows.map(row => [row.id, quantities[row.id]])),
+          })
+        : await submitFinalReturnChecklist(actor, order.eventId, "")
+      if (notifyGroundCrewResult(notify, result, "Return confirmed.")) {
+        setProof({ files: [] })
+        setSelectedBatchId("")
+        setCounts({})
+        setDamage({})
       }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not confirm this return.")
     } finally {
-      setSavingCounts(false)
-    }
-  }
-  async function markTruckReturned(batchId: string) {
-    if (markingBatchId) return
-    setMarkingBatchId(batchId)
-    try {
-      notifyGroundCrewResult(
-        notify,
-        await advanceDispatchBatchStage(actor, {
-          eventId: order.eventId,
-          batchId,
-          nextStage: "Returned",
-        }),
-        `Truck ${batchId} marked as returned.`,
-      )
-    } finally {
-      setMarkingBatchId(null)
-    }
-  }
-  async function submitAudit() {
-    if (submittingAudit || !canSubmitAudit) return
-    setSubmittingAudit(true)
-    try {
-      notifyGroundCrewResult(
-        notify,
-        await submitFinalReturnChecklist(actor, order.eventId, ""),
-        "Return audit submitted.",
-      )
-    } finally {
-      setSubmittingAudit(false)
+      setBusy(false)
     }
   }
   return (
@@ -247,136 +166,88 @@ export default function ReturnAudit({
       <div className="page-heading">
         <div>
           <div className="eyebrow">{order.eventTitle}</div>
-          <h1>Warehouse Return Audit</h1>
+          <h1>Warehouse Arrival</h1>
         </div>
       </div>
-      {order.returnChecklist || order.warehouseClosed ? (
-        <p>Return audit complete.</p>
-      ) : (trips.length > 0 ? pendingArrivalTrips.length > 0 : !order.warehouseArrival) ? (
-        <>
-          {trips.length > 0 && (
+      {order.warehouseClosed ? (
+        <p>Event completed.</p>
+      ) : pending.length > 0 && !truck ? (
+        <p>Waiting for the returning truck.</p>
+      ) : (
+        <fieldset disabled={busy} className="min-w-0 space-y-4">
+          {truck && (
             <label className="block text-xs font-medium">
-              <span>Select returning truck</span>
+              <span>Returning truck</span>
               <select
-                aria-label="Select returning truck"
-                value={effectiveBatchId}
-                onChange={(e) => setSelectedBatchId(e.target.value)}
+                value={truck.id}
+                onChange={e => { setSelectedBatchId(e.target.value); setProof({ files: [] }) }}
                 className="mt-1 h-9 w-full rounded-md border border-line bg-card px-2.5 text-xs text-foreground"
               >
-                {pendingArrivalTrips.map((t) => (
+                {arriving.map(t => (
                   <option key={t.id} value={t.id}>
-                    {t.id} · {t.returnVehicleType ?? t.vehicleType} (
-                    {t.returnPlateNumber ?? t.plateNumber})
+                    {t.id} · {t.returnPlateNumber ?? t.plateNumber}
                   </option>
                 ))}
               </select>
             </label>
           )}
-          <ProofUpload
-            id="warehouse-proof"
-            files={photos}
-            onChange={setPhotos}
-            maxFiles={1}
-            title="Warehouse arrival photo"
-            compact
-          />
-          <Button disabled={!photos.length || busy} onClick={arrive}>
-            Confirm warehouse arrival
-          </Button>
-        </>
-      ) : (
-        <>
-          {rows.length > 0 && (
-            <div className="flat-card">
-              {rows.map((row, i) => (
-                <label className="flat-row return-audit-row" key={row.id}>
-                  <span className="return-audit-label">
-                    {row.label} · {row.max} expected
-                  </span>
-                  <input
-                    type="number"
-                    className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center tabular-nums"
-                    min={0}
-                    max={row.max}
-                    value={values[i]}
-                    onChange={(e) =>
-                      setCounts({ ...counts, [row.id]: e.target.value })
-                    }
-                  />
-                </label>
-              ))}
-            </div>
+          {needsPhoto && (
+            <ProofUpload key={truck?.id} id="warehouse-proof" files={photos}
+              onChange={files => setProof({ truckId: truck?.id, files })} maxFiles={1} title="Warehouse arrival photo" compact />
           )}
-          {rows.length > 0 && hasUnsavedChanges ? (
-            <Button
-              disabled={savingCounts || invalid}
-              onClick={saveCounts}
-            >
-              {savingCounts ? "Saving…" : "Save return counts"}
-            </Button>
-          ) : (
-            <Button
-              disabled={!canSubmitAudit || submittingAudit}
-              onClick={submitAudit}
-            >
-              {submittingAudit ? "Submitting…" : "Submit return audit"}
-            </Button>
-          )}
-          {pending.length > 0 && (
-            <div className="space-y-2 rounded-xl border border-edge bg-card p-4">
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Pending truck returns
+          {allRows.length > 0 && (
+            <>
+              <p className="text-xs text-muted-foreground">
+                Enter the units received, including damaged items. Missing units are reported automatically.
+              </p>
+              <div className="flat-card">
+                {allRows.map((row, i) => (
+                  <label className="flat-row return-audit-row" key={row.id}>
+                    <span className="return-audit-label">{row.label} · {row.max} expected</span>
+                    <input type="number" inputMode="numeric" min={0} max={row.max}
+                      className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center tabular-nums"
+                      value={values[i]}
+                      onChange={e => setCounts({ ...counts, [keyFor(row.id)]: e.target.value })}
+                    />
+                  </label>
+                ))}
               </div>
-              {pending.map((t) => {
-                const hasArrivalProof = Boolean(
-                  t.warehouseArrival?.photoUrl || order.warehouseArrival?.photoUrl,
-                )
-                const allTruckCountsSaved = t.items.every(
-                  (item) => item.returnCounted,
-                )
-                const eligibleToReturn =
-                  isEventLead &&
-                  isBatchReturnInTransit(t) &&
-                  hasArrivalProof &&
-                  allTruckCountsSaved
+            </>
+          )}
+          {rows.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer font-medium">Report new damage</summary>
+              {rows.map((row, i) => {
+                const key = keyFor(row.id)
+                const report = damage[key] ?? { qty: "", files: [], note: "" }
+                const update = (patch: Partial<typeof report>) =>
+                  setDamage(prev => ({ ...prev, [key]: { ...report, ...patch } }))
                 return (
-                  <div
-                    key={t.id}
-                    className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 first:border-t-0 first:pt-0"
-                  >
-                    <div className="min-w-0 text-xs">
-                      <p className="font-medium text-foreground">
-                        {t.id} · {t.returnPlateNumber ?? t.plateNumber} ({t.stage})
-                      </p>
-                      {!isBatchReturnInTransit(t) ? (
-                        <p className="text-muted-foreground">
-                          Must be in return transit before marking returned.
-                        </p>
-                      ) : !hasArrivalProof ? (
-                        <p className="text-muted-foreground">
-                          Warehouse Arrival proof required.
-                        </p>
-                      ) : !allTruckCountsSaved ? (
-                        <p className="text-muted-foreground">
-                          Save all return counts for this truck first.
-                        </p>
-                      ) : null}
-                    </div>
-                    {isEventLead && (
-                      <Button
-                        variant="outline"
-                        disabled={!eligibleToReturn || markingBatchId !== null}
-                        onClick={() => markTruckReturned(t.id)}
-                      >
-                        {markingBatchId === t.id ? "Marking…" : "Mark as returned"}
-                      </Button>
+                  <div key={key} className="mt-3 space-y-2">
+                    <label className="flex items-center justify-between gap-2">
+                      {row.label}
+                      <input type="number" min={0} max={Number(values[i])} placeholder="0"
+                        className="return-audit-input rounded-lg border border-edge bg-elev p-2 text-center"
+                        value={report.qty} onChange={e => update({ qty: e.target.value })} />
+                    </label>
+                    {Number(report.qty) > 0 && (
+                      <>
+                        <input className="w-full rounded-lg border border-edge bg-elev p-2"
+                          aria-label={"Damage description for " + row.label} placeholder="Describe the damage"
+                          value={report.note} onChange={e => update({ note: e.target.value })} />
+                        <ProofUpload id={"damage-" + i} title="Damage photo" maxFiles={1}
+                          files={report.files} onChange={files => update({ files })} compact />
+                      </>
                     )}
                   </div>
                 )
               })}
-            </div>
+            </details>
           )}
-        </>
+          <Button disabled={!isEventLead || busy || invalid || (needsPhoto && !photos.length)} onClick={confirmReturn}>
+            {busy ? "Confirming…" : "Mark as returned"}
+          </Button>
+        </fieldset>
       )}
       {submittedProofGroups.length > 0 && (
         <div className="space-y-3 rounded-xl border border-edge bg-card p-4">

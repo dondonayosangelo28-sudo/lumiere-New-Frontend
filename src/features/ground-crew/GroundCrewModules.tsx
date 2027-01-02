@@ -40,7 +40,7 @@ import type {
   PersonalStatus,
   PersonalAttendanceItem,
 } from "./today-section"
-import ReturnAudit from "./ReturnAudit"
+import WarehouseArrival from "./ReturnAudit"
 import { matchesAccountRef } from "../../operations/identity-helpers"
 
 type Props = {
@@ -474,7 +474,7 @@ export default function GroundCrewModulePage({
     const audit = scope.isOnsiteLead && scope.stageStatus.pulloutDone
     if (op === "return-audit" && audit)
       return (
-        <ReturnAudit key={event.id} actor={actor} entry={entry} onBack={back} />
+        <WarehouseArrival key={event.id} actor={actor} entry={entry} onBack={back} />
       )
     return (
       <div className="event-page-transition" key={event.id}>
@@ -510,10 +510,10 @@ export default function GroundCrewModulePage({
           {audit && (
             <WorkRow
               icon={<ClipboardCheck size={18} />}
-              title="Warehouse Return Audit"
-              detail="Count returned items at the warehouse"
-              status={scope.order.returnChecklist ? "Done" : "Open"}
-              tone={scope.order.returnChecklist ? "done" : "open"}
+              title="Warehouse Arrival"
+              detail="Verify returned assets and arrival photos"
+              status={scope.order.warehouseClosed ? "Done" : "Open"}
+              tone={scope.order.warehouseClosed ? "done" : "open"}
               onOpen={() =>
                 onNavigate("module-events", {
                   eventId: event.id,

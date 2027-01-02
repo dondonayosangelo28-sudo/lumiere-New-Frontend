@@ -1,3 +1,4 @@
+import { finalizeVerifiedReturns, recordIncidentInDraft } from "./store-returns"
 import { qualityInspectionEnabled } from "./quality-inspection"
 import { matchesAccountRef } from "./identity-helpers"
 import { oldSystemApis, v51ContractApis } from "./apiClients"
@@ -22,6 +23,7 @@ import type {
   ArrivalConfirmation,
   CheckpointEvidence,
   DispatchBatchDirection,
+  VenueNote,
   DispatchBatchItem,
   DispatchBatchRecord,
   DispatchBatchStage,
@@ -1113,6 +1115,37 @@ function applyBatchVenueArrival(
   }
 }
 
+// Arrival flags are reminders for pull-out, separate from Warehouse incidents.
+export async function saveVenueNote(
+  actor: OpsActor,
+  eventId: string,
+  target: Pick<VenueNote, "batchId" | "lineId">,
+  note?: Omit<VenueNote, "batchId" | "lineId">,
+) {
+  return mutateOperationsStoreCoordinated((draft) => {
+    const order = draft.orderRequests.find(o => o.eventId === eventId)
+    if (!order || order.warehouseClosed || !isAuthorizedCheckpointActor(actor, order).isLead)
+      return { ok: false, error: "Only the current Event Lead can change arrival notes." }
+    const trucks = order.dispatchBatches?.filter(b => b.direction === "outbound" && !b.deletedAt && b.stage !== "Cancelled") ?? []
+    const truck = trucks.find(b => b.id === target.batchId)
+    const item = truck?.items.find(i => i.manifestLineId === target.lineId)
+    if (target.batchId
+      ? !truck || !item || truck.venueArrival || !["Outbound in transit", "In Transit"].includes(truck.stage)
+      : trucks.length || order.venueArrival || order.postEventPullOut)
+      return { ok: false, error: "This arrival can no longer be edited." }
+    if (note && (!note.note.trim() || !Number.isInteger(note.quantity) || note.quantity < 1 ||
+        (item && note.quantity > (item.actualQty || item.plannedQty)) || note.photoUrls.length > 3))
+      return { ok: false, error: "Check the quantity, note and photos." }
+    const notes = (order.venueNotes ?? []).filter(n => n.batchId !== target.batchId || n.lineId !== target.lineId)
+    if (note) notes.push({ ...note, ...target })
+    order.venueNotes = notes
+    return { ok: true }
+  }, {
+    rollbackOnStorageFailure: true,
+    policy: operationPolicy("dispatch:manage", "checkpoint", "save venue note", actor),
+  })
+}
+
 export async function submitArrivalCheckpoint(
   actor: OpsActor,
   payload: {
@@ -1627,6 +1660,121 @@ export async function updateDispatchBatchDetails(
   })
 }
 
+function applyTripReturnCount(
+  order: WarehouseOrderRequest,
+  batch: DispatchBatchRecord,
+  manifestLineId: string,
+  returnedQty: number,
+): { ok: true; discrepancy: number } | { ok: false; error: string } {
+  if (!Number.isSafeInteger(returnedQty) || returnedQty < 0) {
+    return { ok: false, error: "Enter a whole number of returned units." }
+  }
+  const item = batch.items.find((i) => i.manifestLineId === manifestLineId)
+  if (!item) return { ok: false, error: "Asset not found on this dispatch trip." }
+
+  const plannedRet =
+    batch.direction === "outbound"
+      ? (item.returnPlannedQty ?? (item.actualQty > 0 ? item.actualQty : item.plannedQty))
+      : item.plannedQty
+  const nextQty = Math.floor(returnedQty)
+  if (nextQty > plannedRet) {
+    return {
+      ok: false,
+      error: `Returned quantity (${nextQty}) cannot exceed trip expected quantity (${plannedRet}) for "${item.name}".`,
+    }
+  }
+
+  // Capture pre-edit event & per-trip state BEFORE mutating this item
+  const assetId = item.assetId ?? item.manifestLineId.replace(/^(stk|fab)-/, "")
+  const stockLine = order.stockLines.find((s) => s.assetId === assetId)
+  const activeTripsForLine = (order.dispatchBatches ?? []).filter(
+    (b) =>
+      !b.deletedAt &&
+      b.stage !== "Cancelled" &&
+      b.items.some((i) => i.manifestLineId === manifestLineId),
+  )
+  const prevTripTotal = activeTripsForLine.reduce((sum, b) => {
+    const bi = b.items.find((i) => i.manifestLineId === manifestLineId)
+    if (!bi || !bi.returnCounted) return sum
+    return sum + (bi.returnActualQty ?? 0)
+  }, 0)
+  const prevThisTripQty = item.returnCounted ? (item.returnActualQty ?? 0) : 0
+  const nextTripTotal = prevTripTotal - prevThisTripQty + nextQty
+
+  if (stockLine) {
+    const outboundActual = stockLine.loadedQty > 0 ? stockLine.loadedQty : stockLine.releasedForLoadQty
+    if (nextTripTotal > outboundActual) {
+      return {
+        ok: false,
+        error: `Total returned quantity across trips (${nextTripTotal}) exceeds outbound quantity (${outboundActual}) for "${stockLine.name}".`,
+      }
+    }
+  }
+
+  const prevEventReturned = stockLine?.returnedQty ?? 0
+  const prevEventCounted = Boolean(stockLine?.returnCounted)
+  const prevEventUncertain = Boolean(stockLine?.legacyReturnUncertain)
+  const prevLegacyBaseline = stockLine?.legacyEventReturnedQty
+
+  const isAmbiguousLegacy =
+    Boolean(stockLine) &&
+    (prevLegacyBaseline !== undefined ||
+      prevEventUncertain ||
+      (prevEventCounted && prevEventReturned !== prevTripTotal))
+  const legacyBaseline = isAmbiguousLegacy ? (prevLegacyBaseline ?? prevEventReturned) : undefined
+
+  item.returnPlannedQty = plannedRet
+  item.returnActualQty = nextQty
+  item.returnCounted = true
+  item.returnShortageQty = Math.max(0, plannedRet - nextQty)
+  if (batch.direction === "return") {
+    item.actualQty = nextQty
+  }
+  batch.updatedAt = new Date().toISOString()
+
+  // Reconcile event-level stockLine return totals without overwriting ambiguous legacy totals
+  if (stockLine) {
+    const allTripsCounted =
+      activeTripsForLine.length > 0 &&
+      activeTripsForLine.every((b) => b.items.find((i) => i.manifestLineId === manifestLineId)?.returnCounted)
+
+    if (legacyBaseline !== undefined) {
+      stockLine.legacyEventReturnedQty = legacyBaseline
+      // Only auto-clear legacy ambiguity if all trips are counted and match the preserved baseline exactly
+      if (allTripsCounted && nextTripTotal === legacyBaseline) {
+        const stateChanged =
+          prevEventReturned !== nextTripTotal ||
+          prevEventUncertain ||
+          prevLegacyBaseline !== undefined
+        if (stateChanged) {
+          archiveReturnChecklist(order)
+        }
+        stockLine.returnedQty = nextTripTotal
+        stockLine.returnCounted = true
+        stockLine.legacyReturnUncertain = false
+        stockLine.legacyEventReturnedQty = undefined
+      } else {
+        stockLine.returnedQty = legacyBaseline
+        stockLine.legacyReturnUncertain = true
+      }
+    } else {
+      const stateChanged =
+        prevEventReturned !== nextTripTotal ||
+        prevEventCounted !== allTripsCounted ||
+        prevEventUncertain
+      stockLine.returnedQty = nextTripTotal
+      stockLine.returnCounted = allTripsCounted
+      stockLine.legacyReturnUncertain = false
+
+      if (stateChanged) {
+        archiveReturnChecklist(order)
+      }
+    }
+  }
+
+  return { ok: true, discrepancy: Math.max(0, plannedRet - nextQty) }
+}
+
 export async function updateTripItemReturnedQuantity(
   actor: OpsActor,
   eventId: string,
@@ -1671,110 +1819,7 @@ export async function updateTripItemReturnedQuantity(
       return { ok: false, error: "Returned trip counts are locked once marked Returned." }
     }
 
-    const item = batch.items.find((i) => i.manifestLineId === manifestLineId)
-    if (!item) return { ok: false, error: "Asset not found on this dispatch trip." }
-
-    const plannedRet =
-      batch.direction === "outbound"
-        ? (item.returnPlannedQty ?? (item.actualQty > 0 ? item.actualQty : item.plannedQty))
-        : item.plannedQty
-    const nextQty = Math.floor(returnedQty)
-    if (nextQty > plannedRet) {
-      return {
-        ok: false,
-        error: `Returned quantity (${nextQty}) cannot exceed trip expected quantity (${plannedRet}) for "${item.name}".`,
-      }
-    }
-
-    // Capture pre-edit event & per-trip state BEFORE mutating this item
-    const assetId = item.assetId ?? item.manifestLineId
-    const stockLine = order.stockLines.find((s) => s.assetId === assetId)
-    const activeTripsForLine = (order.dispatchBatches ?? []).filter(
-      (b) =>
-        !b.deletedAt &&
-        b.stage !== "Cancelled" &&
-        b.items.some((i) => i.manifestLineId === manifestLineId),
-    )
-    const prevTripTotal = activeTripsForLine.reduce((sum, b) => {
-      const bi = b.items.find((i) => i.manifestLineId === manifestLineId)
-      if (!bi || !bi.returnCounted) return sum
-      return sum + (bi.returnActualQty ?? 0)
-    }, 0)
-    const prevThisTripQty = item.returnCounted ? (item.returnActualQty ?? 0) : 0
-    const nextTripTotal = prevTripTotal - prevThisTripQty + nextQty
-
-    if (stockLine) {
-      const outboundActual = stockLine.loadedQty > 0 ? stockLine.loadedQty : stockLine.releasedForLoadQty
-      if (nextTripTotal > outboundActual) {
-        return {
-          ok: false,
-          error: `Total returned quantity across trips (${nextTripTotal}) exceeds outbound quantity (${outboundActual}) for "${stockLine.name}".`,
-        }
-      }
-    }
-
-    const prevEventReturned = stockLine?.returnedQty ?? 0
-    const prevEventCounted = Boolean(stockLine?.returnCounted)
-    const prevEventUncertain = Boolean(stockLine?.legacyReturnUncertain)
-    const prevLegacyBaseline = stockLine?.legacyEventReturnedQty
-
-    const isAmbiguousLegacy =
-      Boolean(stockLine) &&
-      (prevLegacyBaseline !== undefined ||
-        prevEventUncertain ||
-        (prevEventCounted && prevEventReturned !== prevTripTotal))
-    const legacyBaseline = isAmbiguousLegacy ? (prevLegacyBaseline ?? prevEventReturned) : undefined
-
-    item.returnPlannedQty = plannedRet
-    item.returnActualQty = nextQty
-    item.returnCounted = true
-    item.returnShortageQty = Math.max(0, plannedRet - nextQty)
-    if (batch.direction === "return") {
-      item.actualQty = nextQty
-    }
-    batch.updatedAt = new Date().toISOString()
-
-    // Reconcile event-level stockLine return totals without overwriting ambiguous legacy totals
-    if (stockLine) {
-      const allTripsCounted =
-        activeTripsForLine.length > 0 &&
-        activeTripsForLine.every((b) => b.items.find((i) => i.manifestLineId === manifestLineId)?.returnCounted)
-
-      if (legacyBaseline !== undefined) {
-        stockLine.legacyEventReturnedQty = legacyBaseline
-        // Only auto-clear legacy ambiguity if all trips are counted and match the preserved baseline exactly
-        if (allTripsCounted && nextTripTotal === legacyBaseline) {
-          const stateChanged =
-            prevEventReturned !== nextTripTotal ||
-            prevEventUncertain ||
-            prevLegacyBaseline !== undefined
-          if (stateChanged) {
-            archiveReturnChecklist(order)
-          }
-          stockLine.returnedQty = nextTripTotal
-          stockLine.returnCounted = true
-          stockLine.legacyReturnUncertain = false
-          stockLine.legacyEventReturnedQty = undefined
-        } else {
-          stockLine.returnedQty = legacyBaseline
-          stockLine.legacyReturnUncertain = true
-        }
-      } else {
-        const stateChanged =
-          prevEventReturned !== nextTripTotal ||
-          prevEventCounted !== allTripsCounted ||
-          prevEventUncertain
-        stockLine.returnedQty = nextTripTotal
-        stockLine.returnCounted = allTripsCounted
-        stockLine.legacyReturnUncertain = false
-
-        if (stateChanged) {
-          archiveReturnChecklist(order)
-        }
-      }
-    }
-
-      return { ok: true as const, discrepancy: Math.max(0, plannedRet - nextQty) }
+    return applyTripReturnCount(order, batch, manifestLineId, returnedQty)
     }, {
       operationId,
       targetKey: `trip-return:${eventId}:${batchId}:${manifestLineId}`,
@@ -2001,6 +2046,7 @@ export async function advanceDispatchBatchStage(
     nextStage: Exclude<DispatchBatchStage, "Cancelled" | "Planned">
     evidence?: CheckpointEvidence & { photoUrl?: string; notes?: string }
     counts?: Record<string, number>
+    newDamage?: Record<string, { quantity: number; photoUrl: string; description: string }>
   },
 ): Promise<{ ok: true; alreadyRecorded?: boolean } | { ok: false; error: string }> {
   return withOperationsAndAuthLocks(async (ctx) => {
@@ -2018,7 +2064,7 @@ export async function advanceDispatchBatchStage(
       return { ok: false as const, error: "Event accountability is closed." }
     }
     const batch = (order.dispatchBatches ?? []).find((b) => b.id === payload.batchId)
-    if (!batch) return { ok: false as const, error: "Dispatch batch not found." }
+    if (!batch || batch.deletedAt) return { ok: false as const, error: "Dispatch batch not found." }
     prevStage = batch.stage
     batchLabel = `${batch.id} · ${batch.vehicleType} (${order.eventTitle})`
     void eventLabel
@@ -2026,7 +2072,7 @@ export async function advanceDispatchBatchStage(
       return { ok: false, error: "Cancelled batches cannot advance." }
     }
 
-    const lines = getEventManifestLines(draft, order.eventId)
+    let lines = getEventManifestLines(draft, order.eventId)
     const now = new Date().toISOString()
 
     if (payload.nextStage === "Loaded") {
@@ -2178,6 +2224,49 @@ export async function advanceDispatchBatchStage(
           error: `Only the currently designated Team Lead (${order.teamLeadName || "Unassigned"}) or authorized Warehouse staff can mark a truck as Returned.`,
         }
       }
+      // Commit arrival evidence, counts and the final inventory release together.
+      if (payload.counts) {
+        if (!auth.isLead) return { ok: false, error: "Only the assigned team lead can confirm quantities." }
+        if (!isBatchReturnInTransit(batch) && batch.stage !== "Return loading" &&
+            !(batch.direction === "return" && batch.stage === "Loaded")) {
+          return { ok: false, error: "Start the return trip first." }
+        }
+        if (!batch.warehouseArrival?.photoUrl) {
+          const photoUrl = payload.evidence?.photoUrl?.trim()
+          if (!photoUrl) return { ok: false, error: "Add the warehouse arrival photo." }
+          batch.warehouseArrival = {
+            checkpoint: "Warehouse Arrival", photoUrl, notes: "Warehouse arrival confirmed.",
+            submittedAt: now, submittedByEmail: actor.email, submittedByName: actor.name,
+            submittedByAccountId: order.teamLeadAccountId,
+          }
+        }
+        if (!isBatchReturnInTransit(batch)) {
+          if (!batch.venueArrival && !order.venueArrival) return { ok: false, error: "Confirm venue arrival first." }
+          batch.stage = "Return in transit"
+          batch.returnDepartedAt ??= now
+          batch.returnDepartedByEmail = actor.email
+          batch.returnDepartedByName = actor.name
+        }
+        if (Object.keys(payload.counts).length !== batch.items.length) {
+          return { ok: false, error: "Truck contents changed. Review the quantities again." }
+        }
+        for (const item of batch.items) {
+          const saved = applyTripReturnCount(order, batch, item.manifestLineId, payload.counts[item.manifestLineId])
+          if (!saved.ok) return saved
+          const damage = payload.newDamage?.[item.manifestLineId]
+          if (damage) {
+            if (damage.quantity > (item.returnActualQty ?? 0)) {
+              return { ok: false, error: "Damage cannot exceed the units received." }
+            }
+            const report = recordIncidentInDraft(draft, actor, {
+              ...damage, eventId: order.eventId, batchId: batch.id, checkpoint: "Warehouse Arrival",
+              itemCode: item.itemCode, itemName: item.name, reportType: "Damage",
+            })
+            if (!report.ok) return report
+          }
+        }
+        lines = getEventManifestLines(draft, order.eventId)
+      }
       if (!isBatchReturnInTransit(batch)) {
         return { ok: false, error: "Only a return in-transit trip can be marked Returned." }
       }
@@ -2194,7 +2283,7 @@ export async function advanceDispatchBatchStage(
         if (line.legacyReturnUncertain) {
           return {
             ok: false,
-            error: `Item "${item.name}" has a return count that needs review and must be reconciled first.`,
+            error: `Item "${item.name}" has conflicting records. Ask Warehouse to review Damage & Missing.`,
           }
         }
         if (!item.returnCounted) {
@@ -2258,7 +2347,14 @@ export async function advanceDispatchBatchStage(
       batch.returnDepartedAt = batch.returnDepartedAt || now
       batch.departedAt = batch.departedAt || now
       batch.updatedAt = now
-      tryAutoCompleteWarehouseDispatch(draft, order, actor)
+      const allReturned = order.dispatchBatches?.every(
+        trip => trip.deletedAt || trip.stage === "Cancelled" || trip.stage === "Returned",
+      )
+      if (allReturned) {
+        order.warehouseArrival ??= batch.warehouseArrival
+        const finalized = finalizeVerifiedReturns(draft, order, actor, "Verified at warehouse arrival.")
+        if (!finalized.ok) return finalized
+      }
       newlyAdvanced = true
       return { ok: true }
     }
@@ -2267,6 +2363,7 @@ export async function advanceDispatchBatchStage(
       return { ok: false as const, error: "Unsupported stage transition." }
     }, {
       operationId,
+      rollbackOnStorageFailure: payload.nextStage === "Returned",
       policy: operationPolicy("dispatch:manage", "checkpoint", "advance dispatch batch stage", actor),
       onPersistedAudit: () =>
         newlyAdvanced
@@ -2481,7 +2578,7 @@ export function getPostEventPullOutReadiness(
 }
 
 /**
- * Stage 3 (POST-EVENT PULL-OUT) — separate from Warehouse Return Audit:
+ * Stage 3 (POST-EVENT PULL-OUT) — before warehouse arrival:
  * Confirms post-event departure from the venue for the assigned event.
  * Scoped strictly to the designated Onsite Event Lead for that event, and allowed only after
  * venue arrival is recorded and the scheduled event end time has passed.
@@ -2489,11 +2586,12 @@ export function getPostEventPullOutReadiness(
 export async function confirmPostEventPullOut(
   actor: OpsActor,
   eventId: string,
-  payload: CheckpointEvidence & { notes: string; photoUrl?: string; batchId?: string },
+  payload: CheckpointEvidence & { notes: string; photoUrl?: string; batchId?: string; flags?: VenueNote[] },
 ): Promise<{ ok: true; alreadyConfirmed?: boolean; alreadyRecorded?: boolean } | { ok: false; error: string }> {
   return withOperationsAndAuthLocks(async (ctx) => {
     let eventLabel = eventId
     let onBehalfOfGroundCrew = false
+    const afterSave: Array<() => void> = []
     let newlyConfirmed = false
     const operationId = payload.batchId ? `post-event-pullout:${eventId}:${payload.batchId}` : `post-event-pullout:${eventId}`
     const txTime = new Date().toISOString()
@@ -2548,6 +2646,25 @@ export async function confirmPostEventPullOut(
       }
       const resolvedPhotoUrls =
         cleanPhotoUrls.length > 0 ? cleanPhotoUrls : [primaryPhotoUrl]
+      // Record only explicit pull-out flags in the same transaction as this truck.
+      afterSave.length = 0
+      const reported = new Set<string>()
+      for (const flag of payload.flags ?? []) {
+        const item = batch.items.find(i => i.manifestLineId === flag.lineId)
+        if (!item || flag.batchId !== batch.id || reported.has(flag.lineId) ||
+            flag.quantity > (item.returnPlannedQty ?? (item.actualQty || item.plannedQty))) {
+          return { ok: false, error: "The return load changed. Check this truck's assets again." }
+        }
+        reported.add(flag.lineId)
+        const result = recordIncidentInDraft(draft, actor, {
+          eventId, batchId: batch.id, checkpoint: "Event Hours",
+          itemCode: item.itemCode, itemName: item.name,
+          reportType: flag.type === "Damaged" ? "Damage" : "Missing",
+          quantity: flag.quantity, description: flag.note,
+          photoUrl: flag.photoUrls[0] ?? "", photoUrls: flag.photoUrls,
+        }, afterSave)
+        if (!result.ok) return result
+      }
       const pullOutRecord = {
         location: payload.location,
         photoUrls: resolvedPhotoUrls,
@@ -2558,6 +2675,7 @@ export async function confirmPostEventPullOut(
         photoUrl: primaryPhotoUrl,
         ...(onBehalfOfGroundCrew ? { recordedOnBehalfOf: "Ground Crew" as const } : {}),
       }
+      newlyConfirmed = true
       batch.postEventPullOut = pullOutRecord
       batch.returnStartedAt = batch.returnStartedAt || now
       batch.returnStartedByEmail = actor.email.trim().toLowerCase()
@@ -2614,6 +2732,7 @@ export async function confirmPostEventPullOut(
       return { ok: true as const, alreadyConfirmed: false, alreadyRecorded: false }
     }, {
       operationId,
+      rollbackOnStorageFailure: true,
       policy: operationPolicy("dispatch:manage", "checkpoint", "confirm post event pull out", actor),
       onPersistedAudit: () =>
         newlyConfirmed
@@ -2631,6 +2750,7 @@ export async function confirmPostEventPullOut(
           : null,
     }, ctx)
     if (res.ok && (res as { savedToStorage?: boolean }).savedToStorage !== false && !res.alreadyConfirmed) {
+      for (const sendReport of afterSave) sendReport()
       const auditRes = await recordOperationsAuditWithRecovery({
         operationId,
         actor,

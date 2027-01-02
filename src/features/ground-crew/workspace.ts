@@ -9,8 +9,8 @@ import {
   type WorkerContributionLog,
 } from "../../operations/store"
 import type { AccountIdentityRef } from "../../auth/identity"
-import { crewWorkDays } from "../../operations/crew-plan"
-import { matchesAccountRef, toActorIdentityRef } from "../../operations/identity-helpers"
+import { crewWorkDays, evaluateAttendanceEligibility } from "../../operations/crew-plan"
+import { currentAccountLookup, matchesAccountRef, toActorIdentityRef } from "../../operations/identity-helpers"
 import {
   dispatchDay,
   getGroundCrewWorkspaceData,
@@ -81,8 +81,15 @@ export function attendanceFor(
   const roster = job
     ? getProductionRosterForJob(job, order)
     : getOnsiteRosterForEvent(order)
+  const lookup = currentAccountLookup()
   const members = roster
-    .filter((m) => crewWorkDays(order, { accountId: m.crewAccountId, email: m.crewEmail }, job).includes(day))
+    .filter((m) => evaluateAttendanceEligibility({
+      order,
+      job,
+      workerRef: { accountId: m.crewAccountId, email: m.crewEmail },
+      dateKey: day,
+      lookup,
+    }).eligible)
     .map((m) => ({
       ...m,
       log: logs.find(
@@ -351,12 +358,16 @@ export function buildWorkspace(
     }
     for (const stage of onsiteStages) {
       const { stages, locks } = checkpointsForEvent
+      // Closed events can open all read-only checkpoints, even without a truck record.
+      if (order.warehouseClosed) {
+        locks[stage] = null
+        continue
+      }
       if (stages.records[stage]?.completed) continue
       const blocked = stage === "loading" && order.scheduledWarehouseLoadingAt
         ? getScheduledLoadingLock(state, order, now)
         : onsiteLockReason(event, todayKey, stage, stages)
-      if (order.warehouseClosed) locks[stage] = "Event closed"
-      else if (
+      if (
         blocked &&
         !(stage === "arrival" && scope.stageStatus.departedWarehouse)
       )

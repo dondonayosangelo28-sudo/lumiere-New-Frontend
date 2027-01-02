@@ -505,6 +505,10 @@ export type CrewMemberAssignment = {
   blockerUpdatedAt?: string
   startedAt?: string
   completedAt?: string
+  cancelledAt?: string
+  cancelledByAccountId?: number
+  cancelledByEmail?: string
+  cancellationReason?: string
   updatedAt: string
   legacyScheduleText?: string
   needsWarehouseReview?: boolean
@@ -819,7 +823,18 @@ export type WarehouseInventoryItem = {
   defaultSharedShiftMinCrew?: number
 }
 
+export type VenueNote = {
+  batchId?: string
+  lineId: string
+  name: string
+  type: "Missing" | "Damaged"
+  quantity: number
+  note: string
+  photoUrls: string[]
+}
+
 export type WarehouseOrderRequest = {
+  venueNotes?: VenueNote[]
   id: string
   eventId: string
   /** Canonical Event Manager Project ID (used for `pitch:<projectId>` mood board lookup) */

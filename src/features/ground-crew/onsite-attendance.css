@@ -1,0 +1,557 @@
+.crew-ui .gc-onsite {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, "Segoe UI", sans-serif;
+  --bg-app: #0B0B0B;
+  --bg-panel: #141414;
+  --bg-elevated: #222222;
+  --bg-nav: rgba(11, 11, 11, 0.84);
+  --border-default: #262626;
+  --border-card: #1B1B1B;
+  --border-hover: #2F2F2F;
+  --text-primary: #F5F5F5;
+  --text-secondary: #A1A1A1;
+  --btn-primary-bg: #EDEDED;
+  --btn-primary-text: #111111;
+  --accent-blue: #6EA8FE;
+  --status-present: #5FC58B;
+  --status-present-bg: rgba(95, 197, 139, 0.16);
+  --status-present-border: rgba(95, 197, 139, 0.35);
+  --status-absent: #E5736F;
+  --status-absent-bg: rgba(229, 115, 111, 0.16);
+  --status-absent-border: rgba(229, 115, 111, 0.35);
+  --radius-card: 16px;
+  --radius-btn: 14px;
+  --radius-control: 10px;
+  --radius-sheet: 24px;
+  --radius-pill: 999px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 140ms;
+  --t-sheet: 260ms;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  padding: 0 16px 24px;
+  gap: 18px;
+  font: 16px/normal var(--font-sans);
+  letter-spacing: normal;
+  -webkit-font-smoothing: antialiased;
+  width: 100%;
+  max-width: 393px;
+  margin-inline: auto;
+}
+
+.crew-ui .gc-onsite button {
+  line-height: normal;
+  letter-spacing: normal;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.crew-ui .gc-onsite .ios-navbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  margin: 0 -16px;
+  padding: 6px 12px 6px 6px;
+  background: var(--bg-nav);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+
+.crew-ui .gc-onsite .ios-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.crew-ui .gc-onsite .ios-back-btn:active {
+  opacity: 0.55;
+}
+
+.crew-ui .gc-onsite .screen-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crew-ui .gc-onsite .header-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crew-ui .gc-onsite .eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-onsite .helper-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-onsite .screen-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-onsite .screen-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-onsite .submitted-banner {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--status-present-bg);
+  border: 1px solid var(--status-present-border);
+  color: var(--status-present);
+}
+
+.crew-ui .gc-onsite .submitted-banner.is-visible {
+  display: flex;
+}
+
+
+.crew-ui .gc-onsite .submitted-banner-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.crew-ui .gc-onsite .submitted-banner-msg svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.crew-ui .gc-onsite .submitted-banner-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 24px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-onsite .roster-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+  margin-bottom: -10px;
+}
+
+.crew-ui .gc-onsite .roster-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-onsite .mark-all-btn {
+  border: 0;
+  background: transparent;
+  color: var(--status-present);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 0;
+  cursor: pointer;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-onsite .mark-all-btn:hover {
+  opacity: 0.85;
+}
+
+.crew-ui .gc-onsite .mark-all-btn:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.crew-ui .gc-onsite .mark-all-btn[hidden] {
+  display: none;
+}
+
+.crew-ui .gc-onsite .roster-card {
+  background-color: #0E0E0E;
+  background-image: radial-gradient(
+    ellipse 340px 240px at 0% 0%,
+    #202020 0%,
+    #191919 30%,
+    #121212 65%,
+    #0E0E0E 100%
+  );
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.crew-ui .gc-onsite .roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 58px;
+  padding: 10px 14px;
+}
+
+.crew-ui .gc-onsite .roster-row + .roster-row {
+  border-top: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-onsite .member-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crew-ui .gc-onsite .avatar-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hover);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-onsite .member-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crew-ui .gc-onsite .seg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-onsite .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-default);
+  background: #141414;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out),
+              border-color var(--t-fast) var(--ease-out),
+              color var(--t-fast) var(--ease-out),
+              transform 100ms var(--ease-out);
+}
+
+.crew-ui .gc-onsite .seg-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.crew-ui .gc-onsite .seg-btn:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+.crew-ui .gc-onsite .seg-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-onsite .seg-btn.is-present {
+  background: var(--status-present-bg);
+  border-color: var(--status-present-border);
+  color: var(--status-present);
+}
+
+.crew-ui .gc-onsite .seg-btn.is-absent {
+  background: var(--status-absent-bg);
+  border-color: var(--status-absent-border);
+  color: var(--status-absent);
+}
+
+.crew-ui .gc-onsite .summary-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.crew-ui .gc-onsite .progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: #222222;
+  overflow: hidden;
+}
+
+.crew-ui .gc-onsite .progress-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  transition: width 220ms var(--ease-out);
+}
+
+.crew-ui .gc-onsite .summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.crew-ui .gc-onsite .summary-marked {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.crew-ui .gc-onsite .summary-tally {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.crew-ui .gc-onsite .count-present {
+  color: var(--text-secondary);
+  transition: color var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-onsite .count-present.has-value {
+  color: var(--status-present);
+}
+
+.crew-ui .gc-onsite .count-absent {
+  color: var(--text-secondary);
+  transition: color var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-onsite .count-absent.has-value {
+  color: var(--status-absent);
+}
+
+.crew-ui .gc-onsite .submit-btn {
+  width: 100%;
+  height: 50px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity var(--t-fast) var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.crew-ui .gc-onsite .submit-btn:active:not(:disabled) {
+  transform: scale(0.985);
+  opacity: 0.9;
+}
+
+.crew-ui .gc-onsite .submit-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-onsite .submit-btn:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+@media (max-width: 350px) {
+  .crew-ui .gc-onsite .roster-row {
+    padding: 10px 10px;
+    gap: 8px;
+  }
+  .crew-ui .gc-onsite .avatar-circle {
+    width: 32px;
+    height: 32px;
+    font-size: 11px;
+  }
+  .crew-ui .gc-onsite .member-name {
+    font-size: 14px;
+  }
+  .crew-ui .gc-onsite .seg-btn {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}
+.crew-ui .gc-onsite .sheet-panel {
+  width: 100%;
+  max-width: 393px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-bottom: 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  padding: 10px 20px max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.crew-ui .gc-onsite .sheet-grabber {
+  width: 36px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: #3A3A3C;
+  margin: 0 auto;
+}
+
+.crew-ui .gc-onsite .sheet-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.crew-ui .gc-onsite .sheet-summary {
+  background: #1B1B1B;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-onsite .sheet-event {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-onsite .sheet-counts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-onsite .sheet-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-onsite .sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.crew-ui .gc-onsite .sheet-btn-secondary {
+  width: 100%;
+  height: 46px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-btn);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crew-ui .gc-onsite .sheet-btn-secondary:active {
+  opacity: 0.78;
+}
+.crew-ui .gc-onsite dialog {
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  max-height: 95dvh;
+  width: min(100%, 393px);
+  max-width: 100%;
+  background: transparent;
+  color: var(--text-primary);
+  overscroll-behavior: contain;
+}
+
+.crew-ui .gc-onsite dialog::backdrop { background: rgb(0 0 0 / 72%); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .crew-ui .gc-onsite dialog[open] { animation: onsite-enter var(--t-sheet) var(--ease-out); }
+}
+
+@keyframes onsite-enter { from { transform: translateY(100%); } }
+
+html:not(.dark) .crew-ui .gc-onsite {
+  --bg-app: var(--background);
+  --bg-nav: color-mix(in srgb, var(--background) 85%, transparent);
+  --bg-panel: var(--card);
+  --bg-elevated: var(--elev);
+  --border-default: var(--border);
+  --border-card: var(--border);
+  --border-hover: var(--border);
+  --text-primary: var(--foreground);
+  --text-secondary: var(--muted-foreground);
+  --btn-primary-bg: var(--foreground);
+  --btn-primary-text: var(--background);
+  --status-present: #14733e;
+  --status-absent: #ae302e;
+}
+
+html:not(.dark) .crew-ui .gc-onsite .roster-card { background: var(--card); }
+html:not(.dark) .crew-ui .gc-onsite :is(.seg-btn:not([aria-pressed="true"]), .sheet-summary, .progress-track, .sheet-grabber) {
+  background: var(--elev);
+}

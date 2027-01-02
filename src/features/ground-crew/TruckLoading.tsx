@@ -1,3 +1,4 @@
+import EventAssets from "./EventAssets"
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowRight,
@@ -189,7 +190,11 @@ export default function TruckLoading({
   const historicalDeparture =
     !trucks.length && !!entry.stages.dispatchConfirmedAt
   const allDeparted = trucks.length > 0 && dispatched === trucks.length
-  const departureRecorded = historicalDeparture || allDeparted
+  const closed = Boolean(order.warehouseClosed)
+  const departureRecorded =
+    historicalDeparture ||
+    allDeparted ||
+    (!!entry.stages.records.loading?.completed && closed)
   const started = loaded > 0 || dispatched > 0
   const tally = loaded + " of " + total
   const waiting = trucks.length
@@ -234,7 +239,7 @@ export default function TruckLoading({
   }
 
   return (
-    <div className="gc-dispatch">
+    <div className={closed ? "gc-dispatch gc-closed" : "gc-dispatch"}>
       <div className="app-screen">
         <header className="ios-navbar">
           <button type="button" className="ios-back-btn" onClick={onBack}>
@@ -322,6 +327,7 @@ export default function TruckLoading({
               <p className="workflow-sub">
                 Crew call {event.call || "not provided"} · Event {event.time}.{" "}
                 {completePlan &&
+                  !closed &&
                   !departureRecorded &&
                   (isOnsiteLead
                     ? "Tap a truck to mark its assets as loaded."
@@ -363,6 +369,7 @@ export default function TruckLoading({
                 </button>
               ))}
             </div>
+            {closed && <EventAssets entry={entry} />}
           </section>
           <section className="saved-card" role="status">
             {departureRecorded ? (
@@ -379,20 +386,30 @@ export default function TruckLoading({
               />
             )}
             <div className="saved-copy">
-              <span className="saved-title">{summary}</span>
-              <span className="saved-meta">{detail}</span>
+              <span className="saved-title">
+                {closed
+                  ? departureRecorded
+                    ? "Dispatch Loading complete"
+                    : "Event closed"
+                  : summary}
+              </span>
+              <span className="saved-meta">
+                {closed ? "Saved event record · Read-only" : detail}
+              </span>
             </div>
           </section>
-          <button
-            type="button"
-            className="sheet-action-btn arrival-link"
-            disabled={working || !!entry.locks.arrival}
-            title={entry.locks.arrival ?? undefined}
-            onClick={() => onStageChange("arrival")}
-          >
-            Continue to Venue Arrival{" "}
-            <ArrowRight size={18} aria-hidden="true" />
-          </button>
+          {!closed && (
+            <button
+              type="button"
+              className="sheet-action-btn arrival-link"
+              disabled={working || !!entry.locks.arrival}
+              title={entry.locks.arrival ?? undefined}
+              onClick={() => onStageChange("arrival")}
+            >
+              Continue to Venue Arrival{" "}
+              <ArrowRight size={18} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
       <dialog
@@ -439,59 +456,48 @@ export default function TruckLoading({
           {active && (
             <>
               <div className="asset-group">
-                {active.assets.map((item) => {
-                  const line = items.find(
-                    (line) => line.lineId === item.manifestLineId,
-                  )
-                  return (
-                    <button
-                      type="button"
-                      className="asset-row"
-                      key={item.key}
-                      aria-pressed={item.loaded}
-                      disabled={!canEdit || item.recorded || working}
-                      onClick={() =>
-                        setMarks((prev) => {
-                          const next = new Set(prev)
-                          if (next.has(item.key)) next.delete(item.key)
-                          else next.add(item.key)
-                          return next
-                        })
-                      }
-                    >
-                      <span className="asset-left">
-                        {item.loaded ? (
-                          <CheckCircle2 className="asset-check" size={18} />
-                        ) : (
-                          <span
-                            className="asset-check-empty"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="asset-copy">
-                          <span className="asset-name">
-                            {item.name} × {item.plannedQty}
-                          </span>
-                          {!!line?.missingQty && (
-                            <span className="asset-note">
-                              {line.plannedQty} ready to load ·{" "}
-                              {line.missingQty} missing
-                            </span>
-                          )}
+                {active.assets.map((item) => (
+                  <button
+                    type="button"
+                    className="asset-row"
+                    key={item.key}
+                    aria-pressed={item.loaded}
+                    disabled={!canEdit || item.recorded || working}
+                    onClick={() =>
+                      setMarks((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(item.key)) next.delete(item.key)
+                        else next.add(item.key)
+                        return next
+                      })
+                    }
+                  >
+                    <span className="asset-left">
+                      {item.loaded ? (
+                        <CheckCircle2 className="asset-check" size={18} />
+                      ) : (
+                        <span
+                          className="asset-check-empty"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="asset-copy">
+                        <span className="asset-name">
+                          {item.name} × {item.plannedQty}
                         </span>
                       </span>
-                      <span
-                        className={
-                          item.loaded
-                            ? "asset-status"
-                            : "asset-status is-unmarked"
-                        }
-                      >
-                        {item.loaded ? "Loaded" : canEdit ? "Mark" : "Pending"}
-                      </span>
-                    </button>
-                  )
-                })}
+                    </span>
+                    <span
+                      className={
+                        item.loaded
+                          ? "asset-status"
+                          : "asset-status is-unmarked"
+                      }
+                    >
+                      {item.loaded ? "Loaded" : canEdit ? "Mark" : "Pending"}
+                    </span>
+                  </button>
+                ))}
               </div>
               {error && (
                 <p className="sheet-demo-note" role="alert">

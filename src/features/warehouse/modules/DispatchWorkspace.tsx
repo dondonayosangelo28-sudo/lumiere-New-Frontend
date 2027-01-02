@@ -226,7 +226,7 @@ function getReturnPrerequisite(order: WarehouseOrderRequest, batch: DispatchBatc
     return "Record Warehouse Arrival"
   }
   if (batch.items.some((item) => !item.returnCounted)) {
-    return "Save return counts"
+    return "Confirm warehouse arrival"
   }
   return null
 }
@@ -285,7 +285,6 @@ function getCheckpoints({ order, batch }: DispatchSelection) {
       { name: "Warehouse departure", done: Boolean(departureState?.allDeparted), time: departureState?.departedAt, recordedBy: order.outboundDeparture?.confirmedByName },
       { name: "Venue arrival", done: Boolean(order.venueArrival), time: order.venueArrival?.submittedAt, recordedBy: order.venueArrival?.submittedByName },
       { name: "Warehouse return", done: Boolean(order.warehouseArrival), time: order.warehouseArrival?.submittedAt, recordedBy: order.warehouseArrival?.submittedByName },
-      { name: "Accountability closeout", done: order.warehouseClosed, time: order.closedAt, recordedBy: order.closedByName },
     ]
   const next = batch?.stage === "Cancelled" ? -1 : checkpoints.findIndex((point) => !point.done)
   return checkpoints.map((point, index) => ({
@@ -304,7 +303,6 @@ function RecordedCheckpoints({ checkpoints }: { checkpoints: Checkpoint[] }) {
   return (
     <ol className="dispatch-track" aria-label="Recorded checkpoints">
       {checkpoints.map((point) => {
-        const recordedBy = point.recordedBy?.trim().replace(/^(?:Demo )?Warehouse Operations Manager$/i, "")
         const displayLabel =
           point.status === "next" && point.name === "Loaded"
             ? "Next: Load truck"
@@ -318,7 +316,6 @@ function RecordedCheckpoints({ checkpoints }: { checkpoints: Checkpoint[] }) {
             <span className="dispatch-track-dot" aria-hidden="true">{point.done && <Check size={10} />}</span>
             <span>
               {displayLabel}
-              {recordedBy ? ` · ${recordedBy}` : ""}
               <span className="sr-only">, {point.done ? "recorded" : "pending"}</span>
             </span>
             {point.time && <time dateTime={point.time}>{fmtStamp(point.time)}</time>}
@@ -602,7 +599,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: batch.direction === "return" ? "Mark as return in transit" : "Mark as outbound in transit",
                 icon: Truck,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed ? "Event completed." : undefined,
                 onClick: () => (batch.direction === "return" ? onMarkReturnInTransit(batch) : onMarkInTransit(batch)),
               }]
               : []),
@@ -611,7 +608,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
                 label: "Mark as delivered",
                 icon: Check,
                 disabled: order.warehouseClosed
-                  ? "Event accountability is closed."
+                  ? "Event completed."
                   : !departureState.allDeparted
                     ? "All active outbound trucks must depart before confirming Venue Arrival."
                     : undefined,
@@ -623,7 +620,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
                 label: "Start return",
                 icon: Truck,
                 disabled: order.warehouseClosed
-                  ? "Event accountability is closed."
+                  ? "Event completed."
                   : pullOutReadiness && !pullOutReadiness.canConfirmPullOut
                     ? (pullOutReadiness.blockReason ?? "Available after scheduled event end time.")
                     : undefined,
@@ -634,7 +631,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: "Mark as return in transit",
                 icon: Truck,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed ? "Event completed." : undefined,
                 onClick: () => onMarkReturnInTransit(batch),
               }]
               : []),
@@ -644,7 +641,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: "Record Warehouse Arrival",
                 icon: Check,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed ? "Event completed." : undefined,
                 onClick: () => onRecordWarehouseArrival(batch),
               }]
               : []),
@@ -652,7 +649,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               ? [{
                 label: "Mark as returned",
                 icon: Check,
-                disabled: order.warehouseClosed ? "Event accountability is closed." : undefined,
+                disabled: order.warehouseClosed ? "Event completed." : undefined,
                 onClick: () => onMarkReturned(batch),
               }]
               : []),
@@ -660,7 +657,7 @@ function OperationDetails({ entry, readOnly = false, onMarkLoaded, onMarkInTrans
               label: inReturnPhase ? "Edit return details" : "Edit details",
               icon: Pencil,
               disabled: order.warehouseClosed
-                ? "Event accountability is closed."
+                ? "Event completed."
                 : batch.stage === "Cancelled"
                   ? "Cancelled batches are read-only."
                   : undefined,

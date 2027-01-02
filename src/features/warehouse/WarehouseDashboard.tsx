@@ -467,7 +467,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
       )
       pushItem(
         `ord-ret-${order.id}`,
-        "Return audit submitted",
+        "Return verified",
         order.eventTitle,
         order.returnChecklist?.submittedAt,
         ClipboardCheck,
@@ -476,7 +476,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
       )
       pushItem(
         `ord-closed-${order.id}`,
-        "Event accountability closed",
+        "Event completed",
         order.eventTitle,
         order.closedAt,
         ClipboardCheck,
@@ -1332,7 +1332,7 @@ export default function WarehouseDashboard({ onNavigate }: WarehouseDashboardPro
                         {selectedOrder.warehouseClosed
                           ? "Closed"
                           : selectedOrder.returnChecklist
-                            ? "Return Checklist Submitted"
+                            ? "Return verified"
                             : selectedOrder.warehouseArrival
                               ? "Arrived at Warehouse"
                               : "Pending"}

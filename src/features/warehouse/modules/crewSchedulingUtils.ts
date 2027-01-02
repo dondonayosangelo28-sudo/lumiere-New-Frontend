@@ -10,6 +10,7 @@ import {
 import {
   isCrewPlanConfirmedForEmail,
   isOnsiteWorker,
+  shiftDays,
 } from "../../../operations/crew-plan"
 import { calculateGuestBasedEventStaffing } from "../../../operations/staffing-calculator"
 import { MANILA_TIME_ZONE } from "../../../auth/manilaTime"
@@ -334,6 +335,7 @@ export function getConfirmedOnsiteLeaveOverlaps(
     if (key) candidateEmails.add(key)
   }
   for (const a of order.crewAssignments ?? []) {
+    if (a.cancelledAt) continue
     const key = normalizeCrewEmail(a.crewEmail)
     if (key) candidateEmails.add(key)
   }
@@ -789,20 +791,14 @@ export function getProductionPhaseDateRange(
   return { startDate: start, endDate: end }
 }
 
-export function getPhaseFreeCrew(input: {
+export function getPhaseFreeCrew<T extends { email: string; name: string }>(input: {
   state: OperationsStoreState
   order: WarehouseOrderRequest
   rangeStart: string
   rangeEnd: string
-  availableCrew: ReadonlyArray<{
-    email: string
-    name: string
-  }>
+  availableCrew: ReadonlyArray<T>
   approvedLeaves?: ReadonlyArray<ApprovedLeaveInput>
-}): Array<{
-  email: string
-  name: string
-}> {
+}): T[] {
   const {
     state,
     order,
@@ -824,21 +820,15 @@ export function getPhaseFreeCrew(input: {
   )
 }
 
-export function getWholePeriodFreeCrew(input: {
+export function getWholePeriodFreeCrew<T extends { email: string; name: string }>(input: {
   state: OperationsStoreState
   order: WarehouseOrderRequest
   hasCustomAssets: boolean
   startDate: string
   deadlineDate: string
-  availableCrew: ReadonlyArray<{
-    email: string
-    name: string
-  }>
+  availableCrew: ReadonlyArray<T>
   approvedLeaves?: ReadonlyArray<ApprovedLeaveInput>
-}): Array<{
-  email: string
-  name: string
-}> {
+}): T[] {
   const {
     state,
     order,
@@ -1133,16 +1123,7 @@ export type CrewScheduleIndex = {
 }
 
 function getShiftCoveredDates(shift: ShiftScheduleWindow): string[] {
-  if (shift.dailyProductiveHoursByManilaDate) {
-    const keys = Object.keys(shift.dailyProductiveHoursByManilaDate).filter(
-      (k) => shift.dailyProductiveHoursByManilaDate[k] > 0,
-    )
-    if (keys.length > 0) return keys
-    return []
-  }
-  const s = extractManilaDateKey(shift.startDateTime)
-  const e = extractManilaDateKey(shift.endDateTime) || s
-  return enumerateDateKeysBounded(s, e, 90) ?? (s ? [s] : [])
+  return shiftDays(shift)
 }
 
 export function buildCrewScheduleIndex(
@@ -1530,13 +1511,7 @@ export function getIndexedScheduleCellData(
 }
 
 function shiftCoversDate(shift: ShiftScheduleWindow, dateKey: string): boolean {
-  if (shift.status !== "scheduled") return false
-  if (shift.dailyProductiveHoursByManilaDate?.[dateKey] !== undefined) {
-    return shift.dailyProductiveHoursByManilaDate[dateKey] > 0
-  }
-  const s = extractManilaDateKey(shift.startDateTime)
-  const e = extractManilaDateKey(shift.endDateTime) || s
-  return Boolean(s && e && dateKey >= s && dateKey <= e)
+  return shiftDays(shift).includes(dateKey)
 }
 
 export function getScheduleCellData(

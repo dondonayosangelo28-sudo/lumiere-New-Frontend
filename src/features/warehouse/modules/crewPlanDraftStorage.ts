@@ -3,11 +3,18 @@ import { withStorageLock, LUMIERE_LOCK_OPS } from "../../../operations/storage-c
 import { clearEventCrewShortageFlag } from "../../../operations/store-deployment"
 import { enforceOperationsAuthorization, mutateOperationsStore, operationPolicy, readAuthoritativeOperationsStore, type OpsActor } from "../../../operations/store-core"
 import { qualityInspectionEnabled } from "../../../operations/quality-inspection"
+import {
+  normalizeAccountId,
+  normalizeEmailAddress,
+  resolveAccountByEmailUnambiguously,
+  type AccountLookup,
+} from "../../../auth/identity"
 import { DEMO_STATE_RESET_EVENT } from "../../../auth/store"
-import { linkDraftCrew } from "../../../operations/identity-helpers"
+import { currentAccountLookup, linkDraftCrew } from "../../../operations/identity-helpers"
 import {
   computeProductionDeadlineDateKey,
   type CrewAccountRef,
+  type EstimateBasis,
   type FabricationJob,
   type OperationsStoreState,
   type WarehouseOrderRequest,
@@ -22,6 +29,7 @@ import {
   getValidApprovedLeaves,
   shiftManilaDateKey,
   type ApprovedLeaveSummary,
+  type AutoAssignPreviewResult,
 } from "./crewSchedulingUtils"
 
 export type CrewPlanStepKey = 0 | 1 | 2 | 3
@@ -33,7 +41,9 @@ export type CrewPlanJobDraft = {
   initialConvertedPerItem?: string
   minCrew: number
   participants: string[]
+  participantAccountIds?: (number | undefined)[]
   leadEmail: string
+  leadAccountId?: number
 }
 
 export type CrewPlanDraftRecord = {
@@ -45,7 +55,9 @@ export type CrewPlanDraftRecord = {
   deadlineDate: string
   jobDrafts: Record<string, CrewPlanJobDraft>
   onsiteDraftEmails: string[]
+  onsiteDraftAccountIds?: (number | undefined)[]
   onsiteLeadDraft: string
+  onsiteLeadAccountId?: number
   desiredOnsiteCount: number
   planGenerated: boolean
   generatedSignature: string | null
@@ -407,10 +419,13 @@ export function revalidateRestoredCrewPlanDraft(params: {
     }
   }
 
-  // 3. Revalidate crew availability (active accounts, approved leaves, overlapping event bookings)
-  const activeCrewByEmail = new Map(
-    availableCrew.map((c) => [c.email.trim().toLowerCase(), c]),
-  )
+  // 3. Revalidate crew availability (permanent IDs first; unambiguous legacy resolution only when unlinked)
+  const lookup = currentAccountLookup()
+  const activeCrewById = new Map<number, CrewAccountRef>()
+  for (const c of availableCrew) {
+    const numId = normalizeAccountId(c.id)
+    if (numId !== null) activeCrewById.set(numId, c)
+  }
   const checkStart =
     eventJobs.length > 0 ? nextStart || eventDateKey : eventDateKey
   const checkEnd =
@@ -421,30 +436,88 @@ export function revalidateRestoredCrewPlanDraft(params: {
   )
   const onsiteBookings = getOnsiteBookings(state, order, approvedLeaves, eventDateKey)
 
-  const productionEmails = new Set<string>()
-  for (const job of Object.values(nextJobDrafts)) {
-    for (const email of [...job.participants, job.leadEmail]) {
-      if (email?.trim()) productionEmails.add(email.trim().toLowerCase())
+  type RefUsage = {
+    email: string
+    capturedId: number | null
+    inProduction: boolean
+    inOnsite: boolean
+  }
+  const refUsageMap = new Map<string, RefUsage>()
+  const trackUsage = (
+    rawEmail: string | undefined,
+    slotId: number | undefined,
+    scope: "production" | "onsite",
+  ) => {
+    const email = normalizeEmailAddress(rawEmail)
+    if (!email) return
+    const capturedId =
+      normalizeAccountId(slotId) ?? normalizeAccountId(draft.crewIdsByAddress?.[email])
+    const key = capturedId !== null ? `id:${capturedId}` : `email:${email}`
+    const existing = refUsageMap.get(key)
+    if (existing) {
+      if (scope === "production") existing.inProduction = true
+      else existing.inOnsite = true
+    } else {
+      refUsageMap.set(key, {
+        email,
+        capturedId,
+        inProduction: scope === "production",
+        inOnsite: scope === "onsite",
+      })
     }
   }
-  const onsiteEmails = new Set([...(draft.onsiteDraftEmails ?? []), draft.onsiteLeadDraft]
-    .map(email => email?.trim().toLowerCase()).filter(Boolean))
 
-  for (const email of new Set([...productionEmails, ...onsiteEmails])) {
-    const account = activeCrewByEmail.get(email)
-    if (!account) {
-      reviewIssues.push(email + " is no longer an active Ground Crew account.")
-      continue
+  for (const job of Object.values(nextJobDrafts)) {
+    job.participants.forEach((email, idx) =>
+      trackUsage(email, job.participantAccountIds?.[idx], "production"),
+    )
+    trackUsage(job.leadEmail, job.leadAccountId, "production")
+  }
+  ;(draft.onsiteDraftEmails ?? []).forEach((email, idx) =>
+    trackUsage(email, draft.onsiteDraftAccountIds?.[idx], "onsite"),
+  )
+  trackUsage(draft.onsiteLeadDraft, draft.onsiteLeadAccountId, "onsite")
+
+  for (const usage of refUsageMap.values()) {
+    let account: CrewAccountRef | undefined
+    if (usage.capturedId !== null) {
+      account = activeCrewById.get(usage.capturedId)
+      if (!account) {
+        reviewIssues.push(usage.email + " is no longer an active Ground Crew account.")
+        continue
+      }
+      const currentEmail = normalizeEmailAddress(account.email)
+      if (currentEmail !== usage.email) {
+        reviewIssues.push(
+          `Account email changed for ${account.name || usage.email} (${usage.email} → ${currentEmail}). Review before confirming.`,
+        )
+      }
+    } else {
+      const unambiguous = resolveAccountByEmailUnambiguously(usage.email, lookup)
+      if (!unambiguous) {
+        reviewIssues.push(
+          `Ownership for ${usage.email} is ambiguous or unverified. Reselect this crew member before confirming.`,
+        )
+        continue
+      }
+      account = activeCrewById.get(unambiguous.id)
+      if (!account) {
+        reviewIssues.push(usage.email + " is no longer an active Ground Crew account.")
+        continue
+      }
     }
+
+    const bookingKey = normalizeEmailAddress(account.email)
     const bookings = [
-      ...(productionEmails.has(email) ? productionBookings.get(email) ?? [] : []),
-      ...(onsiteEmails.has(email) ? onsiteBookings.get(email) ?? [] : []),
+      ...(usage.inProduction ? productionBookings.get(bookingKey) ?? [] : []),
+      ...(usage.inOnsite ? onsiteBookings.get(bookingKey) ?? [] : []),
     ]
     const conflict = bookings[0]
     if (conflict) {
+      const displayName = account.name || usage.email
       reviewIssues.push(conflict.roleLabel === "Approved Leave"
-        ? `${account.name} has approved leave (${conflict.startDate}–${conflict.endDate}) overlapping this schedule.`
-        : account.name + " is booked on " + conflict.eventTitle + " during this schedule.")
+        ? `${displayName} has approved leave (${conflict.startDate}–${conflict.endDate}) overlapping this schedule.`
+        : displayName + " is booked on " + conflict.eventTitle + " during this schedule.")
     }
   }
 
@@ -464,11 +537,23 @@ export function revalidateRestoredCrewPlanDraft(params: {
     draft.onsiteDraftEmails.length > clampedDesiredOnsiteCount
       ? draft.onsiteDraftEmails.slice(0, clampedDesiredOnsiteCount)
       : draft.onsiteDraftEmails
+  const clampedOnsiteDraftAccountIds = draft.onsiteDraftAccountIds
+    ? draft.onsiteDraftAccountIds.slice(0, clampedOnsiteDraftEmails.length)
+    : undefined
   const clampedOnsiteLeadDraft = clampedOnsiteDraftEmails.some(
     (e) => e.trim().toLowerCase() === (draft.onsiteLeadDraft ?? "").trim().toLowerCase(),
   )
     ? draft.onsiteLeadDraft
     : (clampedOnsiteDraftEmails[0] ?? "")
+  const clampedOnsiteLeadAccountId = clampedOnsiteLeadDraft
+    ? (clampedOnsiteDraftAccountIds?.[
+        clampedOnsiteDraftEmails.findIndex(
+          (e) => e.trim().toLowerCase() === clampedOnsiteLeadDraft.trim().toLowerCase(),
+        )
+      ] ??
+      draft.onsiteLeadAccountId ??
+      draft.crewIdsByAddress?.[clampedOnsiteLeadDraft.trim().toLowerCase()])
+    : undefined
 
   return {
     draft: {
@@ -480,8 +565,201 @@ export function revalidateRestoredCrewPlanDraft(params: {
       jobDrafts: nextJobDrafts,
       desiredOnsiteCount: clampedDesiredOnsiteCount,
       onsiteDraftEmails: clampedOnsiteDraftEmails,
+      ...(clampedOnsiteDraftAccountIds ? { onsiteDraftAccountIds: clampedOnsiteDraftAccountIds } : {}),
       onsiteLeadDraft: clampedOnsiteLeadDraft,
+      ...(clampedOnsiteLeadAccountId !== undefined ? { onsiteLeadAccountId: clampedOnsiteLeadAccountId } : {}),
     },
     reviewIssues,
+  }
+}
+
+/**
+ * Captures permanent account IDs for crew selections loaded from an existing store
+ * order/jobs, resolving email-only legacy entries strictly unambiguously.
+ */
+export function captureCrewIdsFromStore(params: {
+  order: WarehouseOrderRequest
+  jobs: ReadonlyArray<FabricationJob>
+  lookup?: AccountLookup
+}): Record<string, number> {
+  const lookup = params.lookup ?? currentAccountLookup()
+  const idsByAddress: Record<string, number> = {}
+  const record = (rawEmail?: string | null, rawId?: number | string | null) => {
+    const email = normalizeEmailAddress(rawEmail)
+    if (!email) return
+    const explicit = normalizeAccountId(rawId)
+    if (explicit !== null) {
+      idsByAddress[email] = explicit
+      return
+    }
+    const resolved = resolveAccountByEmailUnambiguously(email, lookup)
+    if (resolved) idsByAddress[email] = resolved.id
+  }
+
+  for (const r of params.order.eventRoster ?? []) {
+    if (!r.removedAt) record(r.crewEmail, r.crewAccountId)
+  }
+  record(params.order.teamLeadEmail, params.order.teamLeadAccountId)
+  for (const job of params.jobs) {
+    const pEmails = job.participantEmails ?? job.assignedCrewEmails ?? []
+    const pIds = job.participantAccountIds ?? job.assignedCrewAccountIds ?? []
+    pEmails.forEach((em, idx) => record(em, pIds[idx]))
+    record(
+      job.productionLeadEmail ?? job.inheritedLeadEmail,
+      job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+    )
+  }
+  return idsByAddress
+}
+
+/**
+ * Captures permanent account IDs from the active crew directory at the moment
+ * an automatic crew plan preview is generated.
+ */
+export function captureCrewIdsFromPreview(
+  preview: AutoAssignPreviewResult,
+  availableCrew: ReadonlyArray<{ id?: string; email: string }>,
+): Record<string, number> {
+  const activeIdByEmail = new Map<string, number>()
+  for (const crew of availableCrew) {
+    const email = normalizeEmailAddress(crew.email)
+    const id = normalizeAccountId(crew.id)
+    if (email && id !== null) activeIdByEmail.set(email, id)
+  }
+  const captured: Record<string, number> = {}
+  const record = (rawEmail?: string) => {
+    const email = normalizeEmailAddress(rawEmail)
+    if (!email) return
+    const id = activeIdByEmail.get(email)
+    if (id !== undefined) captured[email] = id
+  }
+  for (const emails of Object.values(preview.jobParticipants)) {
+    for (const em of emails) record(em)
+  }
+  for (const em of Object.values(preview.jobLeads)) record(em)
+  for (const em of preview.onsiteEmails) record(em)
+  record(preview.onsiteLeadEmail)
+  return captured
+}
+
+/**
+ * Builds the `CrewPlanDraftRecord` payload using the captured permanent account IDs
+ * instead of re-resolving emails against a refreshed account directory.
+ */
+export function buildCrewPlanDraftRecord(params: {
+  eventId: string
+  step: CrewPlanStepKey
+  maxReachedStep: CrewPlanStepKey
+  startDate: string
+  deadlineDate: string
+  jobDrafts: Record<string, CrewPlanJobDraft>
+  onsiteDraftEmails: string[]
+  onsiteLeadDraft: string
+  desiredOnsiteCount: number
+  planGenerated: boolean
+  generatedSignature: string | null
+  isEditingConfirmed: boolean
+  updatedAt: number
+  crewIdsByAddress: Record<string, number>
+}): CrewPlanDraftRecord {
+  const { crewIdsByAddress } = params
+  const idFor = (rawEmail: string): number | undefined => {
+    const email = normalizeEmailAddress(rawEmail)
+    return email ? normalizeAccountId(crewIdsByAddress[email]) ?? undefined : undefined
+  }
+  const nextJobDrafts: Record<string, CrewPlanJobDraft> = Object.fromEntries(
+    Object.entries(params.jobDrafts).map(([jobId, job]) => [
+      jobId,
+      {
+        ...job,
+        participantAccountIds: job.participants.map((em, idx) =>
+          normalizeAccountId(job.participantAccountIds?.[idx]) ?? idFor(em),
+        ),
+        leadAccountId: normalizeAccountId(job.leadAccountId) ?? idFor(job.leadEmail),
+      },
+    ]),
+  )
+  return {
+    eventId: params.eventId,
+    step: params.step,
+    maxReachedStep: params.maxReachedStep,
+    startDate: params.startDate,
+    deadlineDate: params.deadlineDate,
+    jobDrafts: nextJobDrafts,
+    onsiteDraftEmails: [...params.onsiteDraftEmails],
+    onsiteDraftAccountIds: params.onsiteDraftEmails.map((em) => idFor(em)),
+    onsiteLeadDraft: params.onsiteLeadDraft,
+    onsiteLeadAccountId: idFor(params.onsiteLeadDraft),
+    desiredOnsiteCount: params.desiredOnsiteCount,
+    planGenerated: params.planGenerated,
+    generatedSignature: params.generatedSignature,
+    isEditingConfirmed: params.isEditingConfirmed,
+    updatedAt: params.updatedAt,
+    crewIdsByAddress: { ...crewIdsByAddress },
+  }
+}
+
+/**
+ * Builds the `confirmEventCrewPlan` payload strictly from the open plan's
+ * originally captured permanent account IDs (never rebuilding from the current directory).
+ */
+export function buildCrewPlanConfirmPayload(params: {
+  eventId: string
+  uniqueEventTeamEmails: string[]
+  crewIdsByAddress: Record<string, number>
+  onsiteDraftEmails: string[]
+  onsiteLeadDraft: string
+  startDate: string
+  deadlineDate: string
+  availableProductionDays: number
+  eventJobs: ReadonlyArray<FabricationJob>
+  jobDrafts: Record<string, CrewPlanJobDraft>
+}) {
+  const { crewIdsByAddress } = params
+  const idFor = (rawEmail?: string): number | undefined => {
+    const email = normalizeEmailAddress(rawEmail)
+    return email ? normalizeAccountId(crewIdsByAddress[email]) ?? undefined : undefined
+  }
+  return {
+    eventId: params.eventId,
+    rosterEmails: [...params.uniqueEventTeamEmails],
+    rosterAccountIds: params.uniqueEventTeamEmails.map((em) => idFor(em)),
+    crewIdsByAddress: { ...crewIdsByAddress },
+    onsiteEmails: [...params.onsiteDraftEmails],
+    onsiteAccountIds: params.onsiteDraftEmails.map((em) => idFor(em)),
+    onsiteLeadEmail: params.onsiteLeadDraft || undefined,
+    onsiteLeadAccountId: idFor(params.onsiteLeadDraft),
+    reason: "Confirmed in Crew & Scheduling",
+    startDate: params.startDate,
+    deadlineDate: params.deadlineDate,
+    availableProductionDays: params.availableProductionDays,
+    jobs: params.eventJobs.map((job) => {
+      const draft = params.jobDrafts[job.id]
+      const preserveCompleteSet =
+        draft?.savedCompleteSetTotal !== undefined &&
+        draft.estHours === draft.initialConvertedPerItem
+      const estHours = preserveCompleteSet
+        ? draft.savedCompleteSetTotal!
+        : Number(draft?.estHours)
+      const mode =
+        (draft?.participants.length ?? 0) > 1 || (draft?.minCrew ?? 1) > 1
+          ? ("group" as const)
+          : ("individual" as const)
+      const leadEmail = draft?.leadEmail || draft?.participants[0] || undefined
+      const participants = draft?.participants ?? []
+      return {
+        jobId: job.id,
+        estimatedHoursPerUnitOrSet: estHours,
+        estimateBasis: (preserveCompleteSet ? "complete-set" : "per-unit") as EstimateBasis,
+        assignmentMode: mode,
+        participantEmails: [...participants],
+        participantAccountIds: participants.map((em, idx) =>
+          normalizeAccountId(draft?.participantAccountIds?.[idx]) ?? idFor(em),
+        ),
+        productionLeadEmail: leadEmail,
+        productionLeadAccountId:
+          normalizeAccountId(draft?.leadAccountId) ?? idFor(leadEmail),
+      }
+    }),
   }
 }

@@ -14,6 +14,7 @@ import {
   formatShortDateKey,
   getManilaTodayKey,
 } from "./ground-crew-model"
+import OnsiteAttendance from "./OnsiteAttendance"
 import { AssetPage } from "./asset-page"
 import { ProofUpload } from "./proof-upload"
 import { needsUpdate, type Attendance, type CrewEntry } from "./workspace"
@@ -29,16 +30,19 @@ export function AttendancePage({
   onBack: () => void
 }) {
   const notify = useGroundCrewNotify()
-  const [draft, setDraft] = useState<Record<string, boolean>>({})
+  const [draft, setDraft] = useState<Record<string, boolean | null>>({})
   const members = row.members.map((m) => ({
     ...m,
-    present:
-      draft[m.crewAccountId ?? m.crewEmail] ?? (m.log ? m.log.attendance !== "Absent" : undefined),
+    present: m.log && m.log.status !== "Sent back"
+      ? m.log.attendance !== "Absent"
+      : (m.crewAccountId ?? m.crewEmail) in draft
+        ? draft[m.crewAccountId ?? m.crewEmail] ?? undefined
+        : m.log ? m.log.attendance !== "Absent" : undefined,
   }))
   const marked = members.filter((m) => m.present !== undefined)
   const present = marked.filter((m) => m.present).length
   async function submit() {
-    if (!row.lead || row.done || marked.length !== members.length) return
+    if (!row.lead || row.done || marked.length !== members.length) return false
     const result = await saveLeadAttendanceRoster(actor, {
       eventId: row.eventId,
       workGroup: row.group,
@@ -53,7 +57,18 @@ export function AttendancePage({
           present: !!m.present,
         })),
     })
-    notifyGroundCrewResult(notify, result, "Attendance submitted.")
+    return notifyGroundCrewResult(notify, result, "Attendance submitted.")
+  }
+  if (row.group === "Onsite") {
+    return (
+      <OnsiteAttendance
+        row={row}
+        members={members}
+        onBack={onBack}
+        onMark={changes => setDraft(prev => ({ ...prev, ...changes }))}
+        onSubmit={submit}
+      />
+    )
   }
   return (
     <section className="attendance-page">

@@ -398,7 +398,7 @@ function TopBar({ account, route, dark, setDark, onMenu, go, onLogout, palette, 
     if (op === 'loading') return 'Dispatch Loading'
     if (op === 'venue-arrival') return 'Venue Arrival'
     if (op === 'pullout') return 'Post-Event Pull-Out'
-    if (op === 'return-audit') return 'Return Audit'
+    if (op === 'return-audit') return 'Warehouse Arrival'
     if (op === 'attendance') return 'Attendance'
     if (op === 'evidence') return 'Production'
     if (op === 'event' && navCtx.eventId) return 'Event'

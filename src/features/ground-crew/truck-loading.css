@@ -744,3 +744,673 @@ html:not(.dark) .crew-ui .gc-dispatch {
 html:not(.dark) .crew-ui .gc-dispatch :is(.stepper-card,.workflow-card) { background: var(--card); }
 html:not(.dark) .crew-ui .gc-dispatch :is(.status-chip,.truck-icon-box,.truck-num,.asset-group,.step-item:not(.is-done) .step-circle) { background: var(--elev); }
 html:not(.dark) .crew-ui .gc-dispatch :is(.status-dot,.sheet-action-btn) { background: var(--foreground); color: var(--bg); }
+
+/* ==========================================================================
+   Venue Arrival (.gc-arrival) — Scoped Apple iOS Redesign Styles
+   ========================================================================== */
+.crew-ui .gc-arrival .arrived-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--status-done-bg);
+  border: 1px solid var(--status-done-border);
+  color: var(--status-done);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-arrival .checking-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.crew-ui .gc-arrival .next-stage-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #EDEDED;
+  color: #111111;
+  font-family: var(--dispatch-sans);
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: opacity var(--t-fast) var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.crew-ui .gc-arrival .next-stage-btn:active:not(:disabled) {
+  transform: scale(0.985);
+  opacity: 0.9;
+}
+
+.crew-ui .gc-arrival .next-stage-btn:disabled {
+  background: #1B1B1B;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-arrival .asset-name { font-size: 14px; }
+
+.crew-ui .gc-arrival {
+  --text-tertiary: #6B6B6B;
+  --status-warn-bg: rgba(224, 178, 82, 0.14);
+  --status-warn-border: rgba(224, 178, 82, 0.32);
+}
+
+.crew-ui .gc-arrival .step-item.is-active .step-circle {
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+  background: #222;
+}
+
+html:not(.dark) .crew-ui .gc-arrival .step-item.is-active .step-circle {
+  background: var(--elev);
+}
+
+.crew-ui .gc-arrival .step-item.is-active .step-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.crew-ui .gc-arrival .arrival-note-line {
+  flex-basis: 100%;
+  padding-left: 30px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-arrival .arrival-asset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 13px 14px;
+}
+
+.crew-ui .gc-arrival .arrival-asset-row + .arrival-asset-row {
+  border-top: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-arrival .arrival-check-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  cursor: pointer;
+}
+
+.crew-ui .gc-arrival .arrival-check-btn:disabled {
+  cursor: default;
+}
+
+.crew-ui .gc-arrival .arrival-check-box {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.8px solid #52525B;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #111111;
+  flex-shrink: 0;
+  transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-arrival .arrival-asset-row.is-checked .arrival-check-box {
+  background: var(--status-done);
+  border-color: var(--status-done);
+}
+
+.crew-ui .gc-arrival .arrival-asset-row.is-flagged .arrival-check-box {
+  background: #737373;
+  border-color: #737373;
+  color: #1A1A1A;
+}
+
+.crew-ui .gc-arrival .arrival-asset-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.crew-ui .gc-arrival .arrival-flag-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-arrival .arrival-flag-btn.is-flagged {
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+  color: var(--status-warn);
+}
+
+.crew-ui .gc-arrival .arrival-flag-btn:disabled {
+  cursor: default;
+}
+
+.crew-ui .gc-arrival .arrival-state-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  min-width: 66px;
+  text-align: right;
+}
+
+.crew-ui .gc-arrival .arrival-asset-row.is-checked .arrival-state-label {
+  color: var(--status-done);
+}
+
+.crew-ui .gc-arrival .arrival-asset-row.is-flagged .arrival-state-label {
+  color: var(--status-warn);
+}
+
+.crew-ui .gc-arrival .sheet-proof-box {
+  background: #1B1B1B;
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.crew-ui .gc-arrival .proof-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13.5px;
+}
+
+.crew-ui .gc-arrival .proof-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-arrival .proof-count {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-arrival .proof-sub {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.crew-ui .gc-arrival .arrival-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.crew-ui .gc-arrival .arrival-photo-grid.is-arrived {
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+}
+
+.crew-ui .gc-arrival .arrival-photo-thumb {
+  aspect-ratio: 1;
+  border-radius: 10px;
+  background: #242426;
+  border: 1px solid var(--border-default);
+  position: relative;
+  overflow: visible;
+}
+
+.crew-ui .gc-arrival .arrival-photo-open {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: transparent;
+  cursor: pointer;
+  display: block;
+}
+
+.crew-ui .gc-arrival .arrival-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 10px;
+  display: block;
+}
+
+.crew-ui .gc-arrival .arrival-photo-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 0;
+  background: #3A3A3C;
+  color: #FFFFFF;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.crew-ui .gc-arrival .add-photos-btn {
+  width: 100%;
+  min-height: 44px;
+  border: 1px dashed #3A3A3C;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  font-size: 14px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-arrival .add-photos-btn:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.crew-ui .gc-arrival .add-photos-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-arrival .proof-caption {
+  margin: -2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.crew-ui .gc-arrival .arrival-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.crew-ui .gc-arrival .arrival-confirm-btn:disabled {
+  background: #1F1F22;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  opacity: 1;
+}
+
+.crew-ui .gc-arrival .sheet-title.is-sans {
+  font-family: var(--dispatch-sans);
+  font-size: 19px;
+}
+
+.crew-ui .gc-arrival .report-item-name {
+  margin: -6px 0 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.crew-ui .gc-arrival .report-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 10px;
+  background: #1F1F22;
+  border: 1px solid var(--border-default);
+  gap: 2px;
+}
+
+.crew-ui .gc-arrival .report-seg-btn {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--dispatch-sans);
+  font-size: 14px;
+  font-weight: 500;
+  min-height: 36px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.crew-ui .gc-arrival .report-seg-btn[aria-pressed="true"] {
+  background: #3A3A3C;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.crew-ui .gc-arrival .report-qty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0;
+}
+
+.crew-ui .gc-arrival .report-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-arrival .report-label-opt {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.crew-ui .gc-arrival .qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #1F1F22;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 2px;
+}
+
+.crew-ui .gc-arrival .qty-btn {
+  width: 34px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crew-ui .gc-arrival .qty-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.crew-ui .gc-arrival .qty-val {
+  min-width: 28px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.crew-ui .gc-arrival .report-note-group,
+.crew-ui .gc-arrival .report-photos-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crew-ui .gc-arrival .report-note-head,
+.crew-ui .gc-arrival .report-photos-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.crew-ui .gc-arrival .report-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: #1A1A1C;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  font-size: 14px;
+  line-height: 1.4;
+  resize: none;
+  outline: none;
+}
+
+.crew-ui .gc-arrival .report-textarea:focus {
+  border-color: #52525B;
+}
+
+.crew-ui .gc-arrival .report-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.crew-ui .gc-arrival .report-textarea.is-invalid {
+  border-color: #E5736F;
+}
+
+.crew-ui .gc-arrival .report-error {
+  font-size: 12px;
+  color: #E5736F;
+}
+
+.crew-ui .gc-arrival .report-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.crew-ui .gc-arrival .report-add-photo-btn {
+  width: 100%;
+  min-height: 40px;
+  border: 1px dashed #3A3A3C;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--dispatch-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.crew-ui .gc-arrival .report-add-photo-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+html:not(.dark) .crew-ui .gc-arrival {
+  --text-tertiary: var(--muted-foreground);
+  --status-done-bg: color-mix(in srgb, var(--status-done) 14%, transparent);
+  --status-done-border: color-mix(in srgb, var(--status-done) 30%, transparent);
+  --status-warn-bg: color-mix(in srgb, var(--status-warn) 14%, transparent);
+  --status-warn-border: color-mix(in srgb, var(--status-warn) 32%, transparent);
+}
+html:not(.dark) .crew-ui .gc-arrival :is(.sheet-proof-box,.report-seg,.qty-stepper,.report-textarea) {
+  background: var(--elev);
+}
+html:not(.dark) .crew-ui .gc-arrival .next-stage-btn:not(:disabled) {
+  background: var(--foreground);
+  color: var(--bg);
+}
+html:not(.dark) .crew-ui .gc-arrival .next-stage-btn:disabled,
+html:not(.dark) .crew-ui .gc-arrival .arrival-confirm-btn:disabled {
+  background: var(--elev);
+  color: var(--muted-foreground);
+}
+html:not(.dark) .crew-ui .gc-arrival .report-seg-btn[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.crew-ui .gc-pullout .arrival-note-line {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.crew-ui .gc-pullout .sheet-action-btn.is-arrived {
+  opacity: 0.35;
+}
+
+.crew-ui .gc-arrival .checkpoint-record {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .gc-arrival .checkpoint-record + .checkpoint-record {
+  border-top: 1px solid var(--border-default);
+}
+
+
+.crew-ui .gc-dispatch.gc-closed .step-item:not([aria-current]) .step-label {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.crew-ui .gc-dispatch.gc-closed .step-item[aria-current] .step-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.crew-ui .gc-arrival .checkpoint-record strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.crew-ui .gc-arrival .record-proof {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding: 16px;
+  gap: 14px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.crew-ui .gc-arrival .record-proof strong { font-size: 14.5px; }
+.crew-ui .gc-arrival .record-proof span + span { margin-top: 2px; font-size: 12.5px; }
+.crew-ui .gc-arrival .record-proof > div:nth-child(2) { width: 68px; }
+.crew-ui .gc-arrival .record-proof img { width: 68px; height: 68px; border-radius: 10px; }
+
+.crew-ui .gc-dispatch :is(.record-details, .record-asset, .record-details + .checkpoint-record, .record-details > .checkpoint-record) {
+  border-top: 1px solid var(--border-default);
+}
+
+.crew-ui .gc-dispatch .workflow-head + .record-details { border-top: 0; }
+
+.crew-ui .gc-dispatch :is(.record-details summary, .record-asset) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-primary);
+  padding: 12px 16px;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.crew-ui .gc-dispatch .record-details summary {
+  min-height: 48px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.crew-ui .gc-dispatch .record-details summary::-webkit-details-marker { display: none; }
+.crew-ui .gc-dispatch .record-details summary svg { color: var(--text-secondary); transition: transform 180ms var(--ease-out); }
+.crew-ui .gc-dispatch .record-details[open] summary svg { transform: rotate(180deg); }
+.crew-ui .gc-dispatch .record-asset span:last-child {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+  min-width: 4ch;
+}
+
+.crew-ui .gc-arrival .record-details .checkpoint-record { font-size: 12px; }
+.crew-ui .gc-arrival .record-details p { font-size: 12.5px; color: var(--text-primary); opacity: .85; }
+.crew-ui .gc-arrival .record-status {
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+  color: var(--status-done);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+.crew-ui .gc-arrival .record-status.pending { color: var(--status-warn); }
+.crew-ui .gc-arrival .record-status.rejected { color: #ed7373; }
+
+.crew-ui .gc-arrival .report-rejection-box {
+  margin-top: 4px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(229, 115, 111, 0.06);
+  border: 1px solid rgba(229, 115, 111, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.crew-ui .gc-arrival .report-rejection-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(229, 115, 111, 0.85);
+}
+
+.crew-ui .gc-arrival .report-rejection-text {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+html:not(.dark) .crew-ui .gc-arrival .report-rejection-box {
+  background: rgba(180, 35, 24, 0.04);
+  border-color: rgba(180, 35, 24, 0.14);
+}
+
+html:not(.dark) .crew-ui .gc-arrival .report-rejection-label {
+  color: rgba(180, 35, 24, 0.82);
+}

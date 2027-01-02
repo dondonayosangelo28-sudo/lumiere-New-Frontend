@@ -99,7 +99,7 @@ export function WarehouseDashboardSummary({
                   </p>
                 </div>
                 <Badge tone={order.returnChecklist ? "info" : "neutral"}>
-                  {order.returnChecklist
+                  {order.warehouseClosed ? "Completed" : order.returnChecklist
                     ? "Ready for review"
                     : order.outboundDeparture
                       ? "Dispatched"

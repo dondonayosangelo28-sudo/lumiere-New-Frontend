@@ -3,12 +3,13 @@ import {
   isOnsiteWorker,
 } from "../../operations/crew-plan"
 import {
+  currentAccountLookup,
   matchesAccountListRef,
   matchesAccountRef,
-  resolveOpsEmailAccountId,
   toActorIdentityRef,
 } from "../../operations/identity-helpers"
-import { normalizeAccountId, type AccountIdentityRef } from "../../auth/identity"
+import { accountName } from "../../auth/store"
+import { normalizeAccountId, resolveAccountByEmailUnambiguously, type AccountIdentityRef } from "../../auth/identity"
 import { MANILA_TIME_ZONE } from "../../auth/manilaTime"
 import {
   getEventManifestLines,
@@ -295,6 +296,7 @@ export function getEventScope(
     matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
   )
   const myLegacyAssignments = order.crewAssignments.filter((a) =>
+    !a.cancelledAt &&
     matchesAccountRef({ accountId: a.crewAccountId, email: a.crewEmail }, actorRef),
   )
   const myOnsiteSchedules = (order.eventSchedules ?? []).filter(
@@ -586,88 +588,187 @@ export function getProductionRosterForJob(
   job: FabricationJob,
   order: WarehouseOrderRequest,
 ): { crewAccountId?: number; crewEmail: string; crewName: string; role: string }[] {
-  const nameMap = new Map<string, string>()
-  for (const r of order.eventRoster ?? []) {
-    if (!r.removedAt) nameMap.set(normalizeEmail(r.crewEmail), r.crewName)
+  const lookup = currentAccountLookup()
+  const leadRef = {
+    accountId: job.productionLeadAccountId ?? job.inheritedLeadAccountId,
+    email: job.productionLeadEmail ?? job.inheritedLeadEmail,
   }
-  for (const a of job.assignments ?? []) {
-    nameMap.set(normalizeEmail(a.crewEmail), a.crewName)
-  }
-  const emails = new Set<string>()
-  for (const e of job.participantEmails ?? []) emails.add(normalizeEmail(e))
-  for (const e of job.assignedCrewEmails ?? []) emails.add(normalizeEmail(e))
-  for (const a of job.assignments ?? []) emails.add(normalizeEmail(a.crewEmail))
-  for (const s of job.schedules ?? []) {
-    if (s.status === "scheduled") emails.add(normalizeEmail(s.crewEmail))
-  }
-  const lead = normalizeEmail(job.productionLeadEmail ?? job.inheritedLeadEmail)
-  if (lead) {
-    emails.add(lead)
-    if (!nameMap.has(lead)) {
-      nameMap.set(lead, job.productionLeadName || job.inheritedLeadName || lead)
-    }
+  const byKey = new Map<
+    string,
+    { crewAccountId?: number; crewEmail: string; crewName: string }
+  >()
+  const upsert = (
+    rawAccountId: number | undefined,
+    rawEmail: string | undefined,
+    rawName?: string,
+  ) => {
+    const cleanEmail = normalizeEmail(rawEmail)
+    const numericId = normalizeAccountId(rawAccountId)
+    const resolvedId =
+      numericId ??
+      (cleanEmail
+        ? resolveAccountByEmailUnambiguously(cleanEmail, lookup)?.id ?? null
+        : null)
+    const account = resolvedId !== null ? lookup.byId.get(resolvedId) : undefined
+    const effectiveEmail =
+      (account ? normalizeEmail(account.email) : cleanEmail) || cleanEmail
+    if (resolvedId === null && !effectiveEmail) return
+    const key = resolvedId !== null ? `id:${resolvedId}` : `email:${effectiveEmail}`
+    const existing = byKey.get(key)
+    const nextName =
+      (account ? accountName(account) : "") || rawName?.trim() || existing?.crewName || effectiveEmail
+    byKey.set(key, {
+      ...(resolvedId !== null ? { crewAccountId: resolvedId } : {}),
+      crewEmail: effectiveEmail,
+      crewName: nextName,
+    })
   }
 
-  return Array.from(emails)
-    .filter(Boolean)
-    .map((email) => ({
-      crewAccountId: resolveOpsEmailAccountId(email),
-      crewEmail: email,
-      crewName: nameMap.get(email) || email,
-      role: email === lead ? "Production Team Lead" : "Production Crew",
-    }))
-    .sort((a, b) =>
-      a.crewEmail === lead
-        ? -1
-        : b.crewEmail === lead
-          ? 1
-          : a.crewName.localeCompare(b.crewName),
+  for (const r of order.eventRoster ?? []) {
+    if (!r.removedAt) upsert(r.crewAccountId, r.crewEmail, r.crewName)
+  }
+  // Scope to members participating on this production job rather than all roster entries.
+  const prodKeys = new Set<string>()
+  const track = (rawAccountId: number | undefined, rawEmail: string | undefined, rawName?: string) => {
+    const cleanEmail = normalizeEmail(rawEmail)
+    const numericId = normalizeAccountId(rawAccountId)
+    const resolvedId =
+      numericId ??
+      (cleanEmail
+        ? resolveAccountByEmailUnambiguously(cleanEmail, lookup)?.id ?? null
+        : null)
+    if (resolvedId === null && !cleanEmail) return
+    const key = resolvedId !== null ? `id:${resolvedId}` : `email:${cleanEmail}`
+    prodKeys.add(key)
+    upsert(rawAccountId, rawEmail, rawName)
+  }
+
+  const pEmails = job.participantEmails ?? []
+  pEmails.forEach((e, idx) => track(job.participantAccountIds?.[idx], e))
+  const aEmails = job.assignedCrewEmails ?? []
+  aEmails.forEach((e, idx) => track(job.assignedCrewAccountIds?.[idx], e))
+  for (const a of job.assignments ?? []) {
+    track(a.crewAccountId, a.crewEmail, a.crewName)
+  }
+  for (const s of job.schedules ?? []) {
+    if (s.status === "scheduled") {
+      track(s.crewAccountId, s.crewEmail, s.crewName)
+    }
+  }
+  if (leadRef.accountId !== undefined || normalizeEmail(leadRef.email)) {
+    track(
+      leadRef.accountId,
+      leadRef.email,
+      job.productionLeadName || job.inheritedLeadName,
     )
+  }
+
+  return Array.from(prodKeys)
+    .map((key) => byKey.get(key))
+    .filter((entry): entry is { crewAccountId?: number; crewEmail: string; crewName: string } =>
+      Boolean(entry && (entry.crewEmail || entry.crewAccountId !== undefined)),
+    )
+    .map((entry) => {
+      const isLead = matchesAccountRef(
+        leadRef,
+        { accountId: entry.crewAccountId, email: entry.crewEmail },
+        lookup,
+      )
+      return {
+        ...entry,
+        role: isLead ? "Production Team Lead" : "Production Crew",
+      }
+    })
+    .sort((a, b) => {
+      const aLead = a.role === "Production Team Lead"
+      const bLead = b.role === "Production Team Lead"
+      return aLead && !bLead
+        ? -1
+        : !aLead && bLead
+          ? 1
+          : a.crewName.localeCompare(b.crewName)
+    })
 }
 
 export function getOnsiteRosterForEvent(
   order: WarehouseOrderRequest,
 ): { crewAccountId?: number; crewEmail: string; crewName: string; role: string }[] {
-  const nameMap = new Map<string, string>()
+  const lookup = currentAccountLookup()
+  const leadRef = {
+    accountId: order.teamLeadAccountId,
+    email: order.teamLeadEmail,
+  }
+  const byKey = new Map<
+    string,
+    { crewAccountId?: number; crewEmail: string; crewName: string }
+  >()
+  const upsert = (
+    rawAccountId: number | undefined,
+    rawEmail: string | undefined,
+    rawName?: string,
+  ) => {
+    const cleanEmail = normalizeEmail(rawEmail)
+    const numericId = normalizeAccountId(rawAccountId)
+    const resolvedId =
+      numericId ??
+      (cleanEmail
+        ? resolveAccountByEmailUnambiguously(cleanEmail, lookup)?.id ?? null
+        : null)
+    const account = resolvedId !== null ? lookup.byId.get(resolvedId) : undefined
+    const effectiveEmail =
+      (account ? normalizeEmail(account.email) : cleanEmail) || cleanEmail
+    if (resolvedId === null && !effectiveEmail) return
+    const key = resolvedId !== null ? `id:${resolvedId}` : `email:${effectiveEmail}`
+    const existing = byKey.get(key)
+    const nextName =
+      (account ? accountName(account) : "") || rawName?.trim() || existing?.crewName || effectiveEmail
+    byKey.set(key, {
+      ...(resolvedId !== null ? { crewAccountId: resolvedId } : {}),
+      crewEmail: effectiveEmail,
+      crewName: nextName,
+    })
+  }
+
   for (const r of order.eventRoster ?? []) {
-    if (!r.removedAt) nameMap.set(normalizeEmail(r.crewEmail), r.crewName)
+    // Attendance filters candidates by the selected day, including days before removal.
+    upsert(r.crewAccountId, r.crewEmail, r.crewName)
   }
   for (const a of order.eventAssignments ?? []) {
-    nameMap.set(normalizeEmail(a.crewEmail), a.crewName)
+    upsert(a.crewAccountId, a.crewEmail, a.crewName)
   }
   for (const a of order.crewAssignments ?? []) {
-    nameMap.set(normalizeEmail(a.crewEmail), a.crewName)
+    if (!a.cancelledAt) upsert(a.crewAccountId, a.crewEmail, a.crewName)
   }
-  const lead = normalizeEmail(order.teamLeadEmail)
-  if (lead && !nameMap.has(lead)) {
-    nameMap.set(lead, order.teamLeadName || lead)
+  if (leadRef.accountId !== undefined || normalizeEmail(leadRef.email)) {
+    upsert(leadRef.accountId, leadRef.email, order.teamLeadName)
   }
-  const emails = new Set<string>(nameMap.keys())
   for (const s of order.eventSchedules ?? []) {
     if (s.status === "scheduled") {
-      const e = normalizeEmail(s.crewEmail)
-      if (e) {
-        emails.add(e)
-        if (!nameMap.has(e) && s.crewName) nameMap.set(e, s.crewName)
-      }
+      upsert(s.crewAccountId, s.crewEmail, s.crewName)
     }
   }
 
-  return Array.from(emails)
-    .filter(Boolean)
-    .map((email) => ({
-      crewAccountId: resolveOpsEmailAccountId(email),
-      crewEmail: email,
-      crewName: nameMap.get(email) || email,
-      role: email === lead ? "Onsite Event Lead" : "Onsite Crew",
-    }))
-    .sort((a, b) =>
-      a.crewEmail === lead
+  return Array.from(byKey.values())
+    .map((entry) => {
+      const isLead = matchesAccountRef(
+        leadRef,
+        { accountId: entry.crewAccountId, email: entry.crewEmail },
+        lookup,
+      )
+      return {
+        ...entry,
+        role: isLead ? "Onsite Event Lead" : "Onsite Crew",
+      }
+    })
+    .sort((a, b) => {
+      const aLead = a.role === "Onsite Event Lead"
+      const bLead = b.role === "Onsite Event Lead"
+      return aLead && !bLead
         ? -1
-        : b.crewEmail === lead
+        : !aLead && bLead
           ? 1
-          : a.crewName.localeCompare(b.crewName),
-    )
+          : a.crewName.localeCompare(b.crewName)
+    })
 }
 
 export async function compressImageToDataUrl(

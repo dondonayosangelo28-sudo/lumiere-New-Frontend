@@ -6129,7 +6129,11 @@
 }
 
 @media (max-width: 1023px) {
-  .crew-ui :is(.event-page-back, .attendance-page-back, .asset-page-back) {
+  .crew-ui .event-page-back {
+    margin-block: -20px -12px;
+  }
+
+  .crew-ui :is(.attendance-page-back, .asset-page-back) {
     margin-top: -8px;
   }
 }

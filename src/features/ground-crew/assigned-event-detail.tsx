@@ -131,7 +131,7 @@ export function EventDetail({
                     `${checkedCount} of ${itemCount} ${stage === "loading" ? "loaded" : "checked"
                     }`
                   }
-                  status={lockReason ? "Locked" : complete ? "Done" : "Open"}
+                  status={lockReason ? "Locked" : complete ? "Done" : event.status === "Closed" ? "View" : "Open"}
                   tone={lockReason ? "locked" : complete ? "done" : "open"}
                   disabled={!!lockReason}
                   onOpen={() => onOpenStage(stage)}

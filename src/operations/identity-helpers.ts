@@ -307,27 +307,63 @@ export { sameAccountId, normalizeAccountId }
 // the draft so a later address change cannot change the selected people.
 export function linkDraftCrew(draft: CrewPlanDraftRecord, saving = false, lookup = currentAccountLookup()): CrewPlanDraftRecord {
   const crewIdsByAddress: Record<string, number> = {}
-  const address = (value: string) => {
-    if (!value) return value
+  const resolveSlot = (value: string, explicitId?: number | null): { email: string; id: number | undefined } => {
+    if (!value) return { email: value, id: undefined }
     const email = value.trim().toLowerCase()
-    const id = draft.crewIdsByAddress?.[email]
-    const account = id ? lookup.byId.get(id) : saving
-      ? lookup.byEmail.get(email)
-      : resolveAccountByEmailUnambiguously(email, lookup)
-    if (!account) {
-      // An ambiguous legacy selection must fail the existing active-crew check.
-      return lookup.byEmail.has(email) ? "" : value
+    const id = normalizeAccountId(explicitId) ?? normalizeAccountId(draft.crewIdsByAddress?.[email])
+    if (id !== null) {
+      const account = lookup.byId.get(id)
+      if (!account) {
+        // Keep the original permanent ID mapped to the prior address so email reuse never steals it.
+        crewIdsByAddress[email] = id
+        return { email: value, id }
+      }
+      const nextEmail = normalizeEmailAddress(account.email)
+      crewIdsByAddress[nextEmail] = account.id
+      return { email: nextEmail, id: account.id }
     }
-    crewIdsByAddress[account.email] = account.id
-    return account.email
+    // Never resolve an unlinked email by current registry ownership alone (even when saving):
+    // require unambiguous ownership so a reused email never hijacks a legacy draft.
+    const account = resolveAccountByEmailUnambiguously(email, lookup)
+    if (!account) {
+      return { email: value, id: undefined }
+    }
+    const nextEmail = normalizeEmailAddress(account.email)
+    crewIdsByAddress[nextEmail] = account.id
+    return { email: nextEmail, id: account.id }
   }
+
+  const onsiteSlots = draft.onsiteDraftEmails.map((em, idx) =>
+    resolveSlot(em, draft.onsiteDraftAccountIds?.[idx]),
+  )
+  const onsiteLeadSlot = resolveSlot(draft.onsiteLeadDraft, draft.onsiteLeadAccountId)
+  const hasOnsiteIds = Boolean(draft.onsiteDraftAccountIds) || (saving && onsiteSlots.some((s) => s.id !== undefined))
+  const hasOnsiteLeadId = draft.onsiteLeadAccountId !== undefined || (saving && onsiteLeadSlot.id !== undefined)
+
   return {
     ...draft,
-    onsiteDraftEmails: draft.onsiteDraftEmails.map(address),
-    onsiteLeadDraft: address(draft.onsiteLeadDraft),
-    jobDrafts: Object.fromEntries(Object.entries(draft.jobDrafts).map(([key, job]) => [
-      key, { ...job, participants: job.participants.map(address), leadEmail: address(job.leadEmail) },
-    ])),
+    onsiteDraftEmails: onsiteSlots.map((s) => s.email),
+    ...(hasOnsiteIds ? { onsiteDraftAccountIds: onsiteSlots.map((s) => s.id) } : {}),
+    onsiteLeadDraft: onsiteLeadSlot.email,
+    ...(hasOnsiteLeadId ? { onsiteLeadAccountId: onsiteLeadSlot.id } : {}),
+    jobDrafts: Object.fromEntries(Object.entries(draft.jobDrafts).map(([key, job]) => {
+      const partSlots = job.participants.map((em, idx) =>
+        resolveSlot(em, job.participantAccountIds?.[idx]),
+      )
+      const leadSlot = resolveSlot(job.leadEmail, job.leadAccountId)
+      const hasPartIds = Boolean(job.participantAccountIds) || (saving && partSlots.some((s) => s.id !== undefined))
+      const hasLeadId = job.leadAccountId !== undefined || (saving && leadSlot.id !== undefined)
+      return [
+        key,
+        {
+          ...job,
+          participants: partSlots.map((s) => s.email),
+          ...(hasPartIds ? { participantAccountIds: partSlots.map((s) => s.id) } : {}),
+          leadEmail: leadSlot.email,
+          ...(hasLeadId ? { leadAccountId: leadSlot.id } : {}),
+        },
+      ]
+    })),
     crewIdsByAddress,
   }
 }

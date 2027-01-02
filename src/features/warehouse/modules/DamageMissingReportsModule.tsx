@@ -33,6 +33,7 @@ import {
   getTripItemDamageSummary,
   OPERATIONS_PERSISTENCE_WARNING_TEXT,
   reconcileLegacyIncidentInventory,
+  reconcileLegacyReturnManually,
   resolveFieldIncidentReport,
   retryPersistOperationsStore,
   useOperationsStore,
@@ -676,6 +677,12 @@ export default function DamageMissingReportsModule({
           }
         />
       )}
+
+      {actor.role === "Warehouse Operations Manager" && state.orderRequests
+        .filter(order => !order.warehouseClosed && order.stockLines.some(
+          line => line.loadedQty > 0 && line.legacyReturnUncertain,
+        ))
+        .map(order => <ReturnConflict key={order.eventId} actor={actor} order={order} />)}
 
       <div className="dashboard-surfaces space-y-4">
         <Card className="overflow-hidden">
@@ -2231,3 +2238,102 @@ function ReportDrawerBody({
 }
 
 
+
+function ReturnConflict({ actor, order }: { actor: OpsActor; order: WarehouseOrderRequest }) {
+  const notify = useNotify()
+  const [reconcileReturnsOpen, setReconcileReturnsOpen] = useState(false)
+  const [legacyReconDrafts, setLegacyReconDrafts] = useState<Record<string, { qty: string; reason: string }>>({})
+  const uncertainReturnLines = order.stockLines.filter(line => line.loadedQty > 0 && line.legacyReturnUncertain)
+  return (
+    <div>
+      <Button type="button" variant="outline" onClick={() => setReconcileReturnsOpen(true)}>
+        Review conflicting returns · {order.eventTitle}
+      </Button>
+      {/* Return Count Reconciliation Modal */}
+      <Modal
+        open={reconcileReturnsOpen}
+        onClose={() => setReconcileReturnsOpen(false)}
+        title={`Conflicting return records — ${order.eventTitle}`}
+        panelClassName="max-w-2xl"
+      >
+        <div className="space-y-3 text-xs">
+          {uncertainReturnLines.length === 0 ? (
+            <p className="text-muted-foreground">All outbound return counts are reconciled.</p>
+          ) : (
+            uncertainReturnLines.map((line) => {
+              const lrDraft = legacyReconDrafts[line.assetId] ?? {
+                qty: "",
+                reason: "",
+              }
+              return (
+                <div
+                  key={line.assetId}
+                  className="grid gap-2 rounded-xl border border-line bg-elev/20 p-3 sm:grid-cols-[minmax(0,1fr)_96px_minmax(0,1.4fr)_auto] items-end"
+                >
+                  <div>
+                    <div className="font-medium text-foreground">{line.name}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Outbound: {line.loadedQty} · Recorded returned: {line.returnedQty}
+                    </div>
+                  </div>
+                  <Field label="Verified Qty">
+                    <Input
+                      type="number"
+                      min={0}
+                      max={line.loadedQty}
+                      value={lrDraft.qty}
+                      onChange={(e) =>
+                        setLegacyReconDrafts({
+                          ...legacyReconDrafts,
+                          [line.assetId]: { ...lrDraft, qty: e.target.value },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Reconciliation Reason">
+                    <Input
+                      value={lrDraft.reason}
+                      onChange={(e) =>
+                        setLegacyReconDrafts({
+                          ...legacyReconDrafts,
+                          [line.assetId]: { ...lrDraft, reason: e.target.value },
+                        })
+                      }
+                      placeholder="Document physical count verification…"
+                    />
+                  </Field>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!lrDraft.qty.trim() || !lrDraft.reason.trim()}
+                    onClick={async () => {
+                      const res = await reconcileLegacyReturnManually(actor, order.eventId, line.assetId, {
+                        verifiedQty: Number(lrDraft.qty),
+                        reason: lrDraft.reason,
+                      })
+                      notifyMutationResult(
+                        notify,
+                        res,
+                        res.ok ? `Reconciled return count for ${line.name}.` : "",
+                      )
+                      if (res.ok && uncertainReturnLines.length <= 1) {
+                        setReconcileReturnsOpen(false)
+                      }
+                    }}
+                  >
+                    Reconcile
+                  </Button>
+                </div>
+              )
+            })
+          )}
+          <div className="flex justify-end pt-1">
+            <Button type="button" variant="ghost" onClick={() => setReconcileReturnsOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  )
+}
